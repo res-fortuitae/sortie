@@ -95,10 +95,14 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
 fakes in-process, spawns `alchemy dev --stage e2e` with a credential-free
 environment (AWS/Cloudflare variables removed, `HOME=.e2e-home`, AWS config
 files `/dev/null`) and drives: Linear install + workspace key, `created` →
-PR + response + link, git-proxy policy probes from inside the VM, `prompted`
-(same VM), `stop`, idle cleanup (`SESSION_IDLE_SECONDS=45`), the HTTP
-integration (auth request → personal key → resume), per-tenant concurrency and
-slot release, and the cron sweeper reaping an orphan VM (triggered through
+PR + response + link, the VM process tree (node PID 1 → tini → runner, no
+zombies), git-proxy policy probes from inside the VM (`! [remote rejected]`
+report-status), `prompted` (same VM), `stop`, idle cleanup
+(`SESSION_IDLE_SECONDS=45`), the HTTP integration (auth request → personal key
+→ resume), Linear label enrichment in the queue consumer (fake `issueLabels`),
+the hard deadline (`SESSION_MAX_SECONDS=100` + the fake Anthropic long-turn
+trigger `[[fake:long-turn]]`), per-tenant concurrency and slot release, and the
+cron sweeper reaping an orphan VM (triggered through
 workerd's `POST /cdn-cgi/local/scheduled?cron=…`). It ends with
 `alchemy destroy --stage e2e` (local state + Floci only) and removes the
 `floci-microvm-*` containers. Ports 1337 and 4101–4103 must be free.

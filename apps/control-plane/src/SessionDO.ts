@@ -738,7 +738,14 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             };
             yield* storage.put(RECORD_KEY, record);
             yield* reschedule(record);
-            yield* Effect.logInfo(`session ${record.key} → env ${spec.id}, branch ${record.branch}, tenant ${tenantKey(record.source, record.tenantId)}`);
+            const routing = [
+              started.hints.team ? `team=${started.hints.team}` : "",
+              started.hints.labels?.length ? `labels=${started.hints.labels.join(",")}` : "",
+              started.hints.repository ? `repository=${started.hints.repository}` : "",
+            ].filter(Boolean);
+            yield* Effect.logInfo(
+              `session ${record.key} → env ${spec.id}, branch ${record.branch}, tenant ${tenantKey(record.source, record.tenantId)}${routing.length ? ` (${routing.join(" ")})` : ""}`,
+            );
             yield* provisionInBackground;
             return summarize(record);
           }),

@@ -112,6 +112,10 @@ export const agentImageProps = (options: AgentImageOptions): AWS.Lambda.MicrovmI
   buildRole: options.buildRole,
   dockerfile: agentDockerfile(options.dockerfile, options.sdkVersion),
   external: [...AGENT_IMAGE_EXTERNALS, ...(options.external ?? [])],
+  // Repeated as `build.input.external`: alchemy's dev file watcher bundles the
+  // image module with ONLY these (it ignores `external`), so without them the
+  // watch build warns about react-devtools-core and bundles the SDK.
+  build: { input: { external: [...AGENT_IMAGE_EXTERNALS, ...(options.external ?? [])] } },
   cpuConfigurations: [{ architecture: "ARM_64" }],
   resources: [{ minimumMemoryInMiB: options.memoryMiB ?? 2048 }],
   env: { ...AGENT_IMAGE_ENV, ...options.env },

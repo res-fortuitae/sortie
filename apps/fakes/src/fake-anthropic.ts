@@ -9,7 +9,8 @@
  *
  * Mode `scripted` (default): with a `Bash` tool and no `tool_result` in the
  * last user message → one `tool_use` of Bash that appends to AGENT_CHANGES.md;
- * once a `tool_result` is present → final text, `end_turn`. Requests without
+ * once a `tool_result` is present → final text, `end_turn`. A prompt containing
+ * `LONG_TURN_TRIGGER` gets a Bash call that writes the change then sleeps. Requests without
  * tools (Claude Code's small-model title/topic calls) get a short text reply.
  *
  * Mode `passthrough`: forward to the real API with `ANTHROPIC_API_KEY`.
@@ -21,6 +22,17 @@ export const DEFAULT_ANTHROPIC_PORT = 4103;
 export const SCRIPTED_BASH_INPUT = {
   command: 'echo "Change made by fake agent at $(date -u +%FT%TZ)" >> AGENT_CHANGES.md && git status --short',
   description: "Make a change",
+} as const;
+/**
+ * A prompt containing this phrase gets a LONG Bash turn instead (the change is
+ * written, then the tool sleeps) — used to exercise the session deadline.
+ */
+export const LONG_TURN_TRIGGER = "[[fake:long-turn]]";
+export const SCRIPTED_LONG_BASH_INPUT = {
+  command:
+    'echo "Long-running change by fake agent at $(date -u +%FT%TZ)" >> AGENT_CHANGES.md && git status --short && sleep 600',
+  description: "Make a change, then work for a long time",
+  timeout: 600000,
 } as const;
 export const SCRIPTED_FINAL_TEXT = "Done: I appended a line to AGENT_CHANGES.md.";
 
@@ -98,10 +110,12 @@ const scriptedReply = (body: Record<string, unknown>): Reply => {
   const tools = toolNamesOf(body["tools"]);
   if (tools.length > 0) {
     if (tools.includes("Bash") && !lastUserHasToolResult(body["messages"])) {
+      const long = JSON.stringify(body["messages"] ?? "").includes(LONG_TURN_TRIGGER);
+      const input = long ? SCRIPTED_LONG_BASH_INPUT : SCRIPTED_BASH_INPUT;
       return {
         kind: "tool_use",
         stopReason: "tool_use",
-        content: [{ type: "tool_use", id: randomId("toolu_01", 11), name: "Bash", input: SCRIPTED_BASH_INPUT }],
+        content: [{ type: "tool_use", id: randomId("toolu_01", 11), name: "Bash", input }],
       };
     }
     return { kind: "final_text", stopReason: "end_turn", content: [{ type: "text", text: SCRIPTED_FINAL_TEXT }] };

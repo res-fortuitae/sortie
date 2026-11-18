@@ -16,7 +16,13 @@
  * AWS config/credential files are /dev/null — so nothing it does can reach a
  * real account even by mistake. Env: DEBUG=1 streams the CLI output,
  * NO_DESTROY=1 keeps the stage + VMs for inspection, DOCKER_HOST (defaults to
- * the OrbStack socket when present), E2E_IDLE_SECONDS (default 45).
+ * the OrbStack socket when present), E2E_IDLE_SECONDS (default 45),
+ * E2E_MAX_SECONDS (default 100: the session hard deadline, SESSION_MAX_SECONDS).
+ *
+ * Both limits are deployment-wide for the run. Idle stays below the deadline
+ * so the idle step can fire; the deadline step is not affected by idle because
+ * mid-turn only runner silence counts and the runner heartbeats every 20s.
+ * Every other session's VM lives well under E2E_MAX_SECONDS.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -25,6 +31,7 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import * as Effect from "effect/Effect";
 import {
+  LONG_TURN_TRIGGER,
   sendLinearWebhook,
   startFakeAnthropic,
   startFakeGitHub,
@@ -45,6 +52,9 @@ const ORBSTACK_SOCKET = path.join(homedir(), ".orbstack", "run", "docker.sock");
 const DOCKER_HOST =
   process.env["DOCKER_HOST"] ?? (existsSync(ORBSTACK_SOCKET) ? `unix://${ORBSTACK_SOCKET}` : undefined);
 const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 45);
+const MAX_SECONDS = Number(process.env["E2E_MAX_SECONDS"] ?? 100);
+/** SessionModel HARD_CAP_GRACE_SECONDS: AWS maximumDurationInSeconds = deadline + this. */
+const HARD_CAP_GRACE_SECONDS = 120;
 const FLOCI = "http://localhost:4566";
 const SWEEP_CRON = "*/5 * * * *";
 /** Sweeper.ts STARTUP_GRACE_MS: an unregistered VM younger than this is spared. */
@@ -140,6 +150,7 @@ const writeEnvFile = async () => {
     "ANTHROPIC_API_URL=http://localhost:4103",
     "AGENT_MODEL=claude-opus-5-5",
     `SESSION_IDLE_SECONDS=${IDLE_SECONDS}`,
+    `SESSION_MAX_SECONDS=${MAX_SECONDS}`,
   ];
   writeFileSync(ENV_FILE, `${lines.join("\n")}\n`, { mode: 0o600 });
 };
@@ -295,12 +306,55 @@ H="Authorization: Basic $(printf "x-access-token:%s" "$T" | base64 -w0)"
 cd "$1"
 REMOTE=$(git remote get-url origin)
 echo "REMOTE=$REMOTE"
-git -c http.extraHeader="$H" push origin HEAD:refs/heads/main >/dev/null 2>&1; echo "PUSH_MAIN=$?"
-git -c http.extraHeader="$H" push origin ":refs/heads/$2" >/dev/null 2>&1; echo "DELETE_BRANCH=$?"
+OUT=$(git -c http.extraHeader="$H" push origin HEAD:refs/heads/main 2>&1); RC=$?
+echo "$OUT" | sed "s/^/PUSH_MAIN_OUT: /"; echo "PUSH_MAIN=$RC"
+OUT=$(git -c http.extraHeader="$H" push origin ":refs/heads/$2" 2>&1); RC=$?
+echo "$OUT" | sed "s/^/DELETE_OUT: /"; echo "DELETE_BRANCH=$RC"
 git -c http.extraHeader="$H" ls-remote "$(echo "$REMOTE" | sed "s#/acme/sample.git#/acme/other.git#")" >/dev/null 2>&1; echo "OTHER_REPO=$?"
 git ls-remote origin >/dev/null 2>&1; echo "NO_TOKEN_LS=$?"
 git -c http.extraHeader="$H" ls-remote origin >/dev/null 2>&1; echo "OWN_LS=$?"
 `;
+
+interface Proc {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly stat: string;
+  readonly args: string;
+}
+
+/** The VM's process table (`ps -eo pid,ppid,stat,comm`). */
+const vmProcesses = async (container: string) => {
+  // `args`, not `comm`: Node names its main thread "MainThread".
+  const raw = await vmShell(container, "ps -eo pid,ppid,stat,args");
+  const procs: Proc[] = raw
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cols) => cols.length >= 4)
+    .map(([pid, ppid, stat, ...args]) => ({ pid: Number(pid), ppid: Number(ppid), stat: stat!, args: args.join(" ") }));
+  return { raw, procs };
+};
+
+/** PID 1 is node (alchemy's ENTRYPOINT) → tini (child subreaper) → node (the runner); no zombies. */
+const expectSubreaperTree = async (container: string) => {
+  const { raw, procs } = await vmProcesses(container);
+  // `node` (PID 1, ENTRYPOINT) or the resolved `/usr/bin/node-24` (re-exec'd under tini).
+  const isRunner = (p: Proc) => /^(\S*\/)?node(-\d+)? .*\/app\/index\.mjs/.test(p.args);
+  const pid1 = procs.find((p) => p.pid === 1);
+  const tini = procs.find((p) => /^\/usr\/local\/bin\/tini -s -g -- /.test(p.args) && p.ppid === 1);
+  const runner = tini ? procs.find((p) => isRunner(p) && p.ppid === tini.pid) : undefined;
+  const zombies = procs.filter((p) => p.stat.startsWith("Z"));
+  if (!pid1 || !isRunner(pid1) || !tini || !runner || zombies.length > 0) {
+    throw new Error(`unexpected VM process tree:\n${raw}`);
+  }
+  return raw;
+};
+
+const gitRoot = () => path.join(github!.state.gitRoot, "acme", "sample.git");
+/** Read a file at a ref straight from the fake's bare repo (local git, no HTTP). */
+const showFile = (ref: string, file: string) =>
+  spawnSync("git", ["--git-dir", gitRoot(), "show", `${ref}:${file}`], { encoding: "utf8" }).stdout;
 
 // ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -386,6 +440,8 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect(output).not.toContain("apply failed");
     expect(output).not.toContain("api.cloudflare.com");
     expect(output).not.toMatch(/\.amazonaws\.com/);
+    // The VM bundle builds without unresolved-import warnings (react-devtools-core is external).
+    expect(output).not.toContain("UNRESOLVED_IMPORT");
   });
 
   test("an orphan VM (no session) is created directly on floci for the sweeper", async () => {
@@ -427,8 +483,12 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
 
   test("created → ack, VM, clone + agent via proxies, push, PR, response, link", async () => {
     const before = vms();
+    const t0 = performance.now();
     const response = await linearHook("created", main.session, main.identifier);
+    const webhookMs = performance.now() - t0;
     expect(response.status).toBe(200);
+    console.log(`[e2e] created webhook answered in ${webhookMs.toFixed(0)}ms`);
+    expect(webhookMs).toBeLessThan(1000);
     // The acknowledge thought is posted synchronously, before the webhook returns.
     const ack = await activities(main.session);
     expect(ack[0]?.content).toEqual({ type: "thought", body: "Starting a sandbox for this task…" });
@@ -459,11 +519,26 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect(vms()).toContain(mainVm);
   }, 600_000);
 
+  test("VM process tree after the agent ran git + bash: node(PID 1) → tini → node, no zombies", async () => {
+    const raw = await expectSubreaperTree(mainVm);
+    console.log(`[e2e] VM process table after turn 1:\n${raw}`);
+  });
+
   test("git proxy policy holds against the session's own bearer (from inside the VM)", async () => {
-    const out = await vmShell(mainVm, `set -- /workspace/sample ${main.branch}\n${POLICY_PROBE}`);
+    // Under its own `tini -s`: `docker exec` processes are outside the runner's
+    // tini subtree, so the probe's orphaned git children would otherwise be
+    // reparented to PID 1 and skew the zombie check.
+    const out = await vmShell(
+      mainVm,
+      `exec /usr/local/bin/tini -s -- sh -c '${POLICY_PROBE.replace(/'/g, "'\\''")}' probe /workspace/sample ${main.branch}`,
+    );
     expect(out).not.toContain("NO_TOKEN\n");
     expect(out).toContain(`REMOTE=http://host.docker.internal:1337/git/linear_${main.session}/acme/sample.git`);
+    console.log(`[e2e] policy probe:\n${out}`);
     expect(out).toContain("PUSH_MAIN=1"); // only refs/heads/<session branch> is writable
+    // Protocol-correct report-status: git names the refused ref and the reason.
+    expect(out).toMatch(/PUSH_MAIN_OUT: +! \[remote rejected\] HEAD -> main \(ref refs\/heads\/main is not writable by this session/);
+    expect(out).toMatch(new RegExp(`DELETE_OUT: +! \\[remote rejected\\] ${main.branch} \\(deleting refs/heads/${main.branch} is not allowed`));
     expect(out).toContain("DELETE_BRANCH=1"); // deletes are refused
     expect(out).not.toContain("OTHER_REPO=0"); // only the session's repo
     expect(out).not.toContain("NO_TOKEN_LS=0"); // no bearer, no access
@@ -480,6 +555,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect(head).toBeDefined();
     expect(head).not.toBe(firstHead);
     expect((await pulls()).filter((p) => p.head === main.branch)).toHaveLength(1);
+    await expectSubreaperTree(mainVm);
   }, 300_000);
 
   test("stop → one 'Stopped' response, VM terminated, registry empty", async () => {
@@ -602,6 +678,86 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     }
   }, 600_000);
 
+  test("Linear labels come from the enrich hook in the queue consumer, after a fast webhook", async () => {
+    const enrich = { session: `e2e_enrich_${RUN}`, identifier: "ENG-9" };
+    const issueId = `issue_${enrich.identifier.toLowerCase()}`;
+    linear!.state.issueLabels.set(issueId, ["env:sample", "bug"]);
+    const before = vms();
+    const t0 = performance.now();
+    const response = await linearHook("created", enrich.session, enrich.identifier);
+    const webhookMs = performance.now() - t0;
+    const returnedAt = Date.now();
+    expect(response.status).toBe(200);
+    console.log(`[e2e] created webhook (enrich step) answered in ${webhookMs.toFixed(0)}ms`);
+    expect(webhookMs).toBeLessThan(1000);
+
+    const routed = await waitFor(
+      "the routing log line",
+      () =>
+        new RegExp(`session linear_${enrich.session} → env (\\S+), branch agent/eng-9, tenant linear_${ORG} \\(([^)]*)\\)`).exec(
+          output,
+        ) ?? undefined,
+      60_000,
+    );
+    expect(routed[1]).toBe("sample");
+    expect(routed[2]).toBe("team=ENG labels=env:sample,bug");
+
+    const graphql = await getJson<ReadonlyArray<{ query: string; variables: { id?: string }; at: string }>>(
+      `${linear!.url}/__fake/graphql`,
+    );
+    const lookups = graphql.filter((g) => g.query.includes("IssueLabels") && g.variables.id === issueId);
+    expect(lookups).toHaveLength(1);
+    // Made by the queue consumer, after the webhook had already answered.
+    expect(Date.parse(lookups[0]!.at)).toBeGreaterThanOrEqual(returnedAt - 5);
+
+    const vm = await waitNewVm(before);
+    await waitResponses(enrich.session, 1);
+    await linearHook("stop", enrich.session, enrich.identifier);
+    await waitVmGone(vm);
+  }, 300_000);
+
+  test(`hard deadline (${MAX_SECONDS}s): runner stops mid-turn, pushes, time-limit error, VM reaped`, async () => {
+    const long = { session: `e2e_deadline_${RUN}`, identifier: "ENG-8", branch: "agent/eng-8" };
+    const before = vms();
+    const t0 = Date.now();
+    await linearHook("created", long.session, long.identifier, `Work for a long time. ${LONG_TURN_TRIGGER}`);
+    const vm = await waitNewVm(before);
+    const microvmId = vm.replace(/^floci-microvm-/, "");
+    // AWS's own cap is the DO deadline + grace (the backstop, never the first to fire).
+    const described = await getJson<{ maximumDurationInSeconds: number }>(`${FLOCI}/2025-09-09/microvms/${microvmId}`);
+    expect(described.maximumDurationInSeconds).toBe(MAX_SECONDS + HARD_CAP_GRACE_SECONDS);
+    // The long Bash call has started (its change is written, then it sleeps).
+    await waitFor(
+      "the long Bash action",
+      async () => (await activities(long.session)).some((a) => a.content.action === "Bash" && a.content.parameter?.includes("sleep")),
+      240_000,
+    );
+    expect(await responses(long.session)).toHaveLength(0);
+
+    const error = await waitFor(
+      "the time-limit error",
+      async () => (await activities(long.session)).find((a) => a.content.type === "error" && a.content.body?.startsWith("Time limit (")),
+      (MAX_SECONDS + 90) * 1000,
+    );
+    const elapsed = (Date.now() - t0) / 1000;
+    console.log(`[e2e] deadline error after ${elapsed.toFixed(0)}s: ${error.content.body}`);
+    expect(error.content.body).toContain(`reached — work so far is pushed to \`${long.branch}\``);
+    expect(elapsed).toBeGreaterThan(MAX_SECONDS - 5);
+    expect(output).toContain(`session linear_${long.session} reached its deadline; stopping the runner`);
+
+    await waitVmGone(vm, Math.max(5_000, (MAX_SECONDS + 60) * 1000 - (Date.now() - t0)));
+    console.log(`[e2e] deadline VM gone ${((Date.now() - t0) / 1000).toFixed(0)}s after the webhook`);
+    expect(Date.now() - t0).toBeLessThan((MAX_SECONDS + 60) * 1000);
+
+    // The interrupted turn's work was committed and pushed through the git proxy.
+    expect((await refs())[long.branch]).toMatch(/^[0-9a-f]{40}$/);
+    expect(showFile(long.branch, "AGENT_CHANGES.md")).toContain("Long-running change by fake agent");
+    const pr = (await pulls()).find((p) => p.head === long.branch);
+    expect(pr).toBeDefined();
+    // Registry empty; the slot comes back (proven again by the concurrency step).
+    expect((await runSweeper()).registered).toBe(0);
+  }, 600_000);
+
   test("per-tenant concurrency: 3 parallel sessions run, a 4th is refused; all slots come back", async () => {
     const ids = [3, 4, 5, 6].map((n) => ({ session: `e2e_c${n}_${RUN}`, identifier: `ENG-${n}` }));
     const before = vms();
@@ -647,5 +803,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect(output).toContain(`terminating orphan VM ${orphanId}`);
     await waitVmGone(`floci-microvm-${orphanId}`, 60_000);
     expect(vms()).toHaveLength(0);
+    // Keepalive (every 5 min) never failed or declared a VM lost during the run.
+    expect(output).not.toMatch(/keepalive .* failed|keepalive failure|lost \(keepalives failing\)/);
   }, 300_000);
 });

@@ -30,6 +30,8 @@ describe("agent image", () => {
     ]);
     const props = agentImageProps({ main: "/x/image.ts", buildRole: {} as never, external: ["extra"] });
     expect(props.external).toEqual([...AGENT_IMAGE_EXTERNALS, "extra"]);
+    // alchemy's dev watcher only honours build.input.external.
+    expect(props.build?.input?.external).toEqual([...AGENT_IMAGE_EXTERNALS, "extra"]);
   });
 });
 

@@ -7,7 +7,9 @@ import { Crypto } from "@lca/core";
 import {
   buildAgentSessionEvent,
   git,
+  LONG_TURN_TRIGGER,
   SCRIPTED_BASH_INPUT,
+  SCRIPTED_LONG_BASH_INPUT,
   SCRIPTED_FINAL_TEXT,
   signedAgentSessionEvent,
   signLinearWebhook,
@@ -411,5 +413,16 @@ describe("fake anthropic", () => {
 
     const list = (await (await fetch(`${anthropic.url}/__fake/requests`)).json()) as unknown[];
     expect(list.length).toBe(anthropic.state.requests.length);
+  });
+
+  test("the long-turn trigger phrase scripts a Bash call that writes the change, then sleeps", async () => {
+    const response = await post(
+      `${anthropic.url}/v1/messages`,
+      { model: "claude-opus-5-5", max_tokens: 1024, stream: true, tools, messages: [{ role: "user", content: `Work ${LONG_TURN_TRIGGER}` }] },
+      headers,
+    );
+    const toolUse = accumulate(parseSse(await response.text())).blocks[0]!;
+    expect(toolUse["input"]).toEqual({ ...SCRIPTED_LONG_BASH_INPUT });
+    expect(String((toolUse["input"] as { command: string }).command)).toContain("AGENT_CHANGES.md");
   });
 });
