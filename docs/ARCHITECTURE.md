@@ -86,3 +86,17 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
   `/private/tmp/claude-501/-Users-stvya--t3-scratch-2026-11-17-i-want-you-to-make-78ad16be/1b7009bd-42d0-4be0-8a61-f63cb10c69b4/scratchpad/repo`.
   Its other examples, under `examples/cloudflare-*`, and its docs, under
   `website/src/content/docs`, are in the same clone.
+
+## Local end-to-end test
+
+`bun run test:e2e` (`test/e2e.test.ts`, skipped by plain `bun test`) starts the
+fakes in-process, spawns `alchemy dev --stage e2e` with a credential-free
+environment (AWS/Cloudflare variables removed, `HOME=.e2e-home`, AWS config
+files `/dev/null`) and drives: Linear install + workspace key, `created` →
+PR + response + link, git-proxy policy probes from inside the VM, `prompted`
+(same VM), `stop`, idle cleanup (`SESSION_IDLE_SECONDS=45`), the HTTP
+integration (auth request → personal key → resume), per-tenant concurrency and
+slot release, and the cron sweeper reaping an orphan VM (triggered through
+workerd's `POST /cdn-cgi/local/scheduled?cron=…`). It ends with
+`alchemy destroy --stage e2e` (local state + Floci only) and removes the
+`floci-microvm-*` containers. Ports 1337 and 4101–4103 must be free.

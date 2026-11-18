@@ -40,6 +40,14 @@ describe("effectiveLimits", () => {
     expect(limits.maxSessionSeconds).toBe(Limits.maxSessionSeconds);
     expect(limits.maxTurns).toBe(Limits.maxTurns);
   });
+
+  test("deployment caps (SESSION_IDLE_SECONDS / SESSION_MAX_SECONDS) only ever shorten", () => {
+    const capped = effectiveLimits({ idleSeconds: 600, maxSessionSeconds: 3600 }, { idleSeconds: 45, maxSessionSeconds: 7200 });
+    expect(capped.idleSeconds).toBe(45);
+    expect(capped.maxSessionSeconds).toBe(3600);
+    const ignored = effectiveLimits({ idleSeconds: 600 }, { idleSeconds: 0 });
+    expect(ignored.idleSeconds).toBe(600);
+  });
 });
 
 describe("alarm computation", () => {

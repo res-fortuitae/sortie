@@ -11,6 +11,7 @@
 import { IntegrationError, tenantKey, TenantTokens } from "@lca/core";
 import type { InstallFlow, OAuthGrant } from "@lca/core";
 import type { GitHub } from "@lca/github";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { TenantRpc } from "./Rpc.ts";
@@ -127,7 +128,13 @@ export const githubUserToken = (
     missing: () => new GitHubUserNotLinked(userId),
   }).pipe(
     Effect.map((token): string | undefined => token),
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`GitHub user token unavailable for ${userId}`, cause).pipe(Effect.as(undefined)),
-    ),
+    Effect.catchCause((cause) => {
+      // Not linked is the normal bot path (hit on every git request): no noise.
+      const notLinked = Cause.squash(cause) instanceof GitHubUserNotLinked;
+      return (
+        notLinked
+          ? Effect.logDebug(`GitHub not linked for ${userId}; using the app`)
+          : Effect.logWarning(`GitHub user token unavailable for ${userId}`, cause)
+      ).pipe(Effect.as(undefined));
+    }),
   );

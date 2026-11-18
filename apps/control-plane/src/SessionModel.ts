@@ -21,8 +21,12 @@ export type SessionStatus =
 
 /** Statuses after which the session holds no VM and no slot. */
 export const RESTING: ReadonlySet<SessionStatus> = new Set(["idle", "completed", "failed", "terminated"]);
-/** Statuses in which the session's bearer is honoured by the proxies. */
-export const LIVE: ReadonlySet<SessionStatus> = new Set(["provisioning", "running"]);
+/**
+ * Statuses in which the session's bearer is honoured by the proxies.
+ * `stopping` is included so the runner can still push the interrupted turn's
+ * work (and report it) during the stop grace period.
+ */
+export const LIVE: ReadonlySet<SessionStatus> = new Set(["provisioning", "running", "stopping"]);
 
 export interface EffectiveLimits {
   readonly maxSessionSeconds: number;
@@ -32,9 +36,20 @@ export interface EffectiveLimits {
   readonly maxTurns: number;
 }
 
-export const effectiveLimits = (env: EnvironmentLimits = {}): EffectiveLimits => ({
-  maxSessionSeconds: Math.min(env.maxSessionSeconds ?? Limits.maxSessionSeconds, Limits.maxSessionSeconds),
-  idleSeconds: env.idleSeconds ?? Limits.idleSeconds,
+/** Deployment-wide caps (`SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS`). */
+export interface LimitCaps {
+  readonly idleSeconds?: number | undefined;
+  readonly maxSessionSeconds?: number | undefined;
+}
+
+const capped = (value: number, cap: number | undefined) => (cap !== undefined && cap > 0 ? Math.min(value, cap) : value);
+
+export const effectiveLimits = (env: EnvironmentLimits = {}, caps: LimitCaps = {}): EffectiveLimits => ({
+  maxSessionSeconds: capped(
+    Math.min(env.maxSessionSeconds ?? Limits.maxSessionSeconds, Limits.maxSessionSeconds),
+    caps.maxSessionSeconds,
+  ),
+  idleSeconds: capped(env.idleSeconds ?? Limits.idleSeconds, caps.idleSeconds),
   provisionTimeoutSeconds: Limits.provisionTimeoutSeconds,
   maxBudgetUsd: env.maxBudgetUsd ?? Limits.maxBudgetUsd,
   maxTurns: env.maxTurns ?? Limits.maxTurns,

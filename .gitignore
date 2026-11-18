@@ -5,3 +5,4 @@ node_modules
 .tsbuild
 *.tsbuildinfo
 .fakes
+.e2e-home

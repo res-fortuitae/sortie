@@ -24,8 +24,21 @@ export type RpcOf<Shape> = {
     : never;
 };
 
+/**
+ * Resolved lazily, per method call: namespaces are `undefined` at plan time
+ * (construction phases run during `alchemy plan` too), so `getByName` must
+ * not be called until a method is actually invoked at runtime.
+ */
 const stub = <Shape>(namespace: Cloudflare.DurableObject<Shape>, name: string): RpcOf<Shape> =>
-  namespace.getByName(name) as unknown as RpcOf<Shape>;
+  new Proxy({} as RpcOf<Shape>, {
+    get: (_target, method) => {
+      if (typeof method !== "string" || method === "then") return undefined;
+      return (...args: ReadonlyArray<unknown>) =>
+        (namespace.getByName(name) as unknown as Record<string, (...a: ReadonlyArray<unknown>) => unknown>)[method]!(
+          ...args,
+        );
+    },
+  });
 
 export const _checkTenant = (shape: RpcOf<TenantDO>): TenantRpc => shape;
 export const _checkRegistry = (shape: RpcOf<RegistryDO>): RegistryRpc => shape;

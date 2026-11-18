@@ -61,6 +61,16 @@ export const SettingsConfig = Config.all({
     secret: Config.Redacted("HTTP_INTEGRATION_SECRET"),
   }),
 
+  /**
+   * Optional caps on every environment's session limits (seconds). Unset in
+   * normal use; the local e2e test shortens them to exercise idle/deadline
+   * cleanup without waiting 30 minutes.
+   */
+  limitOverrides: Config.all({
+    idleSeconds: Config.Int("SESSION_IDLE_SECONDS").pipe(Config.option),
+    maxSessionSeconds: Config.Int("SESSION_MAX_SECONDS").pipe(Config.option),
+  }),
+
   anthropic: Config.all({
     apiUrl: url("ANTHROPIC_API_URL", "https://api.anthropic.com"),
     model: url("AGENT_MODEL", "claude-opus-5-5"),

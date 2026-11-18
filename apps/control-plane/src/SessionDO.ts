@@ -508,11 +508,31 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
               : {}),
           }));
           if (directive._tag === "Connected") yield* onConnected;
+          // The runner's final turn after a Stop: its work is pushed and reported.
+          if (directive._tag === "TurnCompleted" && record.status === "stopping") yield* finishStop;
           if (directive._tag === "Terminate") {
             yield* update((r) => ({ ...r, error: directive.message }));
             yield* teardown("failed");
           }
         });
+
+      // ── stop ──
+
+      const stoppedMessage = (record: SessionRecord) =>
+        record.prUrl ? `Stopped. Work so far is in ${record.prUrl}.` : `Stopped. Any pushed work is on \`${record.branch}\`.`;
+
+      /**
+       * End a stop: reap the VM, then pick up prompts that arrived while
+       * stopping (they start a fresh VM on the same branch).
+       */
+      const finishStop = Effect.gen(function* () {
+        yield* teardown("terminated");
+        const after = yield* load;
+        if (after && after.queuedPrompts.length > 0 && RESTING.has(after.status)) {
+          yield* update((r) => (RESTING.has(r.status) ? requeue(r) : r));
+          yield* provisionInBackground;
+        }
+      });
 
       // ── timers ──
 
@@ -547,7 +567,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             yield* teardown("completed");
             return;
           case "stop-timeout":
-            yield* teardown("terminated");
+            // The runner never confirmed the stop: report it ourselves.
+            yield* report("response", reporter.response(stoppedMessage(record)));
+            yield* finishStop;
             return;
         }
       });
@@ -585,7 +607,10 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
               envId: spec.id,
               repo: { owner: spec.repo.owner, name: spec.repo.name, baseBranch: spec.repo.baseBranch },
               branch: branchName(started.task, started.externalSessionId),
-              limits: effectiveLimits(spec.limits),
+              limits: effectiveLimits(spec.limits, {
+                idleSeconds: Option.getOrUndefined(settings.limitOverrides.idleSeconds),
+                maxSessionSeconds: Option.getOrUndefined(settings.limitOverrides.maxSessionSeconds),
+              }),
               vm: null,
               tokenHash: null,
               queuedPrompts: [],
@@ -636,18 +661,20 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             const record = yield* load;
             if (!record) return null;
             if (RESTING.has(record.status) && !record.vm) return summarize(record);
-            yield* sendToRunner({ _tag: "Stop" }).pipe(Effect.ignore);
+            if (record.status === "stopping") return summarize(record);
             const now = Date.now();
-            yield* update((r) => ({ ...r, status: "stopping", stopRequestedAt: now }));
-            yield* teardown("terminated");
-            yield* report(
-              "response",
-              reporterFor(record).response(
-                record.prUrl
-                  ? `Stopped. Work so far is in ${record.prUrl}.`
-                  : `Stopped. Any pushed work is on \`${record.branch}\`.`,
-              ),
-            );
+            // Mark first so the runner's final TurnCompleted is seen as the stop's end.
+            yield* update((r) => ({ ...r, status: "stopping", stopRequestedAt: now, queuedPrompts: [] }));
+            const delivered =
+              record.status === "running" &&
+              (yield* sendToRunner({ _tag: "Stop" }).pipe(Effect.orElseSucceed(() => false)));
+            if (!delivered) {
+              // No runner to wind down (queued / provisioning / awaiting credentials):
+              // reap now. Otherwise the runner pushes, reports "Stopped." and its
+              // TurnCompleted ends the stop (or the stop-timeout alarm does).
+              yield* teardown("terminated");
+              yield* report("response", reporterFor(record).response(stoppedMessage(record)));
+            }
             const final = yield* load;
             return final && summarize(final);
           }),

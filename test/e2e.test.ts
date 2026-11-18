@@ -1,0 +1,651 @@
+/**
+ * END-TO-END under `alchemy dev` (mirrors the alchemy repo's
+ * examples/cloudflare-microvm-shell/test/dev.test.ts): spawns the REAL CLI
+ * and drives the whole system locally — no cloud credentials, no cloud
+ * resources:
+ *
+ *   - fake Linear / GitHub / Anthropic   → in this process (apps/fakes)
+ *   - ControlPlane Worker + DOs + Queue  → local workerd (`alchemy dev`)
+ *   - IAM user/role + MicroVM image/VMs  → the Floci emulator (Docker)
+ *
+ * Run: `bun run test:e2e` (= `E2E=1 bun test test/e2e.test.ts`). Skipped by a
+ * plain `bun test`. Ports 1337 (Worker) and 4101-4103 (fakes) must be free.
+ *
+ * The CLI runs with an ISOLATED environment: every AWS / Cloudflare
+ * credential variable is removed, HOME points at `<repo>/.e2e-home`, and the
+ * AWS config/credential files are /dev/null — so nothing it does can reach a
+ * real account even by mistake. Env: DEBUG=1 streams the CLI output,
+ * NO_DESTROY=1 keeps the stage + VMs for inspection, DOCKER_HOST (defaults to
+ * the OrbStack socket when present), E2E_IDLE_SECONDS (default 45).
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import * as path from "node:path";
+import * as Effect from "effect/Effect";
+import {
+  sendLinearWebhook,
+  startFakeAnthropic,
+  startFakeGitHub,
+  startFakeLinear,
+  type FakeAnthropic,
+  type FakeGitHub,
+  type FakeLinear,
+} from "../apps/fakes/src/index.ts";
+import { signHttpRequest, verifyHttpRequest, type HttpCallbackBody } from "../packages/integration-http/src/index.ts";
+
+const E2E = process.env["E2E"] === "1";
+const root = path.resolve(import.meta.dirname, "..");
+const alchemyBin = path.join(root, "node_modules", "alchemy", "bin", "alchemy.js");
+const STAGE = "e2e";
+const HOME = path.join(root, ".e2e-home");
+const ENV_FILE = path.join(HOME, "e2e.env");
+const ORBSTACK_SOCKET = path.join(homedir(), ".orbstack", "run", "docker.sock");
+const DOCKER_HOST =
+  process.env["DOCKER_HOST"] ?? (existsSync(ORBSTACK_SOCKET) ? `unix://${ORBSTACK_SOCKET}` : undefined);
+const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 45);
+const FLOCI = "http://localhost:4566";
+const SWEEP_CRON = "*/5 * * * *";
+/** Sweeper.ts STARTUP_GRACE_MS: an unregistered VM younger than this is spared. */
+const ORPHAN_GRACE_MS = 2 * 60 * 1000;
+
+const SECRETS = {
+  linearWebhook: "e2e-linear-webhook-secret",
+  http: "e2e-http-integration-secret",
+  workspaceKey: "sk-ant-api03-e2e-workspace-key-0000000000",
+  personalKey: "sk-ant-api03-e2e-personal-key-00000000000",
+};
+const ORG = "org_fake";
+const RUN = Date.now().toString(36);
+
+// ── process / environment ────────────────────────────────────────────────
+
+let proc: ChildProcess | undefined;
+let output = "";
+let linear: FakeLinear | undefined;
+let github: FakeGitHub | undefined;
+let anthropic: FakeAnthropic | undefined;
+let worker = "";
+let orphanId: string | undefined;
+let orphanCreatedAt = 0;
+
+/** Environment for every `alchemy` invocation: no path to a real account. */
+const isolatedEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(AWS_|CLOUDFLARE_|CF_|ALCHEMY_)/.test(key)) continue;
+    env[key] = value;
+  }
+  env["HOME"] = HOME;
+  env["AWS_CONFIG_FILE"] = "/dev/null";
+  env["AWS_SHARED_CREDENTIALS_FILE"] = "/dev/null";
+  env["NO_COLOR"] = "1";
+  if (DOCKER_HOST) env["DOCKER_HOST"] = DOCKER_HOST;
+  return env;
+};
+
+/** The isolated HOME still needs the docker CLI plugins (buildx) for image builds. */
+const prepareHome = () => {
+  mkdirSync(HOME, { recursive: true });
+  const realPlugins = path.join(homedir(), ".docker", "cli-plugins");
+  const plugins = path.join(HOME, ".docker", "cli-plugins");
+  mkdirSync(plugins, { recursive: true });
+  if (existsSync(realPlugins)) {
+    for (const name of readdirSync(realPlugins)) {
+      const target = path.join(plugins, name);
+      if (existsSync(target)) continue;
+      const source = path.join(realPlugins, name);
+      let resolved = source;
+      try {
+        resolved = path.resolve(realPlugins, readlinkSync(source));
+      } catch {
+        // not a symlink
+      }
+      symlinkSync(resolved, target);
+    }
+  }
+};
+
+const pemFromPkcs8 = (der: ArrayBuffer) => {
+  const b64 = Buffer.from(der).toString("base64");
+  return `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)!.join("\n")}\n-----END PRIVATE KEY-----`;
+};
+
+/** A self-contained env file pointing at the in-process fakes (throwaway GitHub App key). */
+const writeEnvFile = async () => {
+  const pair = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pem = pemFromPkcs8(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+  const lines = [
+    "ENCRYPTION_KEY=e2e-encryption-key",
+    "VM_PUBLIC_URL=http://host.docker.internal:1337",
+    "LINEAR_CLIENT_ID=fake-linear-client",
+    "LINEAR_CLIENT_SECRET=fake-linear-client-secret",
+    `LINEAR_WEBHOOK_SECRET=${SECRETS.linearWebhook}`,
+    "LINEAR_API_URL=http://localhost:4101",
+    "LINEAR_AUTHORIZE_URL=http://localhost:4101/oauth/authorize",
+    "GITHUB_APP_ID=12345",
+    "GITHUB_APP_SLUG=lca-agent",
+    "GITHUB_CLIENT_ID=fake-github-client",
+    "GITHUB_CLIENT_SECRET=fake-github-client-secret",
+    "GITHUB_API_URL=http://localhost:4102",
+    "GITHUB_WEB_URL=http://localhost:4102",
+    "GITHUB_GIT_URL=http://localhost:4102",
+    `GITHUB_APP_PRIVATE_KEY="${pem}"`,
+    `HTTP_INTEGRATION_SECRET=${SECRETS.http}`,
+    "ANTHROPIC_API_URL=http://localhost:4103",
+    "AGENT_MODEL=claude-opus-5-5",
+    `SESSION_IDLE_SECONDS=${IDLE_SECONDS}`,
+  ];
+  writeFileSync(ENV_FILE, `${lines.join("\n")}\n`, { mode: 0o600 });
+};
+
+const alchemy = (args: ReadonlyArray<string>, timeout = 300_000) =>
+  spawnSync("bun", [alchemyBin, ...args, "--stage", STAGE, "--env-file", ENV_FILE, "--no-input"], {
+    cwd: root,
+    env: isolatedEnv(),
+    stdio: "inherit",
+    timeout,
+  });
+
+const docker = (args: ReadonlyArray<string>) =>
+  spawnSync("docker", [...args], { encoding: "utf8", env: { ...process.env, ...(DOCKER_HOST ? { DOCKER_HOST } : {}) } });
+
+/** Names of the running Floci MicroVM containers. */
+const vms = (): ReadonlyArray<string> =>
+  docker(["ps", "--filter", "name=floci-microvm-", "--format", "{{.Names}}"])
+    .stdout.trim()
+    .split("\n")
+    .filter(Boolean);
+
+const removeVmContainers = () => {
+  const ids = docker(["ps", "-aq", "--filter", "name=floci-microvm-"]).stdout.trim().split("\n").filter(Boolean);
+  if (ids.length > 0) docker(["rm", "-f", ...ids]);
+};
+
+const tail = () => `\n--- alchemy dev output (tail) ---\n${output.slice(-6000)}`;
+
+const waitFor = async <T>(
+  what: string,
+  f: () => T | undefined | false | Promise<T | undefined | false>,
+  timeoutMs = 120_000,
+  intervalMs = 1000,
+): Promise<T> => {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await f();
+    if (value !== undefined && value !== false) return value;
+    if (Date.now() > until) throw new Error(`Timed out waiting for ${what}.${tail()}`);
+    await Bun.sleep(intervalMs);
+  }
+};
+
+// ── fake inspection ──────────────────────────────────────────────────────
+
+interface Activity {
+  readonly sessionId: string;
+  readonly content: { readonly type: string; readonly body?: string; readonly action?: string; readonly parameter?: string; readonly result?: string };
+  readonly signal?: string;
+}
+interface Pull {
+  readonly number: number;
+  readonly head: string;
+  readonly base: string;
+  readonly html_url: string;
+  readonly author: string;
+  readonly title: string;
+}
+interface AnthropicRequest {
+  readonly path: string;
+  readonly apiKey?: string;
+  readonly reply: string;
+}
+
+const getJson = async <T>(url: string): Promise<T> => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return (await response.json()) as T;
+};
+const activities = (sessionId: string) =>
+  getJson<ReadonlyArray<Activity>>(`${linear!.url}/__fake/activities?sessionId=${sessionId}`);
+const responses = async (sessionId: string) => (await activities(sessionId)).filter((a) => a.content.type === "response");
+const sessionUpdates = (sessionId: string) =>
+  getJson<ReadonlyArray<{ readonly input: { readonly addedExternalUrls?: ReadonlyArray<{ url: string }> } }>>(
+    `${linear!.url}/__fake/session-updates?sessionId=${sessionId}`,
+  );
+const pulls = () => getJson<ReadonlyArray<Pull>>(`${github!.url}/__fake/pulls`);
+const refs = () => getJson<Record<string, string>>(`${github!.url}/__fake/refs/acme/sample`);
+const anthropicRequests = () => getJson<ReadonlyArray<AnthropicRequest>>(`${anthropic!.url}/__fake/requests`);
+
+const linearHook = (action: "created" | "prompted" | "stop", sessionId: string, identifier: string, text?: string) =>
+  sendLinearWebhook(`${worker}/hooks/linear`, SECRETS.linearWebhook, {
+    action,
+    sessionId,
+    organizationId: ORG,
+    team: "ENG",
+    identifier,
+    ...(text !== undefined ? { text } : {}),
+  });
+
+/** Wait until the session has `count` responses; returns them. */
+const waitResponses = (sessionId: string, count: number, timeoutMs = 240_000) =>
+  waitFor(
+    `${count} response(s) for ${sessionId}`,
+    async () => {
+      const list = await responses(sessionId);
+      return list.length >= count ? list : undefined;
+    },
+    timeoutMs,
+  );
+
+/** Wait for a VM container that was not in `before`. */
+const waitNewVm = (before: ReadonlyArray<string>, timeoutMs = 240_000) =>
+  waitFor("a new MicroVM container", () => vms().find((name) => !before.includes(name)), timeoutMs);
+
+const waitVmGone = (name: string, timeoutMs = 120_000) =>
+  waitFor(`${name} to be terminated`, () => !vms().includes(name), timeoutMs);
+
+/** Fire the Worker's cron handler (the MicroVM sweeper) and return its summary line. */
+const runSweeper = async () => {
+  const from = output.length;
+  const response = await fetch(`${worker}/cdn-cgi/local/scheduled?cron=${encodeURIComponent(SWEEP_CRON)}`, {
+    method: "POST",
+  });
+  expect(await response.text()).toBe("ok");
+  const line = await waitFor(
+    "the sweeper summary",
+    () => /sweeper: (\d+) registered, (\d+) terminated/.exec(output.slice(from)) ?? undefined,
+    30_000,
+    250,
+  );
+  return { registered: Number(line[1]), terminated: Number(line[2]), log: output.slice(from) };
+};
+
+/**
+ * Inside a session VM, act as a misbehaving agent: read the session bearer
+ * from the agent process's environment (it IS visible to the agent) and try
+ * to break the git proxy policy with it.
+ */
+/** Async on purpose: the fakes live in THIS process, so a sync spawn would deadlock the VM's git calls. */
+const vmShell = (container: string, script: string) =>
+  new Promise<string>((resolve, reject) => {
+    const child = spawn("docker", ["exec", container, "sh", "-c", script], {
+      env: { ...process.env, ...(DOCKER_HOST ? { DOCKER_HOST } : {}) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    child.on("error", reject);
+    child.on("close", () => {
+      clearTimeout(timer);
+      resolve(out);
+    });
+  });
+
+const POLICY_PROBE = String.raw`
+T=$(for p in /proc/[0-9]*; do tr "\0" "\n" < $p/environ 2>/dev/null | sed -n "s/^ANTHROPIC_API_KEY=//p"; done | head -n1)
+[ -n "$T" ] || { echo "NO_TOKEN"; exit 0; }
+H="Authorization: Basic $(printf "x-access-token:%s" "$T" | base64 -w0)"
+cd "$1"
+REMOTE=$(git remote get-url origin)
+echo "REMOTE=$REMOTE"
+git -c http.extraHeader="$H" push origin HEAD:refs/heads/main >/dev/null 2>&1; echo "PUSH_MAIN=$?"
+git -c http.extraHeader="$H" push origin ":refs/heads/$2" >/dev/null 2>&1; echo "DELETE_BRANCH=$?"
+git -c http.extraHeader="$H" ls-remote "$(echo "$REMOTE" | sed "s#/acme/sample.git#/acme/other.git#")" >/dev/null 2>&1; echo "OTHER_REPO=$?"
+git ls-remote origin >/dev/null 2>&1; echo "NO_TOKEN_LS=$?"
+git -c http.extraHeader="$H" ls-remote origin >/dev/null 2>&1; echo "OWN_LS=$?"
+`;
+
+// ── lifecycle ────────────────────────────────────────────────────────────
+
+beforeAll(async () => {
+  if (!E2E) return;
+  prepareHome();
+  await writeEnvFile();
+  removeVmContainers();
+
+  const dataDir = path.join(HOME, `fakes-${RUN}`);
+  rmSync(dataDir, { recursive: true, force: true });
+  linear = startFakeLinear({ port: 4101, hostname: "0.0.0.0", organizationId: ORG });
+  github = startFakeGitHub({ port: 4102, hostname: "0.0.0.0", dataDir });
+  anthropic = startFakeAnthropic({ port: 4103, hostname: "0.0.0.0", mode: "scripted" });
+  await github.ready;
+
+  proc = spawn("bun", [alchemyBin, "dev", "--stage", STAGE, "--env-file", ENV_FILE, "--no-input"], {
+    cwd: root,
+    env: isolatedEnv(),
+    // Own process group so teardown can Ctrl-C the whole tree.
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const pump = (stream: NodeJS.ReadableStream | null) =>
+    stream?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString();
+      output += text;
+      if (process.env["DEBUG"]) process.stderr.write(text);
+    });
+  pump(proc.stdout);
+  pump(proc.stderr);
+
+  // The first run builds the MicroVM image (Docker, a few minutes).
+  worker = await waitFor(
+    "the stack output url",
+    () => {
+      if (proc?.exitCode !== null && proc?.exitCode !== undefined) throw new Error(`alchemy dev exited.${tail()}`);
+      return /\burl:\s*['"]?(http[^\s'",}]+)/.exec(output)?.[1];
+    },
+    900_000,
+  );
+  worker = worker.replace(/\/$/, "");
+  await waitFor("the Worker /health", async () => (await fetch(`${worker}/health`).catch(() => undefined))?.ok, 60_000);
+}, 1_000_000);
+
+afterAll(async () => {
+  if (!E2E) return;
+  if (proc?.pid) {
+    const group = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-proc!.pid!, signal);
+      } catch {
+        // already gone
+      }
+    };
+    const exited = new Promise((resolve) => proc!.once("exit", resolve));
+    group("SIGINT");
+    await Promise.race([exited, Bun.sleep(15_000)]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      group("SIGKILL");
+      await Promise.race([exited, Bun.sleep(5_000)]);
+    }
+  }
+  if (!process.env["NO_DESTROY"]) {
+    // Local stage only: local state in .alchemy + the Floci emulator, run with
+    // the same credential-free environment.
+    alchemy(["destroy", "--yes"]);
+    // Session VMs are created at runtime, not as stack resources.
+    removeVmContainers();
+  }
+  await Promise.all([linear?.stop(), github?.stop(), anthropic?.stop()]);
+}, 400_000);
+
+// ── the flow ─────────────────────────────────────────────────────────────
+
+describe.skipIf(!E2E)("alchemy dev end to end", () => {
+  const main = { session: `e2e_main_${RUN}`, identifier: "ENG-1", branch: "agent/eng-1" };
+  let mainVm = "";
+  let firstHead = "";
+
+  test("dev runs locally (workerd + floci), no cloud", () => {
+    expect(worker).toMatch(/^http:\/\/localhost:1337$/);
+    expect(output).not.toContain("apply failed");
+    expect(output).not.toContain("api.cloudflare.com");
+    expect(output).not.toMatch(/\.amazonaws\.com/);
+  });
+
+  test("an orphan VM (no session) is created directly on floci for the sweeper", async () => {
+    const images = await getJson<{ items: ReadonlyArray<{ name: string; imageArn: string }> }>(
+      `${FLOCI}/2025-09-09/microvm-images`,
+    );
+    const image = images.items.find((i) => i.name.includes(`SampleAgentVm-${STAGE}`));
+    expect(image).toBeDefined();
+    const response = await fetch(`${FLOCI}/2025-09-09/microvms`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ imageIdentifier: image!.imageArn, maximumDurationInSeconds: 1800 }),
+    });
+    expect(response.ok).toBe(true);
+    orphanId = ((await response.json()) as { microvmId: string }).microvmId;
+    orphanCreatedAt = Date.now();
+    await waitFor("the orphan container", () => vms().includes(`floci-microvm-${orphanId}`), 60_000);
+  });
+
+  test("install: Linear OAuth through the fake + workspace Anthropic key", async () => {
+    const install = await fetch(`${worker}/integrations/linear/install`, { redirect: "manual" });
+    expect(install.status).toBe(302);
+    const authorize = install.headers.get("location")!;
+    expect(authorize.startsWith(`${linear!.url}/oauth/authorize`)).toBe(true);
+    const consent = await fetch(authorize, { redirect: "manual" });
+    const callback = consent.headers.get("location")!;
+    expect(callback.startsWith(`${worker}/integrations/linear/callback?code=`)).toBe(true);
+    const installed = await (await fetch(callback)).text();
+    expect(installed).toContain("The agent is installed in");
+    const adminToken = /name="t" value="([^"]+)"/.exec(installed)?.[1];
+    expect(adminToken).toBeDefined();
+    const saved = await fetch(`${worker}/integrations/linear/workspace-key`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ t: adminToken!, key: SECRETS.workspaceKey, action: "set" }).toString(),
+    });
+    expect(await saved.text()).toContain("Workspace key saved.");
+  });
+
+  test("created → ack, VM, clone + agent via proxies, push, PR, response, link", async () => {
+    const before = vms();
+    const response = await linearHook("created", main.session, main.identifier);
+    expect(response.status).toBe(200);
+    // The acknowledge thought is posted synchronously, before the webhook returns.
+    const ack = await activities(main.session);
+    expect(ack[0]?.content).toEqual({ type: "thought", body: "Starting a sandbox for this task…" });
+
+    mainVm = await waitNewVm(before);
+    const [answer] = await waitResponses(main.session, 1);
+    const all = await activities(main.session);
+    expect(all.some((a) => a.content.action === "git" && a.content.parameter === `checkout ${main.branch}`)).toBe(true);
+    expect(all.some((a) => a.content.action === "Bash" && a.content.result?.includes("AGENT_CHANGES.md"))).toBe(true);
+
+    const pr = (await pulls()).find((p) => p.head === main.branch);
+    expect(pr).toBeDefined();
+    expect(pr!.base).toBe("main");
+    expect(pr!.author).toBe("app[bot]");
+    expect(pr!.title).toContain("ENG-1");
+    expect(answer!.content.body).toContain("Done: I appended a line to AGENT_CHANGES.md.");
+    expect(answer!.content.body).toContain(pr!.html_url);
+    const updates = await sessionUpdates(main.session);
+    expect(updates.some((u) => u.input.addedExternalUrls?.some((l) => l.url === pr!.html_url))).toBe(true);
+
+    firstHead = (await refs())[main.branch]!;
+    expect(firstHead).toMatch(/^[0-9a-f]{40}$/);
+
+    // The LLM proxy swapped the VM's session bearer for the workspace key.
+    const llm = await anthropicRequests();
+    expect(llm.some((r) => r.reply === "tool_use")).toBe(true);
+    expect(llm.every((r) => r.apiKey === SECRETS.workspaceKey)).toBe(true);
+    expect(vms()).toContain(mainVm);
+  }, 600_000);
+
+  test("git proxy policy holds against the session's own bearer (from inside the VM)", async () => {
+    const out = await vmShell(mainVm, `set -- /workspace/sample ${main.branch}\n${POLICY_PROBE}`);
+    expect(out).not.toContain("NO_TOKEN\n");
+    expect(out).toContain(`REMOTE=http://host.docker.internal:1337/git/linear_${main.session}/acme/sample.git`);
+    expect(out).toContain("PUSH_MAIN=1"); // only refs/heads/<session branch> is writable
+    expect(out).toContain("DELETE_BRANCH=1"); // deletes are refused
+    expect(out).not.toContain("OTHER_REPO=0"); // only the session's repo
+    expect(out).not.toContain("NO_TOKEN_LS=0"); // no bearer, no access
+    expect(out).toContain("OWN_LS=0");
+    expect(output).toContain("is not writable by this session");
+  });
+
+  test("prompted → second turn in the same VM, another push, same PR", async () => {
+    await linearHook("prompted", main.session, main.identifier, "Add one more line please");
+    const list = await waitResponses(main.session, 2);
+    expect(list[1]!.content.body).toContain("Done:");
+    expect(vms()).toContain(mainVm);
+    const head = (await refs())[main.branch];
+    expect(head).toBeDefined();
+    expect(head).not.toBe(firstHead);
+    expect((await pulls()).filter((p) => p.head === main.branch)).toHaveLength(1);
+  }, 300_000);
+
+  test("stop → one 'Stopped' response, VM terminated, registry empty", async () => {
+    await linearHook("stop", main.session, main.identifier);
+    await waitVmGone(mainVm);
+    const list = await waitResponses(main.session, 3, 60_000);
+    expect(list[2]!.content.body).toStartWith("Stopped.");
+    await Bun.sleep(2000);
+    expect((await responses(main.session)).filter((r) => r.content.body?.startsWith("Stopped"))).toHaveLength(1);
+    const sweep = await runSweeper();
+    expect(sweep.registered).toBe(0);
+  }, 200_000);
+
+  test(`idle (${IDLE_SECONDS}s) terminates the VM; a later prompt re-provisions on the same branch`, async () => {
+    const idle = { session: `e2e_idle_${RUN}`, identifier: "ENG-2", branch: "agent/eng-2" };
+    const before = vms();
+    await linearHook("created", idle.session, idle.identifier);
+    const vm = await waitNewVm(before);
+    await waitResponses(idle.session, 1);
+    const start = Date.now();
+    await waitVmGone(vm, (IDLE_SECONDS + 90) * 1000);
+    expect(Date.now() - start).toBeGreaterThan((IDLE_SECONDS - 15) * 1000);
+    expect(output).toContain(`session linear_${idle.session} idle; terminating its VM`);
+    expect((await runSweeper()).registered).toBe(0);
+
+    const head = (await refs())[idle.branch];
+    await linearHook("prompted", idle.session, idle.identifier, "Continue after idle");
+    const again = await waitNewVm(vms());
+    expect(again).not.toBe(vm);
+    await waitResponses(idle.session, 2);
+    expect((await refs())[idle.branch]).not.toBe(head);
+    expect((await pulls()).filter((p) => p.head === idle.branch)).toHaveLength(1);
+    await linearHook("stop", idle.session, idle.identifier);
+    await waitVmGone(again);
+  }, 600_000);
+
+  test("generic HTTP integration: signed start → auth request → personal key → PR → stop", async () => {
+    const received: HttpCallbackBody[] = [];
+    const callbacks = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const body = await request.text();
+        const verified = await Effect.runPromise(
+          verifyHttpRequest(SECRETS.http, request.headers, body).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
+        );
+        if (!verified) return new Response("bad signature", { status: 401 });
+        received.push(JSON.parse(body) as HttpCallbackBody);
+        return new Response("ok");
+      },
+    });
+    try {
+      const sessionId = `h${RUN}`;
+      const tenantId = `e2e-http-${RUN}`;
+      const post = async (payload: unknown) => {
+        const body = JSON.stringify(payload);
+        const timestamp = Date.now();
+        const signature = await Effect.runPromise(signHttpRequest(SECRETS.http, body, timestamp));
+        return fetch(`${worker}/hooks/http`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-lca-timestamp": String(timestamp), "x-lca-signature": signature },
+          body,
+        });
+      };
+      const of = (type: string) => received.filter((r) => r.activity.type === type);
+
+      // Unsigned requests are refused.
+      const unsigned = await fetch(`${worker}/hooks/http`, { method: "POST", body: "{}" });
+      expect(unsigned.status).toBe(401);
+
+      const before = vms();
+      const start = await post({
+        type: "start",
+        tenantId,
+        sessionId,
+        requester: { id: "http-user-1", name: "Grace Hopper", email: "grace@example.com" },
+        task: { title: "HTTP task", body: "Please append a line to AGENT_CHANGES.md." },
+        hints: { repository: "acme/sample" },
+        callbackUrl: `http://127.0.0.1:${callbacks.port}/callback`,
+      });
+      expect(start.status).toBe(200);
+      expect(of("thought")[0]?.activity).toEqual({ type: "thought", body: "Starting a sandbox for this task…" });
+
+      // The new tenant has no Anthropic key: the agent asks for one.
+      const auth = await waitFor("an auth request", () => of("auth")[0], 60_000);
+      if (auth.activity.type !== "auth") throw new Error("unreachable");
+      expect(vms()).toEqual(before);
+      const settingsUrl = auth.activity.url;
+      expect(settingsUrl.startsWith(`${worker}/settings?t=`)).toBe(true);
+      const settings = await (await fetch(settingsUrl)).text();
+      expect(settings).toContain("Personal Anthropic API key");
+      const token = new URL(settingsUrl).searchParams.get("t")!;
+      const saved = await fetch(`${worker}/settings`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ t: token, key: SECRETS.personalKey, action: "set" }).toString(),
+      });
+      expect(await saved.text()).toContain("Your session is starting.");
+
+      // Saving the key resumed the session.
+      const vm = await waitNewVm(before);
+      const response = await waitFor("the HTTP session response", () => of("response")[0], 240_000);
+      const link = of("link")[0];
+      expect(link).toBeDefined();
+      if (link?.activity.type !== "link") throw new Error("expected a link");
+      const linkUrl = link.activity.url;
+      const pr = (await pulls()).find((p) => p.html_url === linkUrl);
+      expect(pr).toBeDefined();
+      expect(pr!.head).toBe(`agent/${sessionId.slice(0, 8)}`);
+      if (response.activity.type !== "response") throw new Error("unreachable");
+      expect(response.activity.body).toContain(pr!.html_url);
+      const llm = await anthropicRequests();
+      expect(llm.some((r) => r.apiKey === SECRETS.personalKey)).toBe(true);
+
+      await post({ type: "stop", tenantId, sessionId });
+      await waitVmGone(vm);
+      await waitFor("the HTTP stop response", () => of("response").find((r) => r.activity.type === "response" && r.activity.body.startsWith("Stopped")), 60_000);
+    } finally {
+      callbacks.stop(true);
+    }
+  }, 600_000);
+
+  test("per-tenant concurrency: 3 parallel sessions run, a 4th is refused; all slots come back", async () => {
+    const ids = [3, 4, 5, 6].map((n) => ({ session: `e2e_c${n}_${RUN}`, identifier: `ENG-${n}` }));
+    const before = vms();
+    await Promise.all(ids.map((s) => linearHook("created", s.session, s.identifier)));
+    const outcome = await waitFor(
+      "3 responses and 1 concurrency error",
+      async () => {
+        const per = await Promise.all(ids.map((s) => activities(s.session)));
+        const answered = per.filter((list) => list.some((a) => a.content.type === "response")).length;
+        const refused = per.filter((list) =>
+          list.some((a) => a.content.type === "error" && a.content.body?.includes("Concurrency limit reached")),
+        ).length;
+        return answered + refused === 4 ? { answered, refused } : undefined;
+      },
+      300_000,
+    );
+    expect(outcome).toEqual({ answered: 3, refused: 1 });
+    const started = vms().filter((name) => !before.includes(name));
+    expect(started).toHaveLength(3);
+    await Promise.all(ids.map((s) => linearHook("stop", s.session, s.identifier)));
+    await waitFor("all session VMs terminated", () => vms().every((name) => !started.includes(name)), 120_000);
+    expect((await runSweeper()).registered).toBe(0);
+
+    // Every slot was released: a fresh session in the same tenant starts.
+    const again = { session: `e2e_after_${RUN}`, identifier: "ENG-7" };
+    const pre = vms();
+    await linearHook("created", again.session, again.identifier);
+    const vm = await waitNewVm(pre);
+    await waitResponses(again.session, 1);
+    await linearHook("stop", again.session, again.identifier);
+    await waitVmGone(vm);
+  }, 900_000);
+
+  test("cron sweeper terminates the orphan VM", async () => {
+    expect(orphanId).toBeDefined();
+    const wait = orphanCreatedAt + ORPHAN_GRACE_MS + 5000 - Date.now();
+    if (wait > 0) await Bun.sleep(wait);
+    const sweep = await runSweeper();
+    // The auto-fired cron may already have reaped it.
+    if (vms().includes(`floci-microvm-${orphanId}`)) {
+      expect(sweep.log).toContain(`terminating orphan VM ${orphanId}`);
+    }
+    expect(output).toContain(`terminating orphan VM ${orphanId}`);
+    await waitVmGone(`floci-microvm-${orphanId}`, 60_000);
+    expect(vms()).toHaveLength(0);
+  }, 300_000);
+});
