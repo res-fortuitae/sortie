@@ -2,8 +2,13 @@
  * Linear Agents API webhook verification and decoding.
  *
  * - `Linear-Signature`: hex HMAC-SHA256 of the raw body with the webhook secret.
- * - `webhookTimestamp` (ms) in the body must be within 60s of now.
+ * - `webhookTimestamp` (ms, `Float!`) in the body must be within 60s of now.
  * - Only `AgentSessionEvent` (`created` / `prompted`) produce events.
+ *
+ * Every field read here is checked against Linear's published schema
+ * (`AgentSessionEventWebhookPayload` and its child payload types) by
+ * `test/schema.contract.test.ts`. The webhook issue payload carries no labels;
+ * `Linear.ts` fetches them with `ISSUE_LABELS_QUERY`.
  */
 import { Crypto, InvalidWebhook } from "@lca/core";
 import type { InboundEvent, InboundRequest, Requester } from "@lca/core";
@@ -14,33 +19,32 @@ import * as Schema from "effect/Schema";
 export const SOURCE = "linear";
 export const MAX_SKEW_MS = 60_000;
 
-/** Optional field that may also be sent as `null`. */
+/** Optional field that may also be sent as `null` (decoding is deliberately lenient). */
 const opt = <S extends Schema.Top>(schema: S) => Schema.optionalKey(Schema.NullOr(schema));
 
+/** `UserChildWebhookPayload`. */
 export const LinearUser = Schema.Struct({
   id: Schema.String,
   name: opt(Schema.String),
-  displayName: opt(Schema.String),
   email: opt(Schema.String),
   avatarUrl: opt(Schema.String),
   url: opt(Schema.String),
 });
 export type LinearUser = typeof LinearUser.Type;
 
-const Label = Schema.Struct({ name: Schema.String });
-
+/** `IssueWithDescriptionChildWebhookPayload` (no labels: see `ISSUE_LABELS_QUERY`). */
 export const LinearIssue = Schema.Struct({
   id: opt(Schema.String),
   identifier: opt(Schema.String),
   title: opt(Schema.String),
   description: opt(Schema.String),
   url: opt(Schema.String),
+  /** `TeamChildWebhookPayload`. */
   team: opt(Schema.Struct({ key: opt(Schema.String) })),
-  /** Either a plain array or a GraphQL-style connection. */
-  labels: opt(Schema.Union([Schema.Array(Label), Schema.Struct({ nodes: Schema.Array(Label) })])),
 });
 export type LinearIssue = typeof LinearIssue.Type;
 
+/** `AgentSessionWebhookPayload`. */
 export const AgentSession = Schema.Struct({
   id: Schema.String,
   status: opt(Schema.String),
@@ -50,20 +54,23 @@ export const AgentSession = Schema.Struct({
   url: opt(Schema.String),
 });
 
+/** `AgentActivityWebhookPayload`. */
 export const AgentActivity = Schema.Struct({
   id: opt(Schema.String),
-  body: opt(Schema.String),
+  /** `JSONObject`; on a prompted event it is an `AgentActivityPromptContent` (`{ type: "prompt", body }`). */
   content: opt(
     Schema.Struct({
       type: opt(Schema.String),
       body: opt(Schema.String),
     }),
   ),
+  /** `String` on the webhook; values are `AgentActivitySignal` (a stop request is `stop`). */
   signal: opt(Schema.String),
   userId: opt(Schema.String),
   user: opt(LinearUser),
 });
 
+/** `AgentSessionEventWebhookPayload`. */
 export const AgentSessionEvent = Schema.Struct({
   type: Schema.Literal("AgentSessionEvent"),
   action: Schema.String,
@@ -92,18 +99,11 @@ const invalid = (reason: string) => new InvalidWebhook({ reason });
 
 const toRequester = (user: LinearUser | null | undefined): Requester => {
   if (!user) return { id: "unknown" };
-  const name = user.name ?? user.displayName;
   return {
     id: user.id,
-    ...(name ? { name } : {}),
+    ...(user.name ? { name: user.name } : {}),
     ...(user.email ? { email: user.email } : {}),
   };
-};
-
-const labelNames = (labels: LinearIssue["labels"]): ReadonlyArray<string> | undefined => {
-  if (!labels) return undefined;
-  const list = "nodes" in labels ? labels.nodes : labels;
-  return list.map((l) => l.name);
 };
 
 export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> => {
@@ -115,7 +115,6 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
   const session = event.agentSession;
   if (event.action === "created") {
     const issue = session.issue ?? undefined;
-    const labels = labelNames(issue?.labels);
     const team = issue?.team?.key ?? undefined;
     const issueId = session.issueId ?? issue?.id ?? undefined;
     return [
@@ -129,10 +128,7 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
           ...(issue?.url ? { url: issue.url } : {}),
           ...(issue?.identifier ? { identifier: issue.identifier } : {}),
         },
-        hints: {
-          ...(team ? { team } : {}),
-          ...(labels ? { labels } : {}),
-        },
+        hints: team ? { team } : {},
         meta: issueId ? { issueId } : {},
       },
     ];
@@ -150,7 +146,7 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
         _tag: "UserPrompted",
         ...ref,
         author,
-        body: activity?.content?.body ?? activity?.body ?? "",
+        body: activity?.content?.body ?? "",
       },
     ];
   }

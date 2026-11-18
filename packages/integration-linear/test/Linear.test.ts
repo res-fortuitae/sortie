@@ -91,8 +91,8 @@ const createdEvent = (overrides: Record<string, unknown> = {}) => ({
       title: "Fix the bug",
       description: "It is broken",
       url: "https://linear.app/acme/issue/ENG-42",
-      team: { key: "ENG" },
-      labels: { nodes: [{ name: "backend" }, { name: "repo:acme/api" }] },
+      team: { id: "team-1", key: "ENG", name: "Engineering" },
+      teamId: "team-1",
     },
     comment: null,
     creator,
@@ -111,10 +111,21 @@ const decode = async (payload: unknown, options?: { secret?: string; signature?:
   return runErr((l) => l.decode(request));
 };
 
-const decodeOk = async (payload: unknown): Promise<ReadonlyArray<InboundEvent>> => {
+const decodeOk = async (payload: unknown, handler?: Handler): Promise<ReadonlyArray<InboundEvent>> => {
   const request = await webhook(payload);
-  return (await runOk((l) => l.decode(request))).value;
+  return (await runOk((l) => l.decode(request), handler)).value;
 };
+
+/** Answers `ISSUE_LABELS_QUERY` with `names`. */
+const labelsHandler =
+  (names: ReadonlyArray<string>): Handler =>
+  (req) => {
+    const { query } = JSON.parse(req.body) as { query: string };
+    if (query.includes("IssueLabels")) {
+      return json({ data: { issue: { labels: { nodes: names.map((name) => ({ name })) } } } });
+    }
+    return ok(req);
+  };
 
 describe("webhook verification", () => {
   test("accepts a valid signature", async () => {
@@ -155,9 +166,19 @@ describe("webhook verification", () => {
 });
 
 describe("webhook decoding", () => {
-  test("created → SessionStarted", async () => {
-    const [event] = await decodeOk(createdEvent());
-    expect(event).toEqual({
+  test("created → SessionStarted without any network call (webhook deadline)", async () => {
+    const http = fakeHttp(labelsHandler(["backend"]));
+    const request = await webhook(createdEvent());
+    const r = await Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          return yield* (yield* LinearIntegration).decode(request);
+        }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+      ),
+    );
+    if (r._tag === "Failure") throw new Error("decode failed");
+    expect(http.requests).toHaveLength(0);
+    expect(r.success[0]).toEqual({
       _tag: "SessionStarted",
       source: "linear",
       tenantId: "org-1",
@@ -169,9 +190,25 @@ describe("webhook decoding", () => {
         url: "https://linear.app/acme/issue/ENG-42",
         identifier: "ENG-42",
       },
-      hints: { team: "ENG", labels: ["backend", "repo:acme/api"] },
+      hints: { team: "ENG" },
       meta: { issueId: "issue-1" },
     });
+  });
+
+  test("enrich fetches labels over GraphQL into routing hints", async () => {
+    const http = fakeHttp(labelsHandler(["backend", "repo:acme/api"]));
+    const [decoded] = await decodeOk(createdEvent());
+    if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
+    const enriched = await Effect.runPromise(
+      Effect.gen(function* () {
+        const linear = yield* LinearIntegration;
+        return yield* linear.enrich!(decoded);
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+    );
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]!.headers["authorization"]).toBe("Bearer tok-linear-org-1");
+    expect(JSON.parse(http.requests[0]!.body)).toMatchObject({ variables: { id: "issue-1" } });
+    expect(enriched.hints).toEqual({ team: "ENG", labels: ["backend", "repo:acme/api"] });
   });
 
   test("created with minimal payload and null creator", async () => {
@@ -193,14 +230,30 @@ describe("webhook decoding", () => {
     });
   });
 
-  test("created falls back to issue description and accepts label arrays", async () => {
-    const base = createdEvent();
-    const [event] = await decodeOk({
-      ...base,
-      promptContext: null,
-      agentSession: { ...base.agentSession, issue: { ...base.agentSession.issue, labels: [{ name: "x" }] } },
-    });
-    expect(event).toMatchObject({ task: { body: "It is broken" }, hints: { labels: ["x"] } });
+  test("created falls back to issue description", async () => {
+    const [event] = await decodeOk(createdEvent({ promptContext: null }));
+    expect(event).toMatchObject({ task: { body: "It is broken" }, hints: { team: "ENG" } });
+  });
+
+  const enrichWith = async (handler: Handler) => {
+    const http = fakeHttp(handler);
+    const [decoded] = await decodeOk(createdEvent());
+    if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* LinearIntegration).enrich!(decoded);
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+    );
+  };
+
+  test("enrich failure is ignored (best effort)", async () => {
+    const event = await enrichWith(() => json({ errors: [{ message: "boom" }] }, 500));
+    expect(event.hints).toEqual({ team: "ENG" });
+  });
+
+  test("enrich with no labels leaves hints alone", async () => {
+    const event = await enrichWith(labelsHandler([]));
+    expect(event.hints).toEqual({ team: "ENG" });
   });
 
   test("prompted → UserPrompted (content.body, activity user)", async () => {
@@ -217,12 +270,12 @@ describe("webhook decoding", () => {
     });
   });
 
-  test("prompted falls back to body and creator", async () => {
-    const [event] = await decodeOk(promptedEvent({ id: "act-1", body: "legacy body" }));
+  test("prompted falls back to the session creator", async () => {
+    const [event] = await decodeOk(promptedEvent({ id: "act-1", content: { type: "prompt", body: "more" } }));
     expect(event).toMatchObject({
       _tag: "UserPrompted",
       author: { id: "user-1", name: "Ada" },
-      body: "legacy body",
+      body: "more",
     });
   });
 

@@ -102,8 +102,20 @@ export interface SessionRecord {
   /** Last prompt delivered / turn completed: the base of the idle timer. */
   readonly lastInteractionAt: number;
   readonly stopRequestedAt: number | null;
+  /** Why the session is `stopping`: a user stop or the hard deadline. */
+  readonly stopReason: StopReason | null;
+  /**
+   * Last inbound keepalive attempt to the current VM (`null` = none yet; the
+   * first one is due a keepalive interval after the VM started). Keepalives
+   * never count as session activity.
+   */
+  readonly lastKeepaliveAt: number | null;
+  /** Consecutive failed keepalives to the current VM. */
+  readonly keepaliveFailures: number;
   readonly error: string | null;
 }
+
+export type StopReason = "user" | "deadline";
 
 // ---------------------------------------------------------------------------
 // Naming
@@ -132,21 +144,70 @@ export const formatCoAuthor = (name: string, email: string): string => `${name} 
 // Timers → the single storage alarm
 // ---------------------------------------------------------------------------
 
-export type TimerKind = "queued-kick" | "provision-timeout" | "idle" | "deadline" | "stop-timeout";
+export type TimerKind = "queued-kick" | "provision-timeout" | "idle" | "deadline" | "stop-timeout" | "keepalive";
 
 export interface Timer {
   readonly kind: TimerKind;
   readonly at: number;
 }
 
+/**
+ * How long a `stopping` session waits for the runner's final (pushed) turn
+ * before the VM is terminated anyway. Used for user stops and the deadline.
+ */
 export const STOP_GRACE_MS = 60 * 1000;
 /** Re-kick a session stuck in `queued` (e.g. its background start was lost). */
 export const QUEUED_KICK_MS = 2 * 60 * 1000;
 
+/**
+ * AWS-side idle policy. The DO sends an inbound keepalive every
+ * `keepaliveIntervalMs()` (≤ maxIdle/3), so a VM doing only outbound work
+ * (a long agent turn) is never idle by an inbound-only measure; if it is
+ * suspended anyway, `autoResumeEnabled` lets the next keepalive wake it and
+ * `suspendedDurationSeconds` leaves room for several keepalives to do so.
+ */
+export const VM_IDLE_POLICY = {
+  maxIdleDurationSeconds: 30 * 60,
+  suspendedDurationSeconds: 15 * 60,
+  autoResumeEnabled: true,
+} as const;
+
+/** Nominal inbound keepalive period while a VM is live. */
+export const KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000;
+/** After a failed keepalive, retry sooner. */
+export const KEEPALIVE_RETRY_MS = 60 * 1000;
+/** This many consecutive failed keepalives mean the VM is lost. */
+export const KEEPALIVE_MAX_FAILURES = 3;
+/** Lifetime requested for each data-plane auth token (CreateAuthToken). */
+export const AUTH_TOKEN_MINUTES = 60;
+/** Mint a new data-plane token when the cached one expires within this. */
+export const AUTH_REFRESH_MARGIN_MS = 10 * 60 * 1000;
+/**
+ * The AWS `maximumDurationInSeconds` is the DO deadline plus this, so the
+ * DO's graceful stop (≤ STOP_GRACE_MS) always runs first and AWS is only
+ * the backstop.
+ */
+export const HARD_CAP_GRACE_SECONDS = 120;
+
+/** Keepalive period: 5 minutes, and always strictly below maxIdle/3. */
+export const keepaliveIntervalMs = (maxIdleDurationSeconds: number = VM_IDLE_POLICY.maxIdleDurationSeconds): number =>
+  Math.max(1000, Math.min(KEEPALIVE_INTERVAL_MS, Math.floor((maxIdleDurationSeconds * 1000) / 3) - 1000));
+
+/** The AWS-side hard cap for a VM of a session with these limits. */
+export const vmMaximumDurationSeconds = (limits: Pick<EffectiveLimits, "maxSessionSeconds">): number =>
+  limits.maxSessionSeconds + HARD_CAP_GRACE_SECONDS;
+
 /** Every timer currently armed for `record`. */
 export const timers = (record: SessionRecord): ReadonlyArray<Timer> => {
   const out: Timer[] = [];
-  if (record.vm) out.push({ kind: "deadline", at: record.vm.deadlineAt });
+  // While stopping, the stop-timeout (≤ STOP_GRACE_MS) already bounds the VM.
+  if (record.vm && record.status !== "stopping") out.push({ kind: "deadline", at: record.vm.deadlineAt });
+  if (record.vm && LIVE.has(record.status)) {
+    const failures = record.keepaliveFailures ?? 0;
+    const interval = keepaliveIntervalMs();
+    const period = failures > 0 ? Math.min(KEEPALIVE_RETRY_MS, interval) : interval;
+    out.push({ kind: "keepalive", at: (record.lastKeepaliveAt ?? record.vm.startedAt) + period });
+  }
   switch (record.status) {
     case "queued":
       out.push({ kind: "queued-kick", at: record.updatedAt + QUEUED_KICK_MS });
@@ -186,7 +247,8 @@ const PRIORITY: Record<TimerKind, number> = {
   "stop-timeout": 1,
   "provision-timeout": 2,
   idle: 3,
-  "queued-kick": 4,
+  keepalive: 4,
+  "queued-kick": 5,
 };
 
 /** The timer that is due at `now` (most severe first), if any. */
@@ -196,6 +258,58 @@ export const dueTimer = (record: SessionRecord, now: number): TimerKind | null =
     .sort((a, b) => PRIORITY[a.kind] - PRIORITY[b.kind]);
   return due[0]?.kind ?? null;
 };
+
+// ---------------------------------------------------------------------------
+// VM liveness: keepalives and data-plane auth
+// ---------------------------------------------------------------------------
+
+export interface CachedAuth {
+  readonly microvmId: string;
+  /** When the token expires (mint time + AUTH_TOKEN_MINUTES). */
+  readonly expiresAt: number;
+}
+
+export const authExpiresAt = (mintedAt: number): number => mintedAt + AUTH_TOKEN_MINUTES * 60 * 1000;
+
+/** Mint a fresh data-plane token unless the cached one is for this VM and not near expiry. */
+export const authNeedsRefresh = (cached: CachedAuth | null, microvmId: string, now: number): boolean =>
+  cached === null || cached.microvmId !== microvmId || now >= cached.expiresAt - AUTH_REFRESH_MARGIN_MS;
+
+/**
+ * Fold a keepalive result into the record. Deliberately leaves
+ * `lastActivityAt` / `lastInteractionAt` alone: a keepalive is not activity.
+ */
+export const recordKeepalive = (
+  record: Pick<SessionRecord, "keepaliveFailures">,
+  ok: boolean,
+  now: number,
+): { readonly lastKeepaliveAt: number; readonly keepaliveFailures: number } => ({
+  lastKeepaliveAt: now,
+  keepaliveFailures: ok ? 0 : (record.keepaliveFailures ?? 0) + 1,
+});
+
+/** After this many consecutive failed keepalives the VM is treated as lost. */
+export const vmLost = (record: Pick<SessionRecord, "keepaliveFailures">): boolean =>
+  (record.keepaliveFailures ?? 0) >= KEEPALIVE_MAX_FAILURES;
+
+/** `4h`, `1h 30m`, `1m 30s`, `45s`. */
+export const formatDuration = (seconds: number): string => {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  return `${s}s`;
+};
+
+export const deadlineMessage = (record: Pick<SessionRecord, "limits" | "branch" | "prUrl">): string =>
+  `Time limit (${formatDuration(record.limits.maxSessionSeconds)}) reached — work so far is pushed to \`${record.branch}\`${
+    record.prUrl ? ` (${record.prUrl})` : ""
+  }. Send a message to continue in a fresh sandbox.`;
+
+export const vmLostMessage = (record: Pick<SessionRecord, "branch">): string =>
+  `Lost contact with the sandbox (${KEEPALIVE_MAX_FAILURES} health checks in a row failed), so it was shut down. Any pushed work is on \`${record.branch}\`; send a message to retry.`;
 
 // ---------------------------------------------------------------------------
 // Cost accounting

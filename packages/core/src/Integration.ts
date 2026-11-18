@@ -66,6 +66,11 @@ export interface Integration {
    * (Linear: first activity within 10s) are met before any VM boots.
    */
   readonly acknowledge: (event: SessionStarted) => Effect.Effect<void, IntegrationError>;
+  /**
+   * Optional, best-effort enrichment run in the queue consumer (off the
+   * webhook's response deadline), e.g. fetching labels for routing. Never fails.
+   */
+  readonly enrich?: (event: SessionStarted) => Effect.Effect<SessionStarted>;
   readonly reporter: (context: ReporterContext) => Reporter;
   /** Optional app install flow (OAuth) mounted at `/integrations/<id>/…`. */
   readonly install?: InstallFlow;

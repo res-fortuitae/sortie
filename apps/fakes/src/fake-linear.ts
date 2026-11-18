@@ -2,7 +2,7 @@
  * Fake Linear: the GraphQL operations the Linear integration calls, the OAuth
  * endpoints, and inspection endpoints for tests and humans.
  *
- *   POST /graphql            agentActivityCreate / agentSessionUpdate / viewer+organization
+ *   POST /graphql            agentActivityCreate / agentSessionUpdate / viewer+organization / issue labels
  *   GET  /oauth/authorize    302 → redirect_uri?code=fake-code&state=…
  *   POST /oauth/token        authorization_code | refresh_token
  *   GET  /__fake/activities?sessionId=…
@@ -44,6 +44,8 @@ export interface FakeLinearState {
   graphql: RecordedGraphql[];
   /** access token → refresh token issued with it. */
   tokens: Map<string, string>;
+  /** issue id → label names served by `issue(id) { labels { nodes { name } } }` (unknown issues: none). */
+  issueLabels: Map<string, ReadonlyArray<string>>;
   organization: { readonly id: string; readonly name: string; readonly urlKey: string };
   viewer: { readonly id: string; readonly name: string; readonly email: string };
 }
@@ -76,6 +78,7 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
     sessionUpdates: [],
     graphql: [],
     tokens: new Map(),
+    issueLabels: new Map(),
     organization: {
       id: options.organizationId ?? "org_fake",
       name: options.organizationName ?? "Acme (fake)",
@@ -128,6 +131,12 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
       const input = firstRecord(variables["input"]) ?? {};
       state.sessionUpdates.push({ sessionId: id, input, createdAt: now() });
       return json({ data: { agentSessionUpdate: { success: true, agentSession: { id } } } });
+    }
+
+    if (/\bissue\s*\(/.test(query)) {
+      const id = typeof variables["id"] === "string" ? variables["id"] : "";
+      const names = state.issueLabels.get(id) ?? [];
+      return json({ data: { issue: { id, labels: { nodes: names.map((name) => ({ name })) } } } });
     }
 
     if (/\b(viewer|organization)\b/.test(query)) {
@@ -199,6 +208,7 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
         state.sessionUpdates = [];
         state.graphql = [];
         state.tokens.clear();
+        state.issueLabels.clear();
         return json({ ok: true });
       default:
         return json({ errors: [{ message: `fake linear: no route for ${route}` }] }, 404);

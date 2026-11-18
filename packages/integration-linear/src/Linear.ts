@@ -1,5 +1,5 @@
 import { IntegrationError, TenantTokens } from "@lca/core";
-import type { InstallFlow, Integration, Reporter, ReporterContext, Settings } from "@lca/core";
+import type { InstallFlow, Integration, Reporter, ReporterContext, SessionStarted, Settings } from "@lca/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -25,6 +25,23 @@ export const AGENT_SESSION_UPDATE = `mutation AgentSessionUpdate($id: String!, $
 
 export const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
 
+/**
+ * Linear's webhook issue payload has no labels, so `created` sessions look them
+ * up in `enrich` (queue consumer, best effort — never on the webhook deadline).
+ */
+export const ISSUE_LABELS_QUERY = `query IssueLabels($id: String!) {
+  issue(id: $id) { labels { nodes { name } } }
+}`;
+export const ISSUE_LABELS_TIMEOUT = "5 seconds";
+
+/** Every GraphQL document the integration sends (checked against Linear's schema in tests). */
+export const GRAPHQL_DOCUMENTS = {
+  AGENT_ACTIVITY_CREATE,
+  AGENT_SESSION_UPDATE,
+  VIEWER_QUERY,
+  ISSUE_LABELS_QUERY,
+} as const;
+
 /** `agentActivityCreate` content payloads. */
 export type ActivityContent =
   | { readonly type: "thought"; readonly body: string }
@@ -45,6 +62,10 @@ const MutationResult = (field: string) =>
   Schema.Struct({
     [field]: Schema.NullOr(Schema.Struct({ success: Schema.Boolean })),
   });
+
+const IssueLabelsResult = Schema.Struct({
+  issue: Schema.Struct({ labels: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }) }),
+});
 
 const ViewerResult = Schema.Struct({
   viewer: Schema.Struct({ id: Schema.String }),
@@ -103,6 +124,23 @@ export const layerLinear = (
         };
       };
 
+      /** Add the issue's labels to a `SessionStarted` event's routing hints; never fails. */
+      const withIssueLabels = (event: SessionStarted): Effect.Effect<SessionStarted> => {
+        if (event.hints.labels) return Effect.succeed(event);
+        const issueId = event.meta["issueId"];
+        if (!issueId) return Effect.succeed(event);
+        return Effect.gen(function* () {
+          const token = yield* tokens.accessToken(SOURCE, event.tenantId);
+          const data = yield* api.graphql(token, ISSUE_LABELS_QUERY, { id: issueId });
+          const { issue } = yield* decodeData("issue labels", IssueLabelsResult)(data);
+          const labels = issue.labels.nodes.map((l) => l.name);
+          return labels.length > 0 ? { ...event, hints: { ...event.hints, labels } } : event;
+        }).pipe(
+          Effect.timeout(ISSUE_LABELS_TIMEOUT),
+          Effect.catchCause(() => Effect.succeed(event)),
+        );
+      };
+
       const clientSecret = () => Redacted.value(settings.clientSecret);
 
       const install: InstallFlow = {
@@ -147,6 +185,7 @@ export const layerLinear = (
       return LinearIntegration.of({
         id: SOURCE,
         decode: (request) => decodeWebhook(Redacted.value(settings.webhookSecret), request),
+        enrich: withIssueLabels,
         acknowledge: (event) =>
           createActivity(event.tenantId, {
             agentSessionId: event.externalSessionId,

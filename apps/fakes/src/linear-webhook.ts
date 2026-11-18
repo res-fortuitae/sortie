@@ -4,6 +4,12 @@
  *
  * A "stop" is delivered the way Linear does it: `action: "prompted"` with
  * `agentActivity.signal = "stop"`.
+ *
+ * The payload shape follows Linear's schema (`AgentSessionEventWebhookPayload`,
+ * `AgentSessionWebhookPayload`, `AgentActivityWebhookPayload`, …); this is
+ * enforced by `packages/integration-linear/test/schema.contract.test.ts`.
+ * Linear's webhook issue payload has no labels; the fake GraphQL server serves
+ * them (`FakeLinearState.issueLabels`).
  */
 import * as Effect from "effect/Effect";
 import { Crypto } from "@lca/core";
@@ -27,6 +33,15 @@ export interface AgentSessionEventOptions {
   readonly now?: number;
 }
 
+/** `UserChildWebhookPayload`. */
+export interface WebhookUser {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+  readonly url: string;
+  readonly avatarUrl?: string | null;
+}
+
 export interface AgentSessionEventPayload {
   readonly type: "AgentSessionEvent";
   readonly action: "created" | "prompted";
@@ -39,7 +54,13 @@ export interface AgentSessionEventPayload {
   readonly promptContext?: string;
   readonly agentSession: {
     readonly id: string;
+    readonly type: string;
     readonly status: string;
+    readonly appUserId: string;
+    readonly organizationId: string;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+    readonly url: string;
     readonly issueId: string;
     readonly issue: {
       readonly id: string;
@@ -47,18 +68,22 @@ export interface AgentSessionEventPayload {
       readonly title: string;
       readonly description: string;
       readonly url: string;
-      readonly team: { readonly key: string };
+      readonly teamId: string;
+      readonly team: { readonly id: string; readonly key: string; readonly name: string };
     };
-    readonly creator: { readonly id: string; readonly name: string; readonly email: string; readonly url: string };
+    readonly creatorId: string;
+    readonly creator: WebhookUser;
   };
   readonly agentActivity?: {
     readonly id: string;
     readonly agentSessionId: string;
-    readonly body: string;
+    /** `JSONObject` holding an `AgentActivityPromptContent`. */
     readonly content: { readonly type: "prompt"; readonly body: string };
     readonly signal?: "stop";
     readonly userId: string;
+    readonly user: WebhookUser;
     readonly createdAt: string;
+    readonly updatedAt: string;
   };
 }
 
@@ -75,21 +100,38 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
   const description =
     options.action === "created" ? (options.text ?? "Please append a line to AGENT_CHANGES.md.") : "Fake issue body.";
   const issueUrl = `https://linear.app/acme/issue/${identifier}`;
+  const appUserId = options.appUserId ?? "app_user_fake";
+  const user: WebhookUser = { ...creator, url: `https://linear.app/acme/profiles/${creator.id}`, avatarUrl: null };
   const base = {
     type: "AgentSessionEvent" as const,
     action: options.action === "stop" ? ("prompted" as const) : options.action,
     organizationId: options.organizationId,
-    appUserId: options.appUserId ?? "app_user_fake",
+    appUserId,
     oauthClientId: options.oauthClientId ?? "fake-linear-client",
     webhookId: randomId("webhook_", 8),
     webhookTimestamp: now,
     createdAt,
     agentSession: {
       id: options.sessionId,
+      type: "commentThread",
       status: options.action === "created" ? "pending" : "active",
+      appUserId,
+      organizationId: options.organizationId,
+      createdAt,
+      updatedAt: createdAt,
+      url: `https://linear.app/acme/agent/${options.sessionId}`,
       issueId,
-      issue: { id: issueId, identifier, title, description, url: issueUrl, team: { key: team } },
-      creator: { ...creator, url: `https://linear.app/acme/profiles/${creator.id}` },
+      issue: {
+        id: issueId,
+        identifier,
+        title,
+        description,
+        url: issueUrl,
+        teamId: `team_${team.toLowerCase()}`,
+        team: { id: `team_${team.toLowerCase()}`, key: team, name: team },
+      },
+      creatorId: creator.id,
+      creator: user,
     },
   };
   if (options.action === "created") {
@@ -106,11 +148,12 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
     agentActivity: {
       id: randomId("activity_", 8),
       agentSessionId: options.sessionId,
-      body,
       content: { type: "prompt", body },
       ...(options.action === "stop" ? { signal: "stop" as const } : {}),
       userId: creator.id,
+      user,
       createdAt,
+      updatedAt: createdAt,
     },
   };
 };

@@ -82,9 +82,14 @@ export default Cloudflare.Worker(
         const { event, origin } = decoded.value;
         const session = sessions(sessionKey(event));
         switch (event._tag) {
-          case "SessionStarted":
-            yield* session.start(event, origin);
+          case "SessionStarted": {
+            // Enrichment (e.g. Linear labels for routing) runs here, off the
+            // webhook's response deadline. It is best effort and never fails.
+            const integration = Context.get(yield* context, Integrations).get(event.source);
+            const enriched = integration?.enrich ? yield* integration.enrich(event) : event;
+            yield* session.start(enriched, origin);
             return;
+          }
           case "UserPrompted":
             yield* session.prompt(event, origin);
             return;

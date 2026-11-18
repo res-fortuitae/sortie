@@ -4,7 +4,8 @@
  * The VM authenticates with HTTP Basic (password = session bearer). The proxy
  * asks the SessionDO who the bearer belongs to, scopes the request to the
  * session's repo, inspects pushes (only `refs/heads/<session branch>`, no
- * deletes, ≤ `Limits.maxPushBytes`), then forwards to GitHub with a real
+ * deletes, ≤ `Limits.maxPushBytes`; a refused push is answered in-protocol
+ * with a receive-pack report-status so `git push` shows the reason), then forwards to GitHub with a real
  * token — the requester's user token if they linked GitHub, otherwise a
  * repo-scoped installation token — and streams the answer back.
  */
@@ -19,6 +20,7 @@ import {
   decidePush,
   gitService,
   parseGitRoute,
+  pushRejection,
   rejectionBody,
   sameRepo,
   upstreamGitHeaders,
@@ -79,7 +81,12 @@ export const handleGit = (deps: GitProxyDeps, request: HttpServerRequest) =>
         const decision = decidePush(inspected, grant.branch, Limits.maxPushBytes);
         if (!decision.ok) {
           yield* Effect.logWarning(`git push rejected for ${route.sessionKey}: ${decision.reason}`);
-          return text(403, rejectionBody(decision.reason));
+          const rejection = pushRejection(decision);
+          return HttpServerResponse.uint8Array(rejection.body, {
+            status: rejection.status,
+            contentType: rejection.contentType,
+            headers: { "cache-control": "no-store" },
+          });
         }
       }
     }

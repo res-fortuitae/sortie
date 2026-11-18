@@ -2,7 +2,22 @@ import { Limits } from "@lca/core";
 import { describe, expect, test } from "bun:test";
 import {
   accrueCost,
+  AUTH_REFRESH_MARGIN_MS,
+  AUTH_TOKEN_MINUTES,
+  authExpiresAt,
+  authNeedsRefresh,
   branchName,
+  deadlineMessage,
+  formatDuration,
+  HARD_CAP_GRACE_SECONDS,
+  KEEPALIVE_INTERVAL_MS,
+  KEEPALIVE_MAX_FAILURES,
+  KEEPALIVE_RETRY_MS,
+  keepaliveIntervalMs,
+  recordKeepalive,
+  VM_IDLE_POLICY,
+  vmLost,
+  vmMaximumDurationSeconds,
   buildStartRequest,
   dueTimer,
   effectiveLimits,
@@ -70,6 +85,7 @@ describe("alarm computation", () => {
       pendingTurns: 0,
       lastInteractionAt: T0,
       lastActivityAt: T0 + 20 * MIN, // heartbeats do not keep an idle VM alive
+      lastKeepaliveAt: T0 + 28 * MIN, // neither do keepalives
       vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
     });
     expect(nextAlarmAt(record)).toBe(T0 + 30 * MIN);
@@ -82,6 +98,7 @@ describe("alarm computation", () => {
       pendingTurns: 1,
       lastInteractionAt: T0,
       lastActivityAt: T0 + 20 * MIN,
+      lastKeepaliveAt: T0 + 48 * MIN,
       vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
     });
     expect(nextAlarmAt(record)).toBe(T0 + 50 * MIN);
@@ -95,13 +112,18 @@ describe("alarm computation", () => {
       lastInteractionAt: T0,
       vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
     });
-    expect(nextAlarmAt(record)).toBe(T0 + 10 * MIN);
-    expect(timers(record).map((t) => t.kind).sort()).toEqual(["deadline", "idle"]);
+    expect(nextAlarmAt(record)).toBe(T0 + 5 * MIN); // first keepalive
+    expect(timers(record).map((t) => t.kind).sort()).toEqual(["deadline", "idle", "keepalive"]);
     expect(dueTimer(record, T0 + 60 * MIN)).toBe("deadline");
   });
 
   test("stopping arms a short force-terminate timer", () => {
-    const record = makeRecord({ status: "stopping", stopRequestedAt: T0 });
+    const record = makeRecord({
+      status: "stopping",
+      stopRequestedAt: T0,
+      lastKeepaliveAt: T0,
+      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0 - 10 * MIN, deadlineAt: T0 }, // deadline-triggered stop
+    });
     expect(nextAlarmAt(record)).toBe(T0 + STOP_GRACE_MS);
     expect(dueTimer(record, T0 + STOP_GRACE_MS)).toBe("stop-timeout");
   });
@@ -197,5 +219,149 @@ describe("queued kick", () => {
     const record = makeRecord({ status: "queued", updatedAt: T0 });
     expect(nextAlarmAt(record)).toBe(T0 + QUEUED_KICK_MS);
     expect(dueTimer(record, T0 + QUEUED_KICK_MS)).toBe("queued-kick");
+  });
+});
+
+describe("hard deadline (SESSION_MAX_SECONDS)", () => {
+  test("effective max = min(env limit or default, SESSION_MAX_SECONDS)", () => {
+    expect(effectiveLimits().maxSessionSeconds).toBe(Limits.maxSessionSeconds);
+    expect(effectiveLimits({}, { maxSessionSeconds: 90 }).maxSessionSeconds).toBe(90);
+    expect(effectiveLimits({ maxSessionSeconds: 3600 }, { maxSessionSeconds: 90 }).maxSessionSeconds).toBe(90);
+    expect(effectiveLimits({ maxSessionSeconds: 60 }, { maxSessionSeconds: 90 }).maxSessionSeconds).toBe(60);
+    // The cap never lengthens and 0 / unset is ignored.
+    expect(effectiveLimits({}, { maxSessionSeconds: 99 * 3600 }).maxSessionSeconds).toBe(Limits.maxSessionSeconds);
+    expect(effectiveLimits({ maxSessionSeconds: 3600 }, { maxSessionSeconds: 0 }).maxSessionSeconds).toBe(3600);
+  });
+
+  test("the AWS hard cap is the deadline plus a grace longer than the stop grace", () => {
+    expect(vmMaximumDurationSeconds({ maxSessionSeconds: 90 })).toBe(90 + HARD_CAP_GRACE_SECONDS);
+    expect(vmMaximumDurationSeconds(effectiveLimits())).toBe(Limits.maxSessionSeconds + HARD_CAP_GRACE_SECONDS);
+    expect(HARD_CAP_GRACE_SECONDS * 1000).toBeGreaterThan(STOP_GRACE_MS);
+  });
+
+  test("deadline → stopping → stop-timeout fires before AWS's cap", () => {
+    const limits = effectiveLimits({}, { maxSessionSeconds: 90 });
+    const vm = { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + limits.maxSessionSeconds * 1000 };
+    const running = makeRecord({ status: "running", limits, vm, pendingTurns: 1, lastActivityAt: T0 + 80_000 });
+    // Before the deadline nothing is due; at it, the deadline is.
+    expect(nextAlarmAt(running)).toBe(vm.deadlineAt);
+    expect(dueTimer(running, vm.deadlineAt - 1)).toBeNull();
+    expect(dueTimer(running, vm.deadlineAt)).toBe("deadline");
+    // The DO marks the session stopping (deadline): the deadline disarms, the stop-timeout arms.
+    const stopping = { ...running, status: "stopping" as const, stopReason: "deadline" as const, stopRequestedAt: vm.deadlineAt };
+    expect(timers(stopping).map((t) => t.kind)).not.toContain("deadline");
+    expect(dueTimer(stopping, vm.deadlineAt + 1000)).toBeNull();
+    const stopAt = nextAlarmAt(stopping);
+    expect(stopAt).toBe(vm.deadlineAt + STOP_GRACE_MS);
+    expect(dueTimer(stopping, vm.deadlineAt + STOP_GRACE_MS)).toBe("stop-timeout");
+    expect(stopAt!).toBeLessThan(T0 + vmMaximumDurationSeconds(limits) * 1000);
+  });
+
+  test("the deadline wins over every other due timer", () => {
+    const record = makeRecord({
+      status: "running",
+      lastInteractionAt: T0,
+      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
+    });
+    expect(dueTimer(record, T0 + 60 * MIN)).toBe("deadline");
+  });
+
+  test("time-limit message", () => {
+    expect(formatDuration(4 * 3600)).toBe("4h");
+    expect(formatDuration(5400)).toBe("1h 30m");
+    expect(formatDuration(90)).toBe("1m 30s");
+    expect(formatDuration(45)).toBe("45s");
+    const record = makeRecord({ limits: effectiveLimits({}, { maxSessionSeconds: 90 }) });
+    expect(deadlineMessage(record)).toBe(
+      "Time limit (1m 30s) reached — work so far is pushed to `agent/eng-42`. Send a message to continue in a fresh sandbox.",
+    );
+    expect(deadlineMessage({ ...record, prUrl: "https://gh/pr/1" })).toContain("`agent/eng-42` (https://gh/pr/1)");
+  });
+});
+
+describe("keepalive", () => {
+  const vm = { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN };
+
+  test("interval is 5 minutes and always below maxIdle/3", () => {
+    expect(keepaliveIntervalMs()).toBe(KEEPALIVE_INTERVAL_MS);
+    expect(KEEPALIVE_INTERVAL_MS).toBe(5 * MIN);
+    expect(keepaliveIntervalMs()).toBeLessThan((VM_IDLE_POLICY.maxIdleDurationSeconds * 1000) / 3);
+    expect(keepaliveIntervalMs(600)).toBeLessThan(200_000);
+    expect(KEEPALIVE_RETRY_MS).toBeLessThan(keepaliveIntervalMs());
+    expect(VM_IDLE_POLICY.autoResumeEnabled).toBe(true);
+    expect(VM_IDLE_POLICY.suspendedDurationSeconds * 1000).toBeGreaterThan(KEEPALIVE_MAX_FAILURES * keepaliveIntervalMs() - 1);
+  });
+
+  test("armed only while a VM is live", () => {
+    for (const status of ["provisioning", "running", "stopping"] as const) {
+      const kinds = timers(makeRecord({ status, vm, provisionStartedAt: T0, stopRequestedAt: T0 })).map((t) => t.kind);
+      expect(kinds).toContain("keepalive");
+    }
+    for (const status of ["queued", "awaiting_credentials", "idle", "completed", "failed", "terminated"] as const) {
+      expect(timers(makeRecord({ status, vm })).map((t) => t.kind)).not.toContain("keepalive");
+    }
+    expect(timers(makeRecord({ status: "running", vm: null })).map((t) => t.kind)).not.toContain("keepalive");
+  });
+
+  test("first keepalive one interval after VM start, then one interval after the last", () => {
+    const record = makeRecord({ status: "running", vm, pendingTurns: 1, lastActivityAt: T0 });
+    expect(nextAlarmAt(record)).toBe(T0 + 5 * MIN);
+    expect(dueTimer(record, T0 + 5 * MIN)).toBe("keepalive");
+    const after = { ...record, ...recordKeepalive(record, true, T0 + 5 * MIN) };
+    expect(nextAlarmAt(after)).toBe(T0 + 10 * MIN);
+  });
+
+  test("a failed keepalive retries sooner", () => {
+    const record = makeRecord({ status: "running", vm, pendingTurns: 1, lastActivityAt: T0 + 5 * MIN });
+    const failed = { ...record, ...recordKeepalive(record, false, T0 + 5 * MIN) };
+    expect(failed.keepaliveFailures).toBe(1);
+    expect(nextAlarmAt(failed)).toBe(T0 + 5 * MIN + KEEPALIVE_RETRY_MS);
+  });
+
+  test("keepalives are not session activity (idle still fires)", () => {
+    const record = makeRecord({ status: "running", vm, pendingTurns: 0, lastInteractionAt: T0, lastActivityAt: T0 });
+    let current = record;
+    for (let t = 5; t < 30; t += 5) current = { ...current, ...recordKeepalive(current, true, T0 + t * MIN) };
+    expect(current.lastActivityAt).toBe(T0);
+    expect(current.lastInteractionAt).toBe(T0);
+    expect(dueTimer(current, T0 + 30 * MIN)).toBe("idle"); // idle and keepalive both due: idle wins
+  });
+
+  test("timer precedence: deadline > stop-timeout > provision-timeout > idle > keepalive", () => {
+    const provisioning = makeRecord({ status: "provisioning", vm, provisionStartedAt: T0 });
+    expect(dueTimer(provisioning, T0 + 5 * MIN)).toBe("provision-timeout"); // both due at T0+5m
+    const late = makeRecord({ status: "running", vm: { ...vm, deadlineAt: T0 + 5 * MIN }, lastInteractionAt: T0 - 30 * MIN });
+    expect(dueTimer(late, T0 + 5 * MIN)).toBe("deadline");
+    const stopping = makeRecord({ status: "stopping", vm, stopRequestedAt: T0 + 4.5 * MIN });
+    expect(dueTimer(stopping, T0 + 5 * MIN)).toBe("keepalive");
+    expect(dueTimer(stopping, T0 + 4.5 * MIN + STOP_GRACE_MS)).toBe("stop-timeout");
+  });
+
+  test("failure counting: N consecutive failures mean the VM is lost; a success resets", () => {
+    let r = { keepaliveFailures: 0 };
+    r = recordKeepalive(r, false, T0);
+    r = recordKeepalive(r, false, T0 + MIN);
+    expect(vmLost(r)).toBe(false);
+    r = recordKeepalive(r, true, T0 + 2 * MIN);
+    expect(r.keepaliveFailures).toBe(0);
+    for (let i = 0; i < KEEPALIVE_MAX_FAILURES; i++) r = recordKeepalive(r, false, T0 + (3 + i) * MIN);
+    expect(r.keepaliveFailures).toBe(KEEPALIVE_MAX_FAILURES);
+    expect(vmLost(r)).toBe(true);
+  });
+});
+
+describe("data-plane auth token refresh", () => {
+  test("mint when missing, for another VM, or within the refresh margin of expiry", () => {
+    const expiresAt = authExpiresAt(T0);
+    expect(expiresAt).toBe(T0 + AUTH_TOKEN_MINUTES * MIN);
+    const cached = { microvmId: "vm-1", expiresAt };
+    expect(authNeedsRefresh(null, "vm-1", T0)).toBe(true);
+    expect(authNeedsRefresh(cached, "vm-2", T0)).toBe(true);
+    expect(authNeedsRefresh(cached, "vm-1", T0 + MIN)).toBe(false);
+    expect(authNeedsRefresh(cached, "vm-1", expiresAt - AUTH_REFRESH_MARGIN_MS - 1)).toBe(false);
+    expect(authNeedsRefresh(cached, "vm-1", expiresAt - AUTH_REFRESH_MARGIN_MS)).toBe(true);
+    expect(authNeedsRefresh(cached, "vm-1", expiresAt + MIN)).toBe(true);
+    // The margin exceeds a keepalive interval, so a keepalive never uses a token about to lapse.
+    expect(AUTH_REFRESH_MARGIN_MS).toBeGreaterThan(KEEPALIVE_INTERVAL_MS);
   });
 });

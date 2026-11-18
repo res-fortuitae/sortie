@@ -69,6 +69,17 @@ describe("fake linear", () => {
     });
   });
 
+  test("issue labels query serves state.issueLabels", async () => {
+    linear.state.issueLabels.set("issue_1", ["env:web", "bug"]);
+    const query = "query IssueLabels($id: String!) { issue(id: $id) { labels { nodes { name } } } }";
+    const known = await post(`${linear.url}/graphql`, { query, variables: { id: "issue_1" } }, { authorization: "Bearer t" });
+    expect(await known.json()).toMatchObject({
+      data: { issue: { labels: { nodes: [{ name: "env:web" }, { name: "bug" }] } } },
+    });
+    const unknown = await post(`${linear.url}/graphql`, { query, variables: { id: "nope" } }, { authorization: "Bearer t" });
+    expect(await unknown.json()).toMatchObject({ data: { issue: { labels: { nodes: [] } } } });
+  });
+
   test("agentSessionUpdate, viewer/organization, auth required", async () => {
     const update = await post(
       `${linear.url}/graphql`,

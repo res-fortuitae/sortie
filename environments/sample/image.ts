@@ -6,11 +6,16 @@
  * also be provided on the stack (see `../images.ts`).
  */
 import * as AWS from "@alchemy.run/aws";
-import { agentImageProps, makeRunnerProgram } from "@lca/runner";
+import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@lca/runner";
 import * as Effect from "effect/Effect";
 import { SampleAgentVm } from "./vm.ts";
 
 export { SampleAgentVm };
+
+// In the VM (PID 1) this re-execs the program under tini and never resolves,
+// which also holds back alchemy's bootstrap from serving in PID 1. Elsewhere
+// (the deploy host, tests) it resolves at once.
+await ensureSubreaper();
 
 /** Bare build role; the image grants it trust + build permissions. */
 export const SampleBuildRole = AWS.IAM.Role("SampleAgentVmBuildRole");

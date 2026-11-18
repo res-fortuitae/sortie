@@ -26,7 +26,8 @@ Linear ─webhook─▶ Worker /hooks/:integration ── decode+verify (Integra
                                                │     RunnerEvent ▲   ▼ ControlCommand
                                                ├─ Reporter (Integration) ← maps RunnerEvents to app activities
                                                ├─ on Pushed → GitHub PR (user token if linked, else bot) → addLink
-                                               └─ alarms: idle (30m) / deadline (4h) / provision timeout → TerminateMicrovm
+                                               ├─ alarms: idle (30m) / deadline (4h: Stop → ≤60s grace) / provision timeout → TerminateMicrovm
+                                               └─ alarm: keepalive GET https://<vm>/health every 5m (not activity; 3 fails → failed)
 Worker /git/<sessionKey>/<owner>/<repo>.git/*  git smart-HTTP proxy (session token → real GitHub token, ref policy)
 Worker /llm/<sessionKey>/v1/*                  Anthropic proxy (session token → real API key, budget accounting)
 Worker cron */5                                sweeper: ListMicrovms per env image, terminate orphans/overdue
@@ -37,7 +38,7 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
 | Package | Role |
 |---|---|
 | `packages/core` (`@lca/core`) | Domain events, `Integration` seam, VM wire `Protocol`, `Crypto`, `PktLine`, `Settings`. Pure, no platform deps. |
-| `packages/integration-linear` | Linear Agents API integration (webhook verify/decode, activities reporter, OAuth install). |
+| `packages/integration-linear` | Linear Agents API integration (webhook verify/decode, issue-label lookup, activities reporter, OAuth install). GraphQL documents, variables and webhook fields are contract-tested against Linear's published schema (`test/fixtures/linear-schema.graphql`). |
 | `packages/integration-http` | Generic signed HTTP/JSON integration (proves the seam; used by tests/scripts). |
 | `packages/github` | GitHub App: JWT (WebCrypto RS256, PKCS#8), installation tokens, user OAuth, PRs. |
 | `packages/runner` | In-VM runner: HTTP `/start`, control WebSocket client, Claude Agent SDK loop, git commit/push. Exposes a helper to declare an environment's MicroVM image. |
@@ -67,7 +68,8 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
 - **Cleanup has three layers:**
   - the DO terminates the VM when the session ends or on an alarm;
   - the cron sweeper catches orphans;
-  - the AWS `maximumDurationInSeconds` hard cap.
+  - the AWS `maximumDurationInSeconds` hard cap (DO deadline + 120s, so the
+    DO's graceful stop always runs first).
 - **Integrations are Layers.** Adding Slack means writing one
   `Integration` plus one line in `apps/control-plane/src/Integrations.ts`.
 

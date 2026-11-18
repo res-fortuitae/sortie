@@ -34,6 +34,9 @@ export const makeRecord = (overrides: Partial<SessionRecord> = {}): SessionRecor
   lastActivityAt: T0,
   lastInteractionAt: T0,
   stopRequestedAt: null,
+  stopReason: null,
+  lastKeepaliveAt: null,
+  keepaliveFailures: 0,
   error: null,
   ...overrides,
 });

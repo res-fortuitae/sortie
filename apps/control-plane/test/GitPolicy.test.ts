@@ -6,7 +6,9 @@ import {
   decidePush,
   gitService,
   parseGitRoute,
+  pushRejection,
   sameRepo,
+  SIBLING_REJECTED,
   upstreamGitHeaders,
 } from "../src/GitPolicy.ts";
 
@@ -111,7 +113,7 @@ describe("decidePush", () => {
 
   test("refuses deletes", () => {
     const decision = decidePush(pushBody([OLD, PktLine.ZERO_SHA, `refs/heads/${branch}`]), branch, 1024);
-    expect(decision).toEqual({ ok: false, reason: `deleting refs/heads/${branch} is not allowed` });
+    expect(decision).toMatchObject({ ok: false, reason: `deleting refs/heads/${branch} is not allowed` });
   });
 
   test("refuses oversized and malformed pushes", () => {
@@ -119,6 +121,59 @@ describe("decidePush", () => {
     const malformed = decidePush(encoder.encode("zzzz"), branch, 1024);
     expect(malformed.ok).toBe(false);
     expect(decidePush(encoder.encode("0000"), branch, 1024).ok).toBe(false);
+  });
+});
+
+describe("pushRejection", () => {
+  const branch = "agent/eng-42";
+  const decoder = new TextDecoder();
+  const refused = (body: Uint8Array) => {
+    const decision = decidePush(body, branch, 1024);
+    if (decision.ok) throw new Error("expected a refusal");
+    return decision;
+  };
+
+  test("refuses every ref, naming the offender and its siblings", () => {
+    const decision = refused(pushBody([OLD, NEW, `refs/heads/${branch}`], [OLD, NEW, "refs/heads/main"]));
+    expect(decision.request).toEqual({
+      capabilities: ["report-status", "side-band-64k"],
+      refs: [
+        { ref: `refs/heads/${branch}`, rejection: SIBLING_REJECTED },
+        {
+          ref: "refs/heads/main",
+          rejection: `ref refs/heads/main is not writable by this session (allowed: refs/heads/${branch})`,
+        },
+      ],
+    });
+  });
+
+  test("answers 200 with a side-banded report-status when negotiated", () => {
+    const rejection = pushRejection(refused(pushBody([OLD, PktLine.ZERO_SHA, `refs/heads/${branch}`])));
+    expect(rejection.status).toBe(200);
+    expect(rejection.contentType).toBe("application/x-git-receive-pack-result");
+    const reason = `deleting refs/heads/${branch} is not allowed`;
+    const progress = `\u0002agent git proxy: ${reason}\n`;
+    const report = `${PktLine.pktLine("unpack ok\n")}${PktLine.pktLine(`ng refs/heads/${branch} ${reason}\n`)}0000`;
+    expect(decoder.decode(rejection.body)).toBe(
+      `${PktLine.pktLine(progress)}${PktLine.pktLine(`\u0001${report}`)}0000`,
+    );
+  });
+
+  test("falls back to HTTP 403 when the body cannot be parsed", () => {
+    const rejection = pushRejection(refused(encoder.encode("zzzz")));
+    expect(rejection.status).toBe(403);
+    expect(decoder.decode(rejection.body)).toContain("agent git proxy: malformed push");
+  });
+
+  test("falls back to HTTP 403 when the client reads no status report", () => {
+    const body = encoder.encode(`${PktLine.pktLine(`${OLD} ${NEW} refs/heads/main\0side-band-64k\n`)}0000`);
+    expect(pushRejection(refused(body)).status).toBe(403);
+  });
+
+  test("oversized pushes are reported per ref", () => {
+    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`]), branch, 10);
+    expect(decision.ok).toBe(false);
+    if (!decision.ok) expect(decision.request?.refs[0]?.rejection).toContain("MiB limit");
   });
 });
 

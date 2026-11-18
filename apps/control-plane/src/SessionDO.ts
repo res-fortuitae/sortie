@@ -7,7 +7,19 @@
  *     │  └─resume── awaiting_credentials (no model key; settings link sent)
  *     │             │              ├──(Failed / provision error / timeout)──▶ failed
  *     │             │              ├──(stop)──▶ stopping ──▶ terminated
- *     └─(no slot)───┴──────────────┴──(hard deadline)──▶ completed
+ *     └─(no slot)───┴──────────────┴──(hard deadline)──▶ stopping ──▶ completed
+ *
+ * Hard deadline: the VM's deadline (VM start + maxSessionSeconds, capped by
+ * SESSION_MAX_SECONDS) asks the runner to Stop (it pushes its work), waits
+ * at most STOP_GRACE_MS, terminates and reports the time limit. AWS's own
+ * `maximumDurationInSeconds` is the deadline + HARD_CAP_GRACE_SECONDS.
+ *
+ * Keepalive: while a VM is live (provisioning/running/stopping) the DO sends
+ * `GET https://<endpoint>/health` every KEEPALIVE_INTERVAL_MS so an
+ * outbound-only agent turn is never idle-suspended by AWS. It is another
+ * timer of the single alarm and is NOT session activity. After
+ * KEEPALIVE_MAX_FAILURES consecutive failures the VM is considered lost: the
+ * session reports an error and fails (a later prompt re-provisions).
  *
  * Every resting status (idle, completed, failed, terminated) holds no VM and
  * no tenant slot; a later prompt re-provisions on the same branch. The single
@@ -47,7 +59,12 @@ import type { ProxyGrant, SessionSummary } from "./Rpc.ts";
 import { applyRunnerEvent, type PullRequestRef } from "./RunnerEvents.ts";
 import {
   accrueCost,
+  AUTH_TOKEN_MINUTES,
+  authExpiresAt,
+  authNeedsRefresh,
   branchName,
+  type CachedAuth,
+  deadlineMessage,
   buildStartRequest,
   dueTimer,
   effectiveLimits,
@@ -57,9 +74,14 @@ import {
   nextAlarmAt,
   pullRequestBody,
   pullRequestTitle,
+  recordKeepalive,
   RESTING,
   type SessionRecord,
   type SessionStatus,
+  VM_IDLE_POLICY,
+  vmLost,
+  vmLostMessage,
+  vmMaximumDurationSeconds,
 } from "./SessionModel.ts";
 import { ControlPlaneServices } from "./Services.ts";
 import { registryStub, tenantLookup } from "./Stubs.ts";
@@ -69,14 +91,8 @@ import { requestUrl } from "./Upstream.ts";
 
 const RECORD_KEY = "session";
 const RUNNER_TAG = "runner";
-const AUTH_TOKEN_MINUTES = 60;
-
-/** AWS-side idle policy: generous, so a VM making only outbound calls is not suspended. */
-export const VM_IDLE_POLICY = {
-  maxIdleDurationSeconds: 1800,
-  suspendedDurationSeconds: 300,
-  autoResumeEnabled: true,
-} as const;
+/** Bound on one keepalive request (auth mint excluded). */
+const KEEPALIVE_TIMEOUT = "15 seconds";
 
 const noopReporter = (source: string): Reporter => {
   const log = (what: string) => () => Effect.logWarning(`no integration "${source}" to report ${what}`);
@@ -182,6 +198,20 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
       const publicBase = (record: SessionRecord) => Option.getOrElse(settings.publicUrl, () => record.origin);
       const vmOrigin = (record: SessionRecord) => Option.getOrElse(settings.vmPublicUrl, () => record.origin);
 
+      // ── data-plane auth: cached per VM (memory only), re-minted ahead of expiry ──
+
+      let vmAuth: (CachedAuth & { readonly headers: Record<string, string> }) | null = null;
+
+      const authHeadersFor = (ops: SessionVmOps, microvmId: string) =>
+        Effect.gen(function* () {
+          const cached = vmAuth;
+          if (cached && !authNeedsRefresh(cached, microvmId, Date.now())) return cached.headers;
+          const mintedAt = Date.now();
+          const headers = yield* ops.authHeaders(microvmId, AUTH_TOKEN_MINUTES);
+          vmAuth = { microvmId, expiresAt: authExpiresAt(mintedAt), headers };
+          return headers;
+        });
+
       // ── runner channel ──
 
       const runnerSockets = state.getWebSockets(RUNNER_TAG);
@@ -225,7 +255,11 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             vm: null,
             tokenHash: null,
             pendingTurns: 0,
+            stopReason: null,
+            lastKeepaliveAt: null,
+            keepaliveFailures: 0,
           }));
+          vmAuth = null;
         });
 
       // ── provisioning ──
@@ -294,16 +328,19 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           const ops = vmOps.get(record.envId);
           if (!spec || !ops) return yield* Effect.fail(new Error(`unknown environment ${record.envId}`));
 
+          // Measured before RunMicrovm so the DO deadline never trails AWS's clock.
+          const startedAt = Date.now();
           const vm = yield* ops.run({
-            maximumDurationInSeconds: record.limits.maxSessionSeconds,
+            maximumDurationInSeconds: vmMaximumDurationSeconds(record.limits),
             idlePolicy: { ...VM_IDLE_POLICY },
           });
-          const startedAt = Date.now();
           const deadlineAt = startedAt + record.limits.maxSessionSeconds * 1000;
           const withVm = yield* update((r) => ({
             ...r,
             vm: { microvmId: vm.microvmId, endpoint: vm.endpoint, startedAt, deadlineAt },
             provisions: r.provisions + 1,
+            lastKeepaliveAt: null,
+            keepaliveFailures: 0,
           }));
           yield* registry.register({ sessionKey: record.key, microvmId: vm.microvmId, envId: record.envId, deadline: deadlineAt });
           // A stop that raced the launch saw no VM: abort so teardown reaps it.
@@ -311,7 +348,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
           yield* waitRunning(ops, vm.microvmId, record.limits.provisionTimeoutSeconds);
           const current = yield* stillProvisioning;
-          const headers = yield* ops.authHeaders(vm.microvmId, AUTH_TOKEN_MINUTES);
+          const headers = yield* authHeadersFor(ops, vm.microvmId);
           const start = buildStartRequest({
             record: current,
             vmOrigin: vmOrigin(current),
@@ -399,6 +436,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
                 pendingTurns: 1,
                 lastActivityAt: now,
                 lastInteractionAt: now,
+                stopReason: null,
                 error: null,
               }
             : r,
@@ -526,7 +564,14 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
        * stopping (they start a fresh VM on the same branch).
        */
       const finishStop = Effect.gen(function* () {
-        yield* teardown("terminated");
+        const before = yield* load;
+        if (before?.stopReason === "deadline") {
+          // The runner has pushed (or the grace ran out): report, then reap.
+          yield* report("error", reporterFor(before).error(deadlineMessage(before)));
+          yield* teardown("completed");
+        } else {
+          yield* teardown("terminated");
+        }
         const after = yield* load;
         if (after && after.queuedPrompts.length > 0 && RESTING.has(after.status)) {
           yield* update((r) => (RESTING.has(r.status) ? requeue(r) : r));
@@ -535,6 +580,68 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
       });
 
       // ── timers ──
+
+      /**
+       * Hard deadline: ask a connected runner to Stop (it pushes its work and
+       * reports a final turn, which ends the stop via finishStop); the
+       * stop-timeout alarm terminates after STOP_GRACE_MS regardless. With no
+       * runner to wind down, report and reap now.
+       */
+      const onDeadline = (record: SessionRecord) =>
+        Effect.gen(function* () {
+          if (RESTING.has(record.status)) {
+            // A leaked VM on a resting session: just reap it.
+            yield* teardown(record.status);
+            return;
+          }
+          yield* Effect.logInfo(`session ${record.key} reached its deadline; stopping the runner`);
+          if (record.status === "running") {
+            const now = Date.now();
+            yield* update((r) => ({ ...r, status: "stopping", stopReason: "deadline", stopRequestedAt: now }));
+            const delivered = yield* sendToRunner({ _tag: "Stop" }).pipe(Effect.orElseSucceed(() => false));
+            if (delivered) return;
+          }
+          const latest = (yield* load) ?? record;
+          yield* report("error", reporterFor(latest).error(deadlineMessage(latest)));
+          yield* teardown("completed");
+        });
+
+      /**
+       * Inbound keepalive to the VM (never counted as activity). Failures are
+       * counted; KEEPALIVE_MAX_FAILURES in a row → the VM is lost.
+       */
+      const keepalive = (record: SessionRecord) =>
+        Effect.gen(function* () {
+          const vm = record.vm;
+          const ops = vmOps.get(record.envId);
+          if (!vm || !ops) return yield* reschedule(record);
+          const ok = yield* authHeadersFor(ops, vm.microvmId).pipe(
+            Effect.flatMap((headers) =>
+              http.execute(HttpClientRequest.get(`https://${vm.endpoint}/health`).pipe(HttpClientRequest.setHeaders(headers))),
+            ),
+            Effect.timeout(KEEPALIVE_TIMEOUT),
+            Effect.flatMap((response) => {
+              // A rejected token is re-minted on the next attempt.
+              if (response.status === 401 || response.status === 403) vmAuth = null;
+              return response.status < 300
+                ? Effect.succeed(true)
+                : Effect.logWarning(`keepalive ${vm.microvmId}: /health returned ${response.status}`).pipe(Effect.as(false));
+            }),
+            Effect.catchCause((cause) => Effect.logWarning(`keepalive ${vm.microvmId} failed`, cause).pipe(Effect.as(false))),
+          );
+          const now = Date.now();
+          const next = yield* update((r) =>
+            r.vm?.microvmId === vm.microvmId && LIVE.has(r.status) ? { ...r, ...recordKeepalive(r, ok, now) } : r,
+          );
+          if (!next || next.vm?.microvmId !== vm.microvmId || !LIVE.has(next.status)) return;
+          if (!ok) yield* Effect.logWarning(`session ${record.key}: keepalive failure ${next.keepaliveFailures}`);
+          if (vmLost(next)) {
+            yield* Effect.logError(`session ${record.key}: VM ${vm.microvmId} lost (keepalives failing)`);
+            yield* report("error", reporterFor(next).error(vmLostMessage(next)));
+            yield* update((r) => ({ ...r, error: "vm lost (keepalive failures)" }));
+            yield* teardown("failed");
+          }
+        });
 
       const onTimer = Effect.gen(function* () {
         const record = yield* load;
@@ -558,18 +665,16 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             yield* teardown("idle");
             return;
           case "deadline":
-            yield* report(
-              "error",
-              reporter.error(
-                `The sandbox reached its ${Math.round(record.limits.maxSessionSeconds / 3600)}h limit and was shut down. Work so far is on \`${record.branch}\`; send a message to continue.`,
-              ),
-            );
-            yield* teardown("completed");
+            yield* onDeadline(record);
             return;
           case "stop-timeout":
-            // The runner never confirmed the stop: report it ourselves.
-            yield* report("response", reporter.response(stoppedMessage(record)));
+            // The runner never confirmed the stop: report it ourselves
+            // (a deadline stop reports the time limit in finishStop).
+            if (record.stopReason !== "deadline") yield* report("response", reporter.response(stoppedMessage(record)));
             yield* finishStop;
+            return;
+          case "keepalive":
+            yield* keepalive(record);
             return;
         }
       });
@@ -626,6 +731,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
               lastActivityAt: now,
               lastInteractionAt: now,
               stopRequestedAt: null,
+              stopReason: null,
+              lastKeepaliveAt: null,
+              keepaliveFailures: 0,
               error: null,
             };
             yield* storage.put(RECORD_KEY, record);
@@ -664,7 +772,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             if (record.status === "stopping") return summarize(record);
             const now = Date.now();
             // Mark first so the runner's final TurnCompleted is seen as the stop's end.
-            yield* update((r) => ({ ...r, status: "stopping", stopRequestedAt: now, queuedPrompts: [] }));
+            yield* update((r) => ({ ...r, status: "stopping", stopReason: "user", stopRequestedAt: now, queuedPrompts: [] }));
             const delivered =
               record.status === "running" &&
               (yield* sendToRunner({ _tag: "Stop" }).pipe(Effect.orElseSucceed(() => false)));
@@ -734,7 +842,10 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           if (!(yield* verifyToken(yield* load, token))) {
             return HttpServerResponse.text("invalid session token", { status: 401 });
           }
-          // One runner per session: a reconnect replaces the old socket.
+          // One runner per session: a reconnect (e.g. after the VM was
+          // suspended and resumed) replaces any stale socket.
+          const stale = (yield* runnerSockets).length;
+          if (stale > 0) yield* Effect.logInfo(`session ${(yield* load)?.key}: runner reconnected; replacing ${stale} stale socket(s)`);
           yield* closeRunner(4000, "replaced by a new connection");
           const [response] = yield* Cloudflare.upgrade({ tags: [RUNNER_TAG] });
           const now = Date.now();
@@ -748,7 +859,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             .pipe(Effect.catchCause((cause) => Effect.logError("runner event failed", cause))),
 
         webSocketClose: (socket: Cloudflare.WebSocket, code: number, reason: string) =>
-          socket.close(code, reason).pipe(Effect.ignore),
+          Effect.logInfo(`runner socket closed (${code}${reason ? `: ${reason}` : ""})`).pipe(
+            Effect.andThen(socket.close(code, reason).pipe(Effect.ignore)),
+          ),
       };
     });
   }).pipe(Effect.provide(SessionVmBindings)),

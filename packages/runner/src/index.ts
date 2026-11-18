@@ -6,3 +6,4 @@ export * from "./Git.ts";
 export * from "./Image.ts";
 export * from "./Process.ts";
 export * from "./Runner.ts";
+export * from "./Subreaper.ts";

@@ -1,9 +1,15 @@
 /**
  * Child processes wrapped in Effect (node:child_process, works on Node and Bun).
- * Interrupting the effect kills the process.
+ *
+ * Each child leads its own process group. Interrupting the effect SIGKILLs
+ * the whole group (so `sh -c` pipelines and their descendants go too) and
+ * waits for the direct child to be reaped before the interruption completes —
+ * no child outlives its effect, and none is left unreaped. (Orphans of the
+ * group are reaped by tini, see `Subreaper.ts`.)
  */
 import { spawn } from "node:child_process";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 export interface ProcessResult {
@@ -35,6 +41,37 @@ const appendCapped = (current: string, chunk: string, max: number) => {
   return next.length > max ? next.slice(next.length - max) : next;
 };
 
+/** How long an interruption waits for a killed child to be reaped. */
+const KILL_WAIT = Duration.seconds(5);
+
+type Child = ReturnType<typeof spawn>;
+
+const hasExited = (child: Child) => child.exitCode !== null || child.signalCode !== null;
+
+/** SIGKILL the child's process group (falls back to the child alone). */
+const killGroup = (child: Child) => {
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      // No group (already gone, or not a group leader): kill the child.
+    }
+  }
+  child.kill("SIGKILL");
+};
+
+/** Kill the child (and its group) and wait until it has exited. */
+const terminate = (child: Child): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    if (hasExited(child)) {
+      resume(Effect.void);
+      return;
+    }
+    child.once("exit", () => resume(Effect.void));
+    killGroup(child);
+  }).pipe(Effect.timeoutOption(KILL_WAIT), Effect.asVoid);
+
 /** Run a command to completion. Never fails on a non-zero exit (check `exitCode`). */
 export const run = (
   command: string,
@@ -46,12 +83,14 @@ export const run = (
     const max = options.maxOutput ?? DEFAULT_MAX_OUTPUT;
     let stdout = "";
     let stderr = "";
-    let child: ReturnType<typeof spawn>;
+    let child: Child;
     try {
       child = spawn(command, [...args], {
         cwd: options.cwd,
         env: { ...process.env, ...options.env },
         stdio: ["ignore", "pipe", "pipe"],
+        // Own process group, so an interruption can kill all of it.
+        detached: true,
       });
     } catch (cause) {
       resume(Effect.fail(new ProcessError({ command: display, message: String(cause) })));
@@ -69,9 +108,7 @@ export const run = (
     child.on("close", (code, signal) =>
       resume(Effect.succeed({ exitCode: code ?? (signal ? 128 : 1), stdout, stderr })),
     );
-    return Effect.sync(() => {
-      if (child.exitCode === null) child.kill("SIGKILL");
-    });
+    return terminate(child);
   });
 
 /** Like {@link run} but fails with `ProcessError` on a non-zero exit. */

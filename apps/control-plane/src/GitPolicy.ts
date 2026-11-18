@@ -65,28 +65,88 @@ export const sameRepo = (
 
 export type PushDecision =
   | { readonly ok: true; readonly updates: ReadonlyArray<PktLine.RefUpdate> }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      /**
+       * The parsed commands, with a per-ref rejection, when the body could be
+       * parsed — what a protocol-level rejection ({@link pushRejection}) needs.
+       */
+      readonly request?: {
+        readonly capabilities: ReadonlyArray<string>;
+        readonly refs: ReadonlyArray<PktLine.RefStatus>;
+      };
+    };
+
+/** Shown for an allowed ref of a push that is refused as a whole. */
+export const SIBLING_REJECTED = "push refused: another ref in this push is not allowed";
 
 /** Inspect a (decompressed) receive-pack body against the session branch. */
 export const decidePush = (body: Uint8Array, branch: string, maxBytes: number): PushDecision => {
-  if (body.byteLength > maxBytes) {
-    return { ok: false, reason: `push is larger than the ${Math.floor(maxBytes / (1024 * 1024))} MiB limit` };
-  }
-  let updates: ReadonlyArray<PktLine.RefUpdate>;
+  let parsed: PktLine.ReceivePackRequest;
   try {
-    updates = PktLine.parseReceivePackCommands(body);
+    parsed = PktLine.parseReceivePackRequest(body);
   } catch (error) {
+    if (body.byteLength > maxBytes) return { ok: false, reason: tooLarge(maxBytes) };
     return { ok: false, reason: `malformed push: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const reason = PktLine.checkPush(updates, { allowedRef: `refs/heads/${branch}` });
-  return reason === undefined ? { ok: true, updates } : { ok: false, reason };
+  const { updates, capabilities } = parsed;
+  if (body.byteLength > maxBytes) {
+    const reason = tooLarge(maxBytes);
+    return { ok: false, reason, request: { capabilities, refs: updates.map(({ ref }) => ({ ref, rejection: reason })) } };
+  }
+  const policy = { allowedRef: `refs/heads/${branch}` };
+  const reason = PktLine.checkPush(updates, policy);
+  if (reason === undefined) return { ok: true, updates };
+  // All refs are refused (git applies a push all-or-nothing from our side).
+  const refs = updates.map((update) => ({
+    ref: update.ref,
+    rejection: PktLine.refRejection(update, policy) ?? SIBLING_REJECTED,
+  }));
+  return { ok: false, reason, request: { capabilities, refs } };
 };
+
+const tooLarge = (maxBytes: number) => `push is larger than the ${Math.floor(maxBytes / (1024 * 1024))} MiB limit`;
 
 /**
  * A rejection git prints verbatim: a `text/plain` body is shown as
- * `remote: …` lines by git's HTTP transport.
+ * `remote: …` lines by git's HTTP transport (for `info/refs` requests; for
+ * POSTs git only prints `RPC failed; HTTP <status>`).
  */
 export const rejectionBody = (reason: string): string => `agent git proxy: ${reason}\n`;
+
+export interface GitRejection {
+  readonly status: number;
+  readonly contentType: string;
+  readonly body: Uint8Array;
+}
+
+/**
+ * The response for a refused `git-receive-pack` POST. When the client asked
+ * for `report-status`, answer HTTP 200 with a receive-pack result marking
+ * every ref `ng <ref> <reason>` (and the reason on side-band 2 when
+ * negotiated), so `git push` prints `! [remote rejected] <ref> (<reason>)`
+ * and `remote: agent git proxy: <reason>`. Otherwise (unparseable body, or a
+ * client that reads no status) fall back to a plain HTTP 403.
+ */
+export const pushRejection = (decision: Extract<PushDecision, { ok: false }>): GitRejection => {
+  const result =
+    decision.request && decision.request.refs.length > 0
+      ? PktLine.receivePackResult({
+          capabilities: decision.request.capabilities,
+          refs: decision.request.refs,
+          message: rejectionBody(decision.reason),
+        })
+      : undefined;
+  if (result !== undefined) {
+    return { status: 200, contentType: "application/x-git-receive-pack-result", body: result };
+  }
+  return {
+    status: 403,
+    contentType: "text/plain; charset=utf-8",
+    body: new TextEncoder().encode(rejectionBody(decision.reason)),
+  };
+};
 
 /** Request headers forwarded upstream (hop-by-hop + credentials dropped). */
 export const upstreamGitHeaders = (incoming: Headers, authorization: string): Headers => {

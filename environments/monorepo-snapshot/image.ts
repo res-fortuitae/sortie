@@ -14,11 +14,16 @@
  * present locally — the runner then simply clones the repo into the workdir.
  */
 import * as AWS from "@alchemy.run/aws";
-import { agentImageProps, makeRunnerProgram } from "@lca/runner";
+import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@lca/runner";
 import * as Effect from "effect/Effect";
 import { MonorepoAgentVm } from "./vm.ts";
 
 export { MonorepoAgentVm };
+
+// In the VM (PID 1) this re-execs the program under tini and never resolves,
+// which also holds back alchemy's bootstrap from serving in PID 1. Elsewhere
+// (the deploy host, tests) it resolves at once.
+await ensureSubreaper();
 
 export const MONOREPO_BASE_IMAGE_ARN = "arn:aws:lambda:us-east-1:123456789012:microvm-image:acme-monorepo-base";
 

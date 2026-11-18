@@ -7,6 +7,7 @@
  * ```ts
  * export class MyVm extends AWS.Lambda.MicrovmImage<MyVm>()("MyVm") {}
  * export const MyBuildRole = AWS.IAM.Role("MyVmBuildRole");
+ * await ensureSubreaper(); // first statement: PID 1 re-execs under tini
  * export default MyVm.make(
  *   MyBuildRole.pipe(Effect.map((buildRole) => agentImageProps({ main: import.meta.filename, buildRole }))),
  *   makeRunnerProgram(),
@@ -14,6 +15,7 @@
  * ```
  */
 import type * as AWS from "@alchemy.run/aws";
+import { tiniDockerfile } from "./Subreaper.ts";
 
 /** The AWS-managed MicroVM base (alchemy dev rewrites it to amazonlinux:2023). */
 export const MICROVM_BASE_IMAGE = "public.ecr.aws/lambda/microvms:al2023-minimal";
@@ -38,7 +40,9 @@ You are running unattended inside an isolated MicroVM on behalf of a teammate wh
  * the Claude Agent SDK (with its native platform binary) in `/app`. They run
  * before alchemy's generated `COPY *.mjs /app/`, so the bundled runner
  * resolves `@anthropic-ai/claude-agent-sdk` from `/app/node_modules`, and the
- * layer is cached across runner code edits.
+ * layer is cached across runner code edits. Also installs a pinned,
+ * checksum-verified static `tini` that the runner re-execs itself under
+ * (see `Subreaper.ts`) so orphaned grandchildren are reaped.
  */
 export const agentToolingDockerfile = (sdkVersion: string = CLAUDE_AGENT_SDK_VERSION): string =>
   [
@@ -47,6 +51,7 @@ export const agentToolingDockerfile = (sdkVersion: string = CLAUDE_AGENT_SDK_VER
     '  && (command -v node >/dev/null 2>&1 || ln -sf "$(ls /usr/bin/node-24 /usr/bin/node24 2>/dev/null | head -n1)" /usr/local/bin/node) \\',
     '  && (command -v npm >/dev/null 2>&1 || ln -sf "$(ls /usr/bin/npm-24 /usr/bin/npm24 2>/dev/null | head -n1)" /usr/local/bin/npm) \\',
     "  && node --version && npm --version && git --version",
+    tiniDockerfile(),
     `RUN mkdir -p ${AGENT_SDK_DIR} && cd ${AGENT_SDK_DIR} && npm init -y >/dev/null && npm install --no-audit --no-fund @anthropic-ai/claude-agent-sdk@${sdkVersion}`,
   ].join("\n");
 
@@ -85,19 +90,28 @@ export interface AgentImageOptions {
   readonly sdkVersion?: string;
 }
 
+/**
+ * Modules never bundled: the SDK (loaded from `/app/node_modules`, see
+ * below) and optional dev-only imports that are never reached at runtime —
+ * `react-devtools-core` (ink's devtools hook, pulled in via
+ * `@alchemy.run/aws`), which would otherwise make the bundler warn that it
+ * cannot be resolved.
+ */
+export const AGENT_IMAGE_EXTERNALS: ReadonlyArray<string> = [
+  // The SDK spawns a native binary resolved relative to its own module, so it
+  // must be loaded from /app/node_modules, never bundled.
+  "@anthropic-ai/claude-agent-sdk",
+  "@anthropic-ai/claude-agent-sdk/*",
+  "react-devtools-core",
+];
+
 /** `MicrovmImage` props for an image whose program is `makeRunnerProgram()`. */
 export const agentImageProps = (options: AgentImageOptions): AWS.Lambda.MicrovmImageProps => ({
   main: options.main,
   runtime: "node",
   buildRole: options.buildRole,
   dockerfile: agentDockerfile(options.dockerfile, options.sdkVersion),
-  // The SDK spawns a native binary resolved relative to its own module, so it
-  // must be loaded from /app/node_modules, never bundled.
-  external: [
-    "@anthropic-ai/claude-agent-sdk",
-    "@anthropic-ai/claude-agent-sdk/*",
-    ...(options.external ?? []),
-  ],
+  external: [...AGENT_IMAGE_EXTERNALS, ...(options.external ?? [])],
   cpuConfigurations: [{ architecture: "ARM_64" }],
   resources: [{ minimumMemoryInMiB: options.memoryMiB ?? 2048 }],
   env: { ...AGENT_IMAGE_ENV, ...options.env },

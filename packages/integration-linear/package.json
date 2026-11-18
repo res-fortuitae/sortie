@@ -10,5 +10,8 @@
   "dependencies": {
     "effect": "^4.1.4",
     "@lca/core": "workspace:*"
+  },
+  "devDependencies": {
+    "graphql": "16"
   }
 }
