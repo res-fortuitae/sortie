@@ -213,7 +213,11 @@ export const runSession = (
 ): Effect.Effect<void, SessionError, AgentRunner> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const control = yield* deps.control({ url: request.controlUrl, token: request.sessionToken });
+      const control = yield* deps.control({
+        url: request.controlUrl,
+        token: request.sessionToken,
+        ...(request.control ? { heartbeatInterval: `${request.control.heartbeatSeconds} seconds` as const } : {}),
+      });
       const send = control.send;
       yield* send({ _tag: "Hello", runnerVersion: RUNNER_VERSION });
 

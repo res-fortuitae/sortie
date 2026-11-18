@@ -26,10 +26,21 @@ bun run dev                     # alchemy dev → Worker on http://localhost:133
 ```sh
 bun run typecheck               # tsc -b + stack
 bun test                        # unit tests (fast)
-bun run test:e2e                # full local flow: install → webhook → VM → PR → follow-up → stop → cleanup
+bun run test:e2e                # full local flow under alchemy dev (~8 min; first run builds two MicroVM images)
 ```
 
+`bun test` includes contract tests against GitHub's official OpenAPI description,
+Linear's published GraphQL schema and SDK, and the official Anthropic SDK (see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#contract-tests-wire-shapes-checked-against-official-specssdks)).
+
 The e2e test strips cloud credentials and isolates `HOME` before it runs `alchemy`.
+It needs Docker (OrbStack) and free ports 1337 and 4101–4103. It covers:
+
+- install, webhook → VM → PR, follow-ups, stop;
+- keepalive, suspend/resume, idle, deadline, lost or terminated VMs;
+- a network partition with reconnect;
+- the HTTP integration, label enrichment and multi-environment routing;
+- concurrency and the sweeper.
 
 ## Layout
 

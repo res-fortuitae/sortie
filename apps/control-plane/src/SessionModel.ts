@@ -4,7 +4,7 @@
  * naming, prompts and the `StartRequest` sent to the runner.
  */
 import { Limits } from "@lca/core";
-import type { Requester, RoutingHints, StartRequest, Task } from "@lca/core";
+import type { ControlCommand, Requester, RoutingHints, StartRequest, Task } from "@lca/core";
 import type { EnvironmentLimits } from "@lca/runner/Environment";
 import type { GitHubIdentity } from "./Rpc.ts";
 
@@ -119,8 +119,24 @@ export interface SessionRecord {
   readonly lastKeepaliveAt: number | null;
   /** Consecutive failed keepalives to the current VM. */
   readonly keepaliveFailures: number;
+  /** When the current run of failed keepalives began (absent/null: none failing). */
+  readonly keepaliveFailingSince?: number | null;
+  /** Highest runner event `seq` processed for the current VM (dedupes resends). */
+  readonly runnerSeq?: number;
+  /** Last command `seq` assigned (monotonic across VMs). */
+  readonly commandSeq?: number;
+  /** Commands written to the runner and not yet acknowledged; resent on reconnect. */
+  readonly outbox?: ReadonlyArray<OutboxEntry>;
   readonly error: string | null;
 }
+
+export interface OutboxEntry {
+  readonly seq: number;
+  readonly command: ControlCommand;
+}
+
+/** Unacknowledged commands kept per session (a runner that never acks cannot grow it forever). */
+export const MAX_OUTBOX = 100;
 
 export type StopReason = "user" | "deadline";
 
@@ -298,17 +314,70 @@ export const authNeedsRefresh = (cached: CachedAuth | null, microvmId: string, n
  * `lastActivityAt` / `lastInteractionAt` alone: a keepalive is not activity.
  */
 export const recordKeepalive = (
-  record: Pick<SessionRecord, "keepaliveFailures">,
+  record: Pick<SessionRecord, "keepaliveFailures" | "keepaliveFailingSince">,
   ok: boolean,
   now: number,
-): { readonly lastKeepaliveAt: number; readonly keepaliveFailures: number } => ({
+): { readonly lastKeepaliveAt: number; readonly keepaliveFailures: number; readonly keepaliveFailingSince: number | null } => ({
   lastKeepaliveAt: now,
   keepaliveFailures: ok ? 0 : (record.keepaliveFailures ?? 0) + 1,
+  keepaliveFailingSince: ok ? null : (record.keepaliveFailingSince ?? now),
 });
 
-/** After this many consecutive failed keepalives the VM is treated as lost. */
-export const vmLost = (record: Pick<SessionRecord, "keepaliveFailures">): boolean =>
-  (record.keepaliveFailures ?? 0) >= KEEPALIVE_MAX_FAILURES;
+/**
+ * A VM whose control plane still says RUNNING but that cannot be reached is
+ * only declared lost after an outage of `vmLostAfterMs`: a short network
+ * partition must not kill a long agent session (the runner redials and
+ * resends). Capped at 2 minutes.
+ */
+export const VM_LOST_MIN_OUTAGE_MS = 2 * 60 * 1000;
+
+/**
+ * The outage after which an unreachable VM is lost: 2 minutes, or 3/4 of the
+ * idle window if shorter (so a lost VM is reported before idle would quietly
+ * reap it). Always longer than a live runner needs to be heard from again:
+ * it heartbeats every ≤ idle/6 and redials within 2.5 heartbeats + ≤ 15s of
+ * backoff (≈ 0.42 × idle + 15s, below 0.75 × idle for idle ≥ 60s).
+ */
+export const vmLostAfterMs = (limits: Pick<EffectiveLimits, "idleSeconds">): number =>
+  Math.min(VM_LOST_MIN_OUTAGE_MS, Math.floor(limits.idleSeconds * 750));
+
+/**
+ * The VM is lost when keepalives have failed KEEPALIVE_MAX_FAILURES times in
+ * a row, for at least `vmLostAfterMs`, and the runner has not been heard from
+ * (control-channel frame or reconnect) since the failures began.
+ * (A TERMINATED/FAILED VM is handled at once, see `vmStateVerdict`.)
+ */
+export const vmLost = (
+  record: Pick<SessionRecord, "keepaliveFailures" | "keepaliveFailingSince" | "lastActivityAt" | "limits">,
+  now: number,
+): boolean => {
+  if ((record.keepaliveFailures ?? 0) < KEEPALIVE_MAX_FAILURES) return false;
+  const since = record.keepaliveFailingSince;
+  if (since === null || since === undefined) return false;
+  if (record.lastActivityAt > since) return false;
+  return now - since >= vmLostAfterMs(record.limits);
+};
+
+/** Runner heartbeat period: 20s, but always ≤ idle/6 (≥ 5s) so a dead connection is noticed well within the idle window. */
+export const runnerHeartbeatSeconds = (limits: Pick<EffectiveLimits, "idleSeconds">): number =>
+  Math.max(5, Math.min(20, Math.floor(limits.idleSeconds / 6)));
+
+/** Is this runner event `seq` new for the current VM? (No seq: unsequenced, always processed.) */
+export const isNewRunnerSeq = (record: Pick<SessionRecord, "runnerSeq">, seq: number | undefined): boolean =>
+  seq === undefined || seq > (record.runnerSeq ?? 0);
+
+/** Drop every outbox entry the runner acknowledged. */
+export const pruneOutbox = (outbox: ReadonlyArray<OutboxEntry> | undefined, ack: number): ReadonlyArray<OutboxEntry> =>
+  (outbox ?? []).filter((entry) => entry.seq > ack);
+
+/** Assign the next command seq and queue the command until acknowledged. */
+export const enqueueCommand = (
+  record: Pick<SessionRecord, "commandSeq" | "outbox">,
+  command: ControlCommand,
+): { readonly commandSeq: number; readonly outbox: ReadonlyArray<OutboxEntry> } => {
+  const seq = (record.commandSeq ?? 0) + 1;
+  return { commandSeq: seq, outbox: [...(record.outbox ?? []), { seq, command }].slice(-MAX_OUTBOX) };
+};
 
 /** `4h`, `1h 30m`, `1m 30s`, `45s`. */
 export const formatDuration = (seconds: number): string => {
@@ -326,8 +395,8 @@ export const deadlineMessage = (record: Pick<SessionRecord, "limits" | "branch" 
     record.prUrl ? ` (${record.prUrl})` : ""
   }. Send a message to continue in a fresh sandbox.`;
 
-export const vmLostMessage = (record: Pick<SessionRecord, "branch">): string =>
-  `Lost contact with the sandbox (${KEEPALIVE_MAX_FAILURES} health checks in a row failed), so it was shut down. Any pushed work is on \`${record.branch}\`; send a message to retry.`;
+export const vmLostMessage = (record: Pick<SessionRecord, "branch" | "limits">): string =>
+  `Lost contact with the sandbox (health checks failing for over ${formatDuration(vmLostAfterMs(record.limits) / 1000)}), so it was shut down. Any pushed work is on \`${record.branch}\`; send a message to retry.`;
 
 /**
  * What a failed keepalive should do given the VM's control-plane state
@@ -477,6 +546,7 @@ export const buildStartRequest = (options: {
       maxTurns: record.limits.maxTurns,
     },
     setupCommands: [...options.setupCommands],
+    control: { heartbeatSeconds: runnerHeartbeatSeconds(record.limits) },
   };
 };
 

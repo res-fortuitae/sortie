@@ -39,6 +39,13 @@ export const StartRequest = Schema.Struct({
   }),
   /** Commands run once in the repo before the agent starts (e.g. `bun install`). */
   setupCommands: Schema.Array(Schema.String),
+  /** Control-channel tuning chosen by the control plane (absent: runner defaults). */
+  control: Schema.optionalKey(
+    Schema.Struct({
+      /** Heartbeat period; the runner treats ~2.5 periods without a frame from the control plane as a dead connection. */
+      heartbeatSeconds: Schema.Number,
+    }),
+  ),
 });
 export type StartRequest = typeof StartRequest.Type;
 
@@ -77,3 +84,28 @@ export type ControlCommand = typeof ControlCommand.Type;
 
 export const RunnerEventJson = Schema.fromJsonString(RunnerEvent);
 export const ControlCommandJson = Schema.fromJsonString(ControlCommand);
+
+/**
+ * Reliable delivery on the control channel (both directions). Every frame is
+ * the JSON of a `RunnerEvent` / `ControlCommand` plus optional transport
+ * fields, which the event/command codecs ignore:
+ *
+ * - `seq`: per-sender sequence number of a frame that must arrive exactly
+ *   once (runner events except `Heartbeat`; DO commands). The sender keeps it
+ *   until acknowledged and resends it after a reconnect; the receiver drops
+ *   any `seq` it has already processed.
+ * - `ack`: the highest `seq` the sender has processed from the other side.
+ *
+ * The DO answers every runner frame with an `Ack` frame (`{"_tag":"Ack","ack":n}`),
+ * which also serves as the runner's liveness signal; the runner acknowledges
+ * commands on its heartbeats (and right after receiving one).
+ */
+export const FrameMeta = Schema.Struct({
+  seq: Schema.optionalKey(Schema.Number),
+  ack: Schema.optionalKey(Schema.Number),
+  _tag: Schema.optionalKey(Schema.String),
+});
+export type FrameMeta = typeof FrameMeta.Type;
+export const FrameMetaJson = Schema.fromJsonString(FrameMeta);
+/** Tag of the transport-only acknowledgement frame sent by the DO. */
+export const ACK_TAG = "Ack";

@@ -10,6 +10,7 @@ import {
   LONG_TURN_TRIGGER,
   SCRIPTED_BASH_INPUT,
   SCRIPTED_LONG_BASH_INPUT,
+  scriptedSleepBashInput,
   SCRIPTED_FINAL_TEXT,
   signedAgentSessionEvent,
   signLinearWebhook,
@@ -427,6 +428,33 @@ describe("fake anthropic", () => {
 
     const list = (await (await fetch(`${anthropic.url}/__fake/requests`)).json()) as unknown[];
     expect(list.length).toBe(anthropic.state.requests.length);
+  });
+
+  test("the sleep trigger applies to the latest user message only", async () => {
+    const first = await post(
+      `${anthropic.url}/v1/messages`,
+      { model: "claude-opus-5-5", max_tokens: 1024, stream: true, tools, messages: [{ role: "user", content: "Go [[fake:sleep:7]]" }] },
+      headers,
+    );
+    const toolUse = accumulate(parseSse(await first.text())).blocks[0]!;
+    expect(toolUse["input"]).toEqual({ ...scriptedSleepBashInput(7) });
+    expect(String((toolUse["input"] as { command: string }).command)).toEndWith("&& sleep 7");
+    const later = await post(
+      `${anthropic.url}/v1/messages`,
+      {
+        model: "claude-opus-5-5",
+        max_tokens: 1024,
+        stream: true,
+        tools,
+        messages: [
+          { role: "user", content: "Go [[fake:sleep:7]]" },
+          { role: "assistant", content: [{ type: "text", text: "done" }] },
+          { role: "user", content: [{ type: "text", text: "Now something else" }] },
+        ],
+      },
+      headers,
+    );
+    expect(accumulate(parseSse(await later.text())).blocks[0]!["input"]).toEqual({ ...SCRIPTED_BASH_INPUT });
   });
 
   test("the long-turn trigger phrase scripts a Bash call that writes the change, then sleeps", async () => {

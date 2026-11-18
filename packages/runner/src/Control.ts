@@ -9,13 +9,20 @@
  * parameter is the fallback for runtimes that ignore it. The server should
  * accept either.
  *
- * Delivery: events are buffered while disconnected (bounded) and flushed in
- * order on (re)connect. Reconnects use capped exponential backoff with
- * jitter. A `Heartbeat` is sent every 20s while connected (not buffered).
- * Delivery is at-most-once for a frame handed to a socket that dies before
- * transmitting it.
+ * Delivery (see `FrameMeta` in @lca/core): every event except `Heartbeat`
+ * carries a `seq` and stays queued until the control plane acknowledges it
+ * (`{"_tag":"Ack","ack":n}`), so frames written into a connection that died
+ * silently are resent after the reconnect — exactly once, because the DO
+ * drops a `seq` it has already processed. Commands carry a `seq` too; the
+ * client delivers each once and acknowledges it (`ack` on heartbeats).
+ *
+ * Liveness: a `Heartbeat` is sent every `heartbeatInterval` (20s) and the DO
+ * acks every frame, so `deadAfter` (2.5 heartbeats) without any frame from
+ * the control plane means the connection is dead even if TCP has not noticed
+ * (e.g. a network partition): the socket is dropped and redialled with capped
+ * exponential backoff with jitter.
  */
-import { ControlCommandJson, RunnerEventJson, type ControlCommand, type RunnerEvent } from "@lca/core";
+import { ACK_TAG, ControlCommandJson, FrameMetaJson, RunnerEvent, RunnerEventJson, type ControlCommand } from "@lca/core";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -52,17 +59,21 @@ export const controlUrlWithToken = (controlUrl: string, token: string): string =
 };
 
 export const encodeRunnerEvent: (event: RunnerEvent) => string = Schema.encodeSync(RunnerEventJson);
+const encodeRunnerEventObject = Schema.encodeSync(RunnerEvent);
 const decodeCommandSync = Schema.decodeUnknownSync(ControlCommandJson);
+const decodeMeta = Schema.decodeUnknownOption(FrameMetaJson);
+
+const frameText = (data: unknown): string | undefined =>
+  typeof data === "string"
+    ? data
+    : data instanceof ArrayBuffer
+      ? new TextDecoder().decode(data)
+      : ArrayBuffer.isView(data)
+        ? new TextDecoder().decode(data)
+        : undefined;
 
 export const decodeControlCommand = (data: unknown): ControlCommand | undefined => {
-  const text =
-    typeof data === "string"
-      ? data
-      : data instanceof ArrayBuffer
-        ? new TextDecoder().decode(data)
-        : ArrayBuffer.isView(data)
-          ? new TextDecoder().decode(data)
-          : undefined;
+  const text = frameText(data);
   if (text === undefined) return undefined;
   try {
     return decodeCommandSync(text);
@@ -76,6 +87,8 @@ export interface ControlOptions {
   readonly token: string;
   /** @default 20 seconds */
   readonly heartbeatInterval?: Duration.Input;
+  /** No frame from the control plane for this long → drop and redial. @default 2.5 × heartbeatInterval */
+  readonly deadAfter?: Duration.Input;
   /** @default 500 ms */
   readonly initialReconnectDelay?: Duration.Input;
   /** @default 15 seconds */
@@ -91,7 +104,15 @@ export interface ControlOptions {
  * tests; use {@link connectControl} from Effect code.
  */
 export class ControlClient {
-  private readonly buffer: Array<string> = [];
+  /** Sequenced events not yet acknowledged, oldest first. */
+  private readonly buffer: Array<{ readonly seq: number; readonly event: unknown }> = [];
+  /** How many of `buffer` were written to the current socket. */
+  private sentOnSocket = 0;
+  private nextSeq = 0;
+  /** Highest command `seq` delivered (the ack sent back). */
+  private lastCommandSeq = 0;
+  private lastFrameAt = 0;
+  private readonly deadAfterMs: number;
   private socket: WebSocketLike | undefined;
   private opened = false;
   private closed = false;
@@ -117,6 +138,9 @@ export class ControlClient {
     this.maxDelay = Duration.toMillis(Duration.fromInputUnsafe(options.maxReconnectDelay ?? "15 seconds"));
     this.heartbeatMs = Duration.toMillis(Duration.fromInputUnsafe(options.heartbeatInterval ?? "20 seconds"));
     this.maxBuffered = options.maxBuffered ?? 10_000;
+    this.deadAfterMs = options.deadAfter
+      ? Duration.toMillis(Duration.fromInputUnsafe(options.deadAfter))
+      : Math.round(this.heartbeatMs * 2.5);
     this.log = options.log ?? ((m) => console.log(`[control] ${m}`));
   }
 
@@ -131,18 +155,45 @@ export class ControlClient {
   start(): void {
     if (this.closed || this.socket) return;
     this.connect();
-    this.heartbeatTimer = setInterval(() => {
-      if (this.isConnected) this.trySend(encodeRunnerEvent({ _tag: "Heartbeat" }));
-    }, this.heartbeatMs);
+    this.heartbeatTimer = setInterval(() => this.tick(), this.heartbeatMs);
     (this.heartbeatTimer as { unref?: () => void }).unref?.();
   }
 
-  /** Queue an event; sent immediately when connected, else on reconnect. */
+  /** Queue an event; sent immediately when connected, kept until acknowledged. */
   send(event: RunnerEvent): void {
     if (this.closed) return;
-    this.buffer.push(encodeRunnerEvent(event));
-    if (this.buffer.length > this.maxBuffered) this.buffer.splice(0, this.buffer.length - this.maxBuffered);
+    this.nextSeq += 1;
+    this.buffer.push({ seq: this.nextSeq, event: encodeRunnerEventObject(event) });
+    if (this.buffer.length > this.maxBuffered) {
+      const dropped = this.buffer.length - this.maxBuffered;
+      this.buffer.splice(0, dropped);
+      this.sentOnSocket = Math.max(0, this.sentOnSocket - dropped);
+    }
     this.flush();
+  }
+
+  /** Heartbeat (carries the command ack) or, past `deadAfter` of silence, drop the socket. */
+  private tick(): void {
+    if (!this.isConnected) return;
+    const silent = Date.now() - this.lastFrameAt;
+    if (silent > this.deadAfterMs) {
+      this.log(`no frame from the control plane for ${Math.round(silent / 1000)}s; dropping the connection`);
+      const socket = this.socket;
+      this.socket = undefined;
+      this.opened = false;
+      try {
+        socket?.close(4001, "control plane unresponsive");
+      } catch {
+        // ignore
+      }
+      this.scheduleReconnect();
+      return;
+    }
+    this.sendAck();
+  }
+
+  private sendAck(): void {
+    this.trySend(JSON.stringify({ _tag: "Heartbeat", ack: this.lastCommandSeq }));
   }
 
   /** Resolves once the buffer is empty (or after `timeoutMs`). */
@@ -187,13 +238,47 @@ export class ControlClient {
     }
   }
 
+  /** Write every queued event not yet written to the current socket (they stay queued until acked). */
   private flush(): void {
-    while (this.buffer.length > 0) {
-      const frame = this.buffer[0];
-      if (frame === undefined || !this.trySend(frame)) return;
-      this.buffer.shift();
+    while (this.sentOnSocket < this.buffer.length) {
+      const entry = this.buffer[this.sentOnSocket];
+      if (entry === undefined) return;
+      const frame = JSON.stringify({ ...(entry.event as object), seq: entry.seq, ack: this.lastCommandSeq });
+      if (!this.trySend(frame)) return;
+      this.sentOnSocket += 1;
     }
-    for (const waiter of this.drainWaiters.splice(0)) waiter();
+  }
+
+  private acknowledge(ack: number): void {
+    let n = 0;
+    while (n < this.buffer.length && this.buffer[n]!.seq <= ack) n += 1;
+    if (n === 0) return;
+    this.buffer.splice(0, n);
+    this.sentOnSocket = Math.max(0, this.sentOnSocket - n);
+    if (this.buffer.length === 0) for (const waiter of this.drainWaiters.splice(0)) waiter();
+  }
+
+  private receive(data: unknown): void {
+    this.lastFrameAt = Date.now();
+    const text = frameText(data);
+    const meta = text === undefined ? undefined : decodeMeta(text);
+    const fields = meta && meta._tag === "Some" ? meta.value : {};
+    if (fields.ack !== undefined) this.acknowledge(fields.ack);
+    if (fields._tag === ACK_TAG) return;
+    const command = decodeControlCommand(data);
+    if (!command) {
+      this.log(`ignored invalid control frame`);
+      return;
+    }
+    if (fields.seq !== undefined) {
+      if (fields.seq <= this.lastCommandSeq) {
+        this.sendAck(); // a resend of a command already delivered
+        return;
+      }
+      this.lastCommandSeq = fields.seq;
+    }
+    this.onCommand(command);
+    if (fields.seq !== undefined) this.sendAck();
   }
 
   private connect(): void {
@@ -215,13 +300,14 @@ export class ControlClient {
       this.opened = true;
       this.attempts = 0;
       this.connections += 1;
-      this.log(`connected (#${this.connections})`);
+      this.lastFrameAt = Date.now();
+      this.sentOnSocket = 0; // resend everything not yet acknowledged
+      this.log(`connected (#${this.connections}); ${this.buffer.length} unacknowledged event(s) to send`);
       this.flush();
     };
     socket.onmessage = (event) => {
-      const command = decodeControlCommand(event.data);
-      if (command) this.onCommand(command);
-      else this.log(`ignored invalid control frame`);
+      if (this.socket !== socket) return;
+      this.receive(event.data);
     };
     socket.onerror = () => {
       // `close` follows; reconnect is handled there.

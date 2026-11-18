@@ -34,6 +34,34 @@ export const SCRIPTED_LONG_BASH_INPUT = {
   description: "Make a change, then work for a long time",
   timeout: 600000,
 } as const;
+/**
+ * `[[fake:sleep:N]]` in the LATEST user message: the Bash call writes the
+ * change, then sleeps N seconds (a turn of a known length, e.g. to cut the
+ * network mid-turn). Only the latest message counts, so later prompts of the
+ * same session are not affected.
+ */
+export const SLEEP_TRIGGER = /\[\[fake:sleep:(\d{1,4})\]\]/;
+export const scriptedSleepBashInput = (seconds: number) =>
+  ({
+    command: `echo "Change made by fake agent at $(date -u +%FT%TZ)" >> AGENT_CHANGES.md && git status --short && sleep ${seconds}`,
+    description: `Make a change, then work for ${seconds}s`,
+    timeout: 600000,
+  }) as const;
+
+/** Text of the most recent user message (string or text blocks). */
+const lastUserText = (messages: unknown): string => {
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message: unknown = messages[i];
+    if (!isRecord(message) || message["role"] !== "user") continue;
+    const content = message["content"];
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content.map((block) => (isRecord(block) && typeof block["text"] === "string" ? block["text"] : "")).join("\n");
+  }
+  return "";
+};
+
 export const SCRIPTED_FINAL_TEXT = "Done: I appended a line to AGENT_CHANGES.md.";
 
 export type FakeAnthropicMode = "scripted" | "passthrough";
@@ -123,7 +151,8 @@ const scriptedReply = (body: Record<string, unknown>): Reply => {
   if (tools.length > 0) {
     if (tools.includes("Bash") && !lastUserHasToolResult(body["messages"])) {
       const long = JSON.stringify(body["messages"] ?? "").includes(LONG_TURN_TRIGGER);
-      const input = long ? SCRIPTED_LONG_BASH_INPUT : SCRIPTED_BASH_INPUT;
+      const sleep = SLEEP_TRIGGER.exec(lastUserText(body["messages"]));
+      const input = long ? SCRIPTED_LONG_BASH_INPUT : sleep ? scriptedSleepBashInput(Number(sleep[1])) : SCRIPTED_BASH_INPUT;
       return {
         kind: "tool_use",
         stopReason: "tool_use",

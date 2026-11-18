@@ -32,6 +32,8 @@ import {
   Integrations,
   Limits,
   loadSettings,
+  ACK_TAG,
+  FrameMetaJson,
   RunnerEventJson,
   sessionKey,
   tenantKey,
@@ -79,6 +81,9 @@ import {
   type SessionRecord,
   type SessionStatus,
   VM_IDLE_POLICY,
+  enqueueCommand,
+  isNewRunnerSeq,
+  pruneOutbox,
   vmGoneMessage,
   vmLost,
   vmLostMessage,
@@ -218,14 +223,38 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
       const runnerSockets = state.getWebSockets(RUNNER_TAG);
 
+      /**
+       * Send a command with a `seq`; it stays in the outbox until the runner
+       * acknowledges it and is resent on a reconnect (a socket can be dead
+       * without either side knowing yet). False when no runner is connected.
+       */
+      /**
+       * A send that never fails: a socket can already be closed (e.g. a stale
+       * connection replaced by a reconnect still delivering buffered frames),
+       * and workerd throws synchronously then.
+       */
+      const safeSend = (socket: Cloudflare.WebSocket, text: string) =>
+        Effect.suspend(() => socket.send(text)).pipe(
+          Effect.as(true),
+          Effect.catchCause(() => Effect.succeed(false)),
+        );
+
       const sendToRunner = (command: ControlCommand) =>
         Effect.gen(function* () {
           const sockets = yield* runnerSockets;
           if (sockets.length === 0) return false;
-          const encoded = JSON.stringify(command);
-          for (const socket of sockets) yield* socket.send(encoded);
-          return true;
+          const next = yield* update((r) => ({ ...r, ...enqueueCommand(r, command) }));
+          const seq = next?.commandSeq ?? 0;
+          const encoded = JSON.stringify({ ...command, seq });
+          let delivered = false;
+          for (const socket of sockets) delivered = (yield* safeSend(socket, encoded)) || delivered;
+          // Not written anywhere: withdraw it, the caller falls back (prompts are queued for the next connect).
+          if (!delivered) yield* update((r) => ({ ...r, outbox: (r.outbox ?? []).filter((e) => e.seq !== seq) }));
+          return delivered;
         });
+
+      const sendAck = (socket: Cloudflare.WebSocket, ack: number) =>
+        safeSend(socket, JSON.stringify({ _tag: ACK_TAG, ack })).pipe(Effect.asVoid);
 
       const closeRunner = (code: number, reason: string) =>
         Effect.gen(function* () {
@@ -260,6 +289,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             stopReason: null,
             lastKeepaliveAt: null,
             keepaliveFailures: 0,
+            keepaliveFailingSince: null,
+            runnerSeq: 0,
+            outbox: [],
           }));
           vmAuth = null;
         });
@@ -343,6 +375,10 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             provisions: r.provisions + 1,
             lastKeepaliveAt: null,
             keepaliveFailures: 0,
+            keepaliveFailingSince: null,
+            // A new VM runs a new runner: its event seqs restart, old commands are void.
+            runnerSeq: 0,
+            outbox: [],
           }));
           yield* registry.register({ sessionKey: record.key, microvmId: vm.microvmId, envId: record.envId, deadline: deadlineAt });
           // A stop that raced the launch saw no VM: abort so teardown reaps it.
@@ -507,9 +543,10 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
       // ── runner events ──
 
-      const onConnected = Effect.gen(function* () {
-        const record = yield* update((r) => (r.status === "provisioning" ? { ...r, status: "running" } : r));
-        if (!record || record.queuedPrompts.length === 0) return;
+      /** Deliver prompts queued while no runner was connected. */
+      const flushQueuedPrompts = Effect.gen(function* () {
+        const record = yield* load;
+        if (!record || record.status !== "running" || record.queuedPrompts.length === 0) return;
         for (const text of record.queuedPrompts) {
           if (!(yield* sendToRunner({ _tag: "Prompt", text }))) return;
         }
@@ -522,15 +559,35 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
         }));
       });
 
-      const onRunnerMessage = (text: string) =>
+      const onConnected = Effect.gen(function* () {
+        yield* update((r) => (r.status === "provisioning" ? { ...r, status: "running" } : r));
+        yield* flushQueuedPrompts;
+      });
+
+      const onRunnerMessage = (text: string, socket: Cloudflare.WebSocket) =>
         Effect.gen(function* () {
           const decoded = Schema.decodeUnknownOption(RunnerEventJson)(text);
           if (Option.isNone(decoded)) {
             yield* Effect.logWarning(`ignoring malformed runner event: ${text.slice(0, 200)}`);
             return;
           }
-          const record = yield* load;
+          const meta = Option.getOrUndefined(Schema.decodeUnknownOption(FrameMetaJson)(text));
+          const seq = meta?.seq;
+          let record = yield* load;
           if (!record || !record.vm) return;
+          // The runner acknowledged commands: drop them from the outbox.
+          if (meta?.ack !== undefined && (record.outbox ?? []).some((e) => e.seq <= meta.ack!)) {
+            const ack = meta.ack;
+            record = (yield* update((r) => ({ ...r, outbox: pruneOutbox(r.outbox, ack) }))) ?? record;
+          }
+          if (!isNewRunnerSeq(record, seq)) {
+            // A resend after a reconnect of an event already processed: ack it, do not report it twice.
+            yield* Effect.logInfo(`session ${record.key}: duplicate runner event seq ${seq} (${decoded.value._tag}) ignored`);
+            const now = Date.now();
+            yield* update((r) => ({ ...r, lastActivityAt: now }));
+            yield* sendAck(socket, record.runnerSeq ?? 0);
+            return;
+          }
           const applied = yield* applyRunnerEvent(
             decoded.value,
             { prUrl: record.prUrl, prNumber: record.prNumber },
@@ -538,8 +595,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           );
           const now = Date.now();
           const directive = applied.directive;
-          yield* update((r) => ({
+          const processed = yield* update((r) => ({
             ...r,
+            ...(seq !== undefined ? { runnerSeq: Math.max(seq, r.runnerSeq ?? 0) } : {}),
             prUrl: applied.state.prUrl,
             prNumber: applied.state.prNumber,
             lastActivityAt: now,
@@ -547,6 +605,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
               ? { ...accrueCost(r, directive.costUsd), pendingTurns: Math.max(0, r.pendingTurns - 1), lastInteractionAt: now }
               : {}),
           }));
+          // Every runner frame is acked (heartbeats too): it is the runner's liveness signal.
+          yield* sendAck(socket, processed?.runnerSeq ?? record.runnerSeq ?? 0);
           if (directive._tag === "Connected") yield* onConnected;
           // The runner's final turn after a Stop: its work is pushed and reported.
           if (directive._tag === "TurnCompleted" && record.status === "stopping") yield* finishStop;
@@ -684,7 +744,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           if (!next || next.vm?.microvmId !== vm.microvmId || !LIVE.has(next.status)) return;
           if (ok) yield* Effect.logInfo(`session ${record.key}: keepalive ${vm.microvmId} ok`);
           else yield* Effect.logWarning(`session ${record.key}: keepalive failure ${next.keepaliveFailures}`);
-          if (vmLost(next)) {
+          if (vmLost(next, now)) {
             yield* Effect.logError(`session ${record.key}: VM ${vm.microvmId} lost (keepalives failing)`);
             yield* report("error", reporterFor(next).error(vmLostMessage(next)));
             yield* update((r) => ({ ...r, error: "vm lost (keepalive failures)" }));
@@ -912,17 +972,27 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           // One runner per session: a reconnect (e.g. after the VM was
           // suspended and resumed) replaces any stale socket.
           const stale = (yield* runnerSockets).length;
-          if (stale > 0) yield* Effect.logInfo(`session ${(yield* load)?.key}: runner reconnected; replacing ${stale} stale socket(s)`);
+          const current = yield* load;
+          const unacked = current?.outbox ?? [];
+          if (stale > 0 || unacked.length > 0) {
+            yield* Effect.logInfo(
+              `session ${current?.key}: runner reconnected; replacing ${stale} stale socket(s); resending ${unacked.length} unacknowledged command(s)`,
+            );
+          }
           yield* closeRunner(4000, "replaced by a new connection");
-          const [response] = yield* Cloudflare.upgrade({ tags: [RUNNER_TAG] });
+          const [response, socket] = yield* Cloudflare.upgrade({ tags: [RUNNER_TAG] });
           const now = Date.now();
           yield* update((r) => ({ ...r, lastActivityAt: now }));
+          // Commands that may have died with the old connection (the runner drops seqs it already has).
+          for (const entry of unacked) yield* safeSend(socket, JSON.stringify({ ...entry.command, seq: entry.seq }));
+          // Prompts queued while no runner was connected (a reconnect sends no Hello).
+          yield* flushQueuedPrompts;
           return response;
         }).pipe(Effect.orDie),
 
-        webSocketMessage: (_socket: Cloudflare.WebSocket, message: string | ArrayBuffer) =>
+        webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) =>
           eventLock
-            .withPermits(1)(onRunnerMessage(typeof message === "string" ? message : new TextDecoder().decode(message)))
+            .withPermits(1)(onRunnerMessage(typeof message === "string" ? message : new TextDecoder().decode(message), socket))
             .pipe(Effect.catchCause((cause) => Effect.logError("runner event failed", cause))),
 
         webSocketClose: (socket: Cloudflare.WebSocket, code: number, reason: string) =>

@@ -16,8 +16,8 @@
  * AWS config/credential files are /dev/null — so nothing it does can reach a
  * real account even by mistake. Env: DEBUG=1 streams the CLI output,
  * NO_DESTROY=1 keeps the stage + VMs for inspection, DOCKER_HOST (defaults to
- * the OrbStack socket when present), E2E_IDLE_SECONDS (default 60),
- * E2E_MAX_SECONDS (default 110: the session hard deadline, SESSION_MAX_SECONDS),
+ * the OrbStack socket when present), E2E_IDLE_SECONDS (default 90),
+ * E2E_MAX_SECONDS (default 130: the session hard deadline, SESSION_MAX_SECONDS),
  * E2E_KEEPALIVE_SECONDS (default 10: SESSION_KEEPALIVE_SECONDS).
  *
  * Both limits are deployment-wide for the run. Idle stays below the deadline
@@ -52,9 +52,11 @@ const ENV_FILE = path.join(HOME, "e2e.env");
 const ORBSTACK_SOCKET = path.join(homedir(), ".orbstack", "run", "docker.sock");
 const DOCKER_HOST =
   process.env["DOCKER_HOST"] ?? (existsSync(ORBSTACK_SOCKET) ? `unix://${ORBSTACK_SOCKET}` : undefined);
-const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 60);
-const MAX_SECONDS = Number(process.env["E2E_MAX_SECONDS"] ?? 110);
+const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 90);
+const MAX_SECONDS = Number(process.env["E2E_MAX_SECONDS"] ?? 130);
 const KEEPALIVE_SECONDS = Number(process.env["E2E_KEEPALIVE_SECONDS"] ?? 10);
+/** SessionModel vmLostAfterMs: an unreachable-but-RUNNING VM is lost only after min(2 min, 3/4 idle). */
+const VM_LOST_MIN_OUTAGE_SECONDS = Math.min(120, IDLE_SECONDS * 0.75);
 /** A VM started directly on floci with this tiny AWS-side cap proves floci enforces it. */
 const CAPPED_VM_SECONDS = 30;
 /** SessionModel HARD_CAP_GRACE_SECONDS: AWS maximumDurationInSeconds = deadline + this. */
@@ -691,7 +693,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     await waitVmGone(again);
   }, 600_000);
 
-  test("VM lost (container killed): 3 failed keepalives → error, failed, slot + registry freed; a prompt re-provisions", async () => {
+  test("VM lost (container killed): keepalives failing past the lost window → error, failed, slot + registry freed; a prompt re-provisions", async () => {
     const lost = { session: `e2e_lost_${RUN}`, identifier: "ENG-10", branch: "agent/eng-10" };
     const key = `linear_${lost.session}`;
     const before = vms();
@@ -706,12 +708,14 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     const error = await waitFor(
       "the lost-contact error",
       async () => (await activities(lost.session)).find((a) => a.content.type === "error" && a.content.body?.startsWith("Lost contact with the sandbox")),
-      (KEEPALIVE_SECONDS * 4 + 30) * 1000,
+      (VM_LOST_MIN_OUTAGE_SECONDS + KEEPALIVE_SECONDS * 3 + 30) * 1000,
     );
     const lostAfter = (Date.now() - killedAt) / 1000;
     console.log(`[e2e] VM lost declared ${lostAfter.toFixed(0)}s after docker kill: ${error.content.body}`);
     const log = output.slice(from);
     for (const n of [1, 2, 3]) expect(log).toContain(`session ${key}: keepalive failure ${n}`);
+    // Not before the minimum outage (a short partition is survivable, see the partition step).
+    expect(lostAfter).toBeGreaterThanOrEqual(VM_LOST_MIN_OUTAGE_SECONDS - KEEPALIVE_SECONDS);
     expect(log).toContain(`session ${key}: VM ${microvmIdOf(vm)} lost (keepalives failing)`);
     expect(error.content.body).toContain(`\`${lost.branch}\``);
     await waitRegistryEmpty();
@@ -751,6 +755,77 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     await waitVmGone(vm, 30_000);
     expect((await runSweeper()).registered).toBe(0);
   }, 300_000);
+
+  test("network partition mid-turn: the runner redials, resends unacked events once, gets the prompt sent during the outage; no false VM-lost", async () => {
+    const part = { session: `e2e_part_${RUN}`, identifier: "ENG-15", branch: "agent/eng-15" };
+    const key = `linear_${part.session}`;
+    const SLEEP = 20;
+    const before = vms();
+    await linearHook("created", part.session, part.identifier, `Work for a while. [[fake:sleep:${SLEEP}]]`);
+    const vm = await waitNewVm(before);
+    await waitFor(
+      "the sleeping Bash call",
+      async () => (await activities(part.session)).some((a) => a.content.action === "Bash" && a.content.parameter?.includes(`sleep ${SLEEP}`)),
+      240_000,
+      250,
+    );
+    const from = output.length;
+    const runnerLog = () => docker(["logs", vm]).stdout + docker(["logs", vm]).stderr;
+    // Cut the VM off the network: no FIN/RST reaches either end, both sockets still look open.
+    expect(docker(["network", "disconnect", "bridge", vm]).status).toBe(0);
+    const cutAt = Date.now();
+    try {
+      await Bun.sleep(5_000);
+      // A follow-up sent while the runner is unreachable (the DO writes it into the dead socket).
+      await linearHook("prompted", part.session, part.identifier, "Follow-up sent during the outage");
+      // The Bash call ends inside the outage: its result is written into the dead socket too.
+      // The runner notices the silence (no Ack for 2.5 heartbeats) and drops the connection.
+      await waitFor("the runner to declare the connection dead", () => runnerLog().includes("no frame from the control plane"), 90_000);
+      await Bun.sleep(3_000);
+    } finally {
+      expect(docker(["network", "connect", "bridge", vm]).status).toBe(0);
+    }
+    const outage = (Date.now() - cutAt) / 1000;
+    const reconnect = await waitFor(
+      "the runner to reconnect",
+      () => /runner reconnected; replacing (\d+) stale socket\(s\); resending (\d+) unacknowledged command\(s\)/.exec(output.slice(from)) ?? undefined,
+      90_000,
+      250,
+    );
+    console.log(`[e2e] partition ${outage.toFixed(0)}s; DO: ${reconnect[0]}`);
+    expect(output.slice(from)).toContain(`session ${key}: runner reconnected`);
+    expect(Number(reconnect[1])).toBeGreaterThanOrEqual(1); // the dead socket was still registered
+    expect(Number(reconnect[2])).toBeGreaterThanOrEqual(1); // the prompt sent during the outage
+    expect(runnerLog()).toMatch(/connected \(#2\); \d+ unacknowledged event\(s\) to send/);
+
+    // Turn 1 completes, then the follow-up runs: each reported exactly once.
+    await waitResponses(part.session, 2, 240_000);
+    await Bun.sleep(3_000);
+    const all = await activities(part.session);
+    const sleepCalls = all.filter((a) => a.content.action === "Bash" && a.content.parameter?.includes(`sleep ${SLEEP}`));
+    expect(sleepCalls.filter((a) => a.content.result === undefined)).toHaveLength(1);
+    expect(sleepCalls.filter((a) => a.content.result !== undefined)).toHaveLength(1);
+    const answers = all.filter((a) => a.content.type === "response");
+    expect(answers).toHaveLength(2);
+    expect(answers.every((a) => a.content.body?.startsWith("Done:"))).toBe(true);
+    const links = (await sessionUpdates(part.session)).flatMap((u) => u.input.addedExternalUrls ?? []);
+    expect(links).toHaveLength(1);
+    expect((await pulls()).filter((p) => p.head === part.branch)).toHaveLength(1);
+    expect(showFile(part.branch, "AGENT_CHANGES.md").trim().split("\n")).toHaveLength(2); // both turns pushed
+    // Keepalives failed during the partition but the VM was not declared lost.
+    const log = output.slice(from);
+    const failures = countSince(from, new RegExp(`session ${key}: keepalive failure`));
+    console.log(`[e2e] keepalive failures during the partition: ${failures}; duplicates dropped: ${countSince(from, new RegExp(`session ${key}: duplicate runner event`))}`);
+    expect(log).not.toContain(`session ${key}: VM ${microvmIdOf(vm)} lost`);
+    // Late frames from the replaced (closed) socket are deduped and their acks dropped quietly.
+    expect(log).not.toContain("runner event failed");
+    expect(all.some((a) => a.content.type === "error")).toBe(false);
+    expect(vms()).toContain(vm);
+
+    await linearHook("stop", part.session, part.identifier);
+    await waitVmGone(vm);
+    await waitRegistryEmpty();
+  }, 600_000);
 
   test("generic HTTP integration: signed start → auth request → personal key → PR → stop", async () => {
     const received: HttpCallbackBody[] = [];
@@ -1019,7 +1094,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     // Keepalive failures happened only where the test broke a VM on purpose.
     const failures = output.split("\n").filter((line) => /keepalive failure|lost \(keepalives failing\)/.test(line));
     expect(failures.length).toBeGreaterThan(0);
-    for (const line of failures) expect(line).toMatch(new RegExp(`linear_e2e_(lost|gone)_${RUN}`));
+    for (const line of failures) expect(line).toMatch(new RegExp(`linear_e2e_(lost|gone|part)_${RUN}`));
   }, 300_000);
 
   test("floci enforces the AWS-side hard cap (maximumDurationInSeconds)", async () => {

@@ -74,24 +74,98 @@ describe("ControlClient", () => {
     client.send(thought("a"));
     expect(client.buffered).toBe(2);
     first.open();
-    expect(client.buffered).toBe(0);
     expect(first.sent.map((f) => JSON.parse(f)._tag)).toEqual(["Hello", "Thought"]);
+    expect(first.sent.map((f) => JSON.parse(f).seq)).toEqual([1, 2]);
+    // Kept until acknowledged; an ack drops everything up to it.
+    expect(client.buffered).toBe(2);
+    first.receive(JSON.stringify({ _tag: "Ack", ack: 1 }));
+    expect(client.buffered).toBe(1);
 
+    // "a" (seq 2) was written but never acknowledged: it is resent after the reconnect.
     first.drop();
     client.send(thought("b"));
     client.send(thought("c"));
-    expect(client.buffered).toBe(2);
+    expect(client.buffered).toBe(3);
     await Bun.sleep(30);
     expect(sockets).toHaveLength(2);
     const second = sockets[1]!;
     second.open();
-    expect(second.sent.map((f) => JSON.parse(f).text)).toEqual(["b", "c"]);
+    expect(second.sent.map((f) => [JSON.parse(f).text, JSON.parse(f).seq])).toEqual([
+      ["a", 2],
+      ["b", 3],
+      ["c", 4],
+    ]);
+    second.receive(JSON.stringify({ _tag: "Ack", ack: 4 }));
+    expect(client.buffered).toBe(0);
     expect(client.connections).toBe(2);
 
     second.receive(JSON.stringify({ _tag: "Prompt", text: "more" }));
     second.receive("garbage");
     second.receive(new TextEncoder().encode(JSON.stringify({ _tag: "Stop" })));
     expect(commands).toEqual([{ _tag: "Prompt", text: "more" }, { _tag: "Stop" }]);
+    client.close();
+  });
+
+  test("sequenced commands are delivered once and acknowledged", () => {
+    let socket: FakeSocket | undefined;
+    const commands: Array<ControlCommand> = [];
+    const client = new ControlClient(
+      { url: "ws://x/ws", token: "t", log: silent, webSocket: (u, h) => (socket = new FakeSocket(u, h)) },
+      (c) => commands.push(c),
+    );
+    client.start();
+    socket!.open();
+    socket!.receive(JSON.stringify({ _tag: "Prompt", text: "one", seq: 1 }));
+    socket!.receive(JSON.stringify({ _tag: "Prompt", text: "one", seq: 1 })); // resent after a reconnect
+    socket!.receive(JSON.stringify({ _tag: "Prompt", text: "two", seq: 2 }));
+    expect(commands.map((c) => (c._tag === "Prompt" ? c.text : c._tag))).toEqual(["one", "two"]);
+    const acks = socket!.sent.map((f) => JSON.parse(f)).filter((f) => f._tag === "Heartbeat").map((f) => f.ack);
+    expect(acks).toEqual([1, 1, 2]);
+    // An Ack frame is transport-only: never a command (the runner treats unknown commands as Stop).
+    socket!.receive(JSON.stringify({ _tag: "Ack", ack: 0 }));
+    expect(commands).toHaveLength(2);
+    // Later events carry the command ack too.
+    client.send(thought("x"));
+    expect(JSON.parse(socket!.sent.at(-1)!)).toMatchObject({ _tag: "Thought", seq: 1, ack: 2 });
+    client.close();
+  });
+
+  test("a silent connection (no frame for deadAfter) is dropped and redialled", async () => {
+    const sockets: Array<FakeSocket> = [];
+    const logs: Array<string> = [];
+    const client = new ControlClient(
+      {
+        url: "ws://x/ws",
+        token: "t",
+        heartbeatInterval: "10 millis",
+        deadAfter: "35 millis",
+        initialReconnectDelay: "1 millis",
+        maxReconnectDelay: "2 millis",
+        log: (m) => logs.push(m),
+        webSocket: (u, h) => {
+          const s = new FakeSocket(u, h);
+          sockets.push(s);
+          return s;
+        },
+      },
+      () => {},
+    );
+    client.start();
+    sockets[0]!.open();
+    client.send(thought("in flight"));
+    // The control plane answers for a while, then goes silent (partition): the socket still looks open.
+    for (let i = 0; i < 3; i++) {
+      await Bun.sleep(10);
+      sockets[0]!.receive(JSON.stringify({ _tag: "Ack", ack: 0 }));
+    }
+    expect(sockets).toHaveLength(1);
+    await Bun.sleep(80);
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    expect(logs.some((m) => m.startsWith("no frame from the control plane"))).toBe(true);
+    const next = sockets.at(-1)!;
+    next.open();
+    // The unacknowledged event is resent on the new connection.
+    expect(next.sent.map((f) => JSON.parse(f)).filter((f) => f._tag === "Thought").map((f) => f.text)).toEqual(["in flight"]);
     client.close();
   });
 
@@ -126,6 +200,7 @@ describe("ControlClient", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(15);
     const drained = client.drain(5_000);
     socket!.open();
+    socket!.receive(JSON.stringify({ _tag: "Ack", ack: 1 }));
     await drained;
     expect(client.buffered).toBe(0);
     client.close();
@@ -155,8 +230,11 @@ describe("connectControl against a real WebSocket server", () => {
         open(ws) {
           sockets.push(ws);
         },
-        message(_ws, message) {
+        message(ws, message) {
+          const frame = JSON.parse(String(message));
+          if (frame._tag === "Heartbeat") return;
           received.push(String(message));
+          ws.send(JSON.stringify({ _tag: "Ack", ack: frame.seq }));
         },
       },
     });

@@ -16,6 +16,14 @@ import {
   keepaliveIntervalMs,
   recordKeepalive,
   VM_IDLE_POLICY,
+  enqueueCommand,
+  isNewRunnerSeq,
+  MAX_OUTBOX,
+  type OutboxEntry,
+  pruneOutbox,
+  runnerHeartbeatSeconds,
+  VM_LOST_MIN_OUTAGE_MS,
+  vmLostAfterMs,
   vmGoneMessage,
   vmLost,
   vmMaximumDurationSeconds,
@@ -185,6 +193,14 @@ describe("VM wiring", () => {
     expect(start.agent.maxBudgetUsd).toBe(Limits.maxBudgetUsd - 4);
     expect(start.agent.prompt).toContain("Fix the login bug");
     expect(start.agent.systemPromptAppend).toContain("agent/eng-42");
+    // Default idle (30m) → the runner's default 20s heartbeat.
+    expect(start.control).toEqual({ heartbeatSeconds: 20 });
+  });
+
+  test("runner heartbeat stays well inside the idle window", () => {
+    expect(runnerHeartbeatSeconds({ idleSeconds: 1800 })).toBe(20);
+    expect(runnerHeartbeatSeconds({ idleSeconds: 60 })).toBe(10);
+    expect(runnerHeartbeatSeconds({ idleSeconds: 12 })).toBe(5);
   });
 
   test("a resumed session's prompt mentions the branch and folds follow-ups", () => {
@@ -374,16 +390,62 @@ describe("keepalive", () => {
     expect(dueTimer(stopping, T0 + 4.5 * MIN + STOP_GRACE_MS)).toBe("stop-timeout");
   });
 
-  test("failure counting: N consecutive failures mean the VM is lost; a success resets", () => {
-    let r = { keepaliveFailures: 0 };
+  test("failure counting: N consecutive failures over the minimum outage mean the VM is lost; a success resets", () => {
+    const quiet = T0 - MIN; // runner last heard before the failures began
+    let r: { keepaliveFailures: number; keepaliveFailingSince?: number | null } = { keepaliveFailures: 0 };
     r = recordKeepalive(r, false, T0);
+    expect(r.keepaliveFailingSince).toBe(T0);
     r = recordKeepalive(r, false, T0 + MIN);
-    expect(vmLost(r)).toBe(false);
+    expect(r.keepaliveFailingSince).toBe(T0); // the run started at the first failure
+    const limits = effectiveLimits();
+    expect(vmLost({ ...r, lastActivityAt: quiet, limits }, T0 + MIN)).toBe(false);
     r = recordKeepalive(r, true, T0 + 2 * MIN);
-    expect(r.keepaliveFailures).toBe(0);
+    expect(r).toMatchObject({ keepaliveFailures: 0, keepaliveFailingSince: null });
     for (let i = 0; i < KEEPALIVE_MAX_FAILURES; i++) r = recordKeepalive(r, false, T0 + (3 + i) * MIN);
     expect(r.keepaliveFailures).toBe(KEEPALIVE_MAX_FAILURES);
-    expect(vmLost(r)).toBe(true);
+    expect(vmLost({ ...r, lastActivityAt: quiet, limits }, T0 + 5 * MIN)).toBe(true);
+  });
+
+  test("a short outage (fast keepalives) is not a lost VM; nor is one whose runner is still talking", () => {
+    const limits = effectiveLimits(); // idle 30m → 2-minute window
+    expect(vmLostAfterMs(limits)).toBe(VM_LOST_MIN_OUTAGE_MS);
+    // 10s keepalives: 3 failures within 20s of a network partition.
+    let r: { keepaliveFailures: number; keepaliveFailingSince?: number | null } = { keepaliveFailures: 0 };
+    for (let i = 0; i < 3; i++) r = recordKeepalive(r, false, T0 + i * 10_000);
+    const quiet = T0 - 5_000;
+    expect(vmLost({ ...r, lastActivityAt: quiet, limits }, T0 + 20_000)).toBe(false);
+    expect(vmLost({ ...r, lastActivityAt: quiet, limits }, T0 + VM_LOST_MIN_OUTAGE_MS - 1)).toBe(false);
+    expect(vmLost({ ...r, lastActivityAt: quiet, limits }, T0 + VM_LOST_MIN_OUTAGE_MS)).toBe(true);
+    // Keepalives failing but the runner reconnected / sent frames since: alive.
+    expect(vmLost({ ...r, lastActivityAt: T0 + 30_000, limits }, T0 + 10 * MIN)).toBe(false);
+  });
+
+  test("the lost window is 3/4 of a short idle window, and always outlasts a live runner's redial", () => {
+    for (const idleSeconds of [60, 90, 300, 1800]) {
+      const window = vmLostAfterMs({ idleSeconds });
+      expect(window).toBeLessThan(idleSeconds * 1000); // reported before idle would reap
+      const heartbeat = runnerHeartbeatSeconds({ idleSeconds }) * 1000;
+      expect(window).toBeGreaterThan(2.5 * heartbeat + 15_000); // detection + max backoff
+    }
+    expect(vmLostAfterMs({ idleSeconds: 90 })).toBe(67_500);
+  });
+
+  test("control-channel delivery helpers: runner seq dedupe, command outbox", () => {
+    expect(isNewRunnerSeq({ runnerSeq: 5 }, 6)).toBe(true);
+    expect(isNewRunnerSeq({ runnerSeq: 5 }, 5)).toBe(false);
+    expect(isNewRunnerSeq({}, 1)).toBe(true);
+    expect(isNewRunnerSeq({ runnerSeq: 5 }, undefined)).toBe(true); // heartbeats are unsequenced
+    let r: { commandSeq?: number; outbox?: ReadonlyArray<OutboxEntry> } = {};
+    r = { ...r, ...enqueueCommand(r, { _tag: "Prompt", text: "a" }) };
+    r = { ...r, ...enqueueCommand(r, { _tag: "Stop" }) };
+    expect(r.commandSeq).toBe(2);
+    expect(r.outbox!.map((e) => e.seq)).toEqual([1, 2]);
+    expect(pruneOutbox(r.outbox, 1).map((e) => e.seq)).toEqual([2]);
+    expect(pruneOutbox(undefined, 3)).toEqual([]);
+    let big: { commandSeq?: number; outbox?: ReadonlyArray<OutboxEntry> } = {};
+    for (let i = 0; i < MAX_OUTBOX + 5; i++) big = { ...big, ...enqueueCommand(big, { _tag: "Stop" }) };
+    expect(big.outbox).toHaveLength(MAX_OUTBOX);
+    expect(big.outbox![0]!.seq).toBe(6);
   });
 });
 
