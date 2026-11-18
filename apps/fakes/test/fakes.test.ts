@@ -293,6 +293,20 @@ describe("fake github", () => {
     expect(found.length).toBe(1);
     const pulls = (await (await fetch(`${github.url}/__fake/pulls`)).json()) as unknown[];
     expect(pulls.length).toBe(1);
+
+    // Concurrent creates get distinct numbers, and a concurrent duplicate is refused.
+    for (const branch of ["agent/eng-2", "agent/eng-3"]) {
+      expect((await git(["push", "origin", `HEAD:refs/heads/${branch}`], { cwd: repo })).exitCode).toBe(0);
+    }
+    const concurrent = await Promise.all(
+      ["agent/eng-2", "agent/eng-3", "agent/eng-3"].map((head) =>
+        post(`${github.url}/repos/acme/sample/pulls`, { title: head, head, base: "main" }, auth),
+      ),
+    );
+    expect(concurrent.map((r) => r.status).sort()).toEqual([201, 201, 422]);
+    const numbers = (await (await fetch(`${github.url}/__fake/pulls`)).json()) as Array<{ number: number }>;
+    expect(new Set(numbers.map((p) => p.number)).size).toBe(numbers.length);
+    expect(numbers.length).toBe(3);
   });
 });
 

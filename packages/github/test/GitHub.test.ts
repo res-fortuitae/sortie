@@ -306,24 +306,28 @@ describe("users, bot, PRs", () => {
     expect(mem.requests[0]!.headers["authorization"]).toBe("Bearer ghu_user");
   });
 
-  test("botIdentity is fetched once and cached", async () => {
+  test("botIdentity is fetched once (authenticated with the installation token) and cached", async () => {
+    const counter = { issued: 0 };
+    const installation = installationRoutes(60 * 60 * 1000, counter);
     const { mem, promise } = run(
       Effect.gen(function* () {
         const gh = yield* GitHub;
-        const a = yield* gh.botIdentity;
-        const b = yield* gh.botIdentity;
+        const a = yield* gh.botIdentity({ owner: "acme", name: "sample" });
+        const b = yield* gh.botIdentity({ owner: "acme", name: "sample" });
         return [a, b] as const;
       }),
       (req) =>
         decodeURIComponent(req.url.pathname) === "/users/lca-agent[bot]"
           ? json({ id: 99, login: "lca-agent[bot]" })
-          : undefined,
+          : installation(req),
     );
     const exit = await promise;
     if (exit._tag !== "Success") throw new Error(String(exit.cause));
     expect(exit.value[0]).toEqual({ name: "lca-agent[bot]", email: "99+lca-agent[bot]@users.noreply.github.com" });
     expect(exit.value[1]).toEqual(exit.value[0]);
-    expect(mem.requests.length).toBe(1);
+    const botLookups = mem.requests.filter((r) => decodeURIComponent(r.url.pathname) === "/users/lca-agent[bot]");
+    expect(botLookups.length).toBe(1);
+    expect(botLookups[0]!.headers["authorization"]).toBe(`Bearer ${longToken}1`);
   });
 
   test("find + create pull requests", async () => {

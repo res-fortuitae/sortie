@@ -215,15 +215,21 @@ export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never
       // --- Bot identity (cached after first success) ------------------------
       let bot: { readonly name: string; readonly email: string } | undefined;
       const botName = `${settings.appSlug}[bot]`;
-      const botIdentity = Effect.suspend(() =>
+      const botIdentity = (repo: RepoCoordinates) =>
+        Effect.suspend(() =>
         bot !== undefined
           ? Effect.succeed(bot)
-          : send(
-              "botIdentity",
-              HttpClientRequest.get(`${apiUrl}/users/${encodeURIComponent(botName)}`).pipe(
-                HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+          : installationToken(repo).pipe(
+              Effect.flatMap(({ token }) =>
+                send(
+                  "botIdentity",
+                  HttpClientRequest.get(`${apiUrl}/users/${encodeURIComponent(botName)}`).pipe(
+                    HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+                    HttpClientRequest.bearerToken(token),
+                  ),
+                  User,
+                ),
               ),
-              User,
             ).pipe(
               Effect.flatMap((v) => must("botIdentity", v)),
               Effect.map((u) => {
@@ -231,7 +237,7 @@ export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never
                 return bot;
               }),
             ),
-      );
+        );
 
       // --- Pull requests ------------------------------------------------------
       const repoPath = (o: RepoCoordinates) => `/repos/${encodeURIComponent(o.owner)}/${encodeURIComponent(o.name)}`;

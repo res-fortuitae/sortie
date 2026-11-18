@@ -49,7 +49,7 @@ test("@lca/github works end to end against the fake", async () => {
       const repo = { owner: "acme", name: "sample" };
       const { token } = yield* gh.installationToken(repo);
       const again = yield* gh.installationToken(repo);
-      const bot = yield* gh.botIdentity;
+      const bot = yield* gh.botIdentity({ owner: "acme", name: "sample" });
 
       // Push a branch with the installation token so a PR can be opened.
       const work = mkdtempSync(join(tmpdir(), "fake-github-pkg-work-"));

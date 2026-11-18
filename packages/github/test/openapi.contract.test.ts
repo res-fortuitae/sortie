@@ -98,7 +98,7 @@ const exerciseAll = async (userExample: string, botExample: string) => {
       const repo = { owner: "octocat", name: "Hello-World" };
       const token = yield* gh.installationToken(repo);
       const user = yield* gh.getAuthenticatedUser("ghu_user");
-      const bot = yield* gh.botIdentity;
+      const bot = yield* gh.botIdentity({ owner: "acme", name: "sample" });
       const found = yield* gh.findOpenPullRequest(token.token, { ...repo, head: "new-topic" });
       const created = yield* gh.createPullRequest(token.token, {
         ...repo,
@@ -205,7 +205,8 @@ describe("requests @lca/github sends", () => {
       // pulls endpoints a token; GET /users/{username} is public.
       const auth = req.headers["authorization"];
       if (op.operation.operationId.startsWith("apps/")) expect(auth).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
-      else if (op.template === "/users/{username}") expect(auth).toBeUndefined();
+      // The bot lookup is authenticated with the installation token (rate limits).
+      else if (op.template === "/users/{username}") expect(auth).toMatch(/^Bearer ghs_/);
       else expect(auth).toMatch(/^Bearer \S+$/);
 
       // Body.

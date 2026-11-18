@@ -256,12 +256,15 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if (!headSha || !baseSha) {
       return validationFailed([{ resource: "PullRequest", field: headSha ? "base" : "head", code: "invalid" }]);
     }
-    if (forRepo.some((p) => p.state === "open" && p.head === head)) {
+    // Re-read after the last await: everything below runs synchronously, so the
+    // duplicate check and number assignment are atomic w.r.t. concurrent creates.
+    const current = state.pulls.filter((p) => p.owner === owner && p.repo === repo);
+    if (current.some((p) => p.state === "open" && p.head === head)) {
       return validationFailed([
         { resource: "PullRequest", code: "custom", message: `A pull request already exists for ${owner}:${head}.` },
       ]);
     }
-    const number = forRepo.reduce((max, p) => Math.max(max, p.number), 0) + 1;
+    const number = current.reduce((max, p) => Math.max(max, p.number), 0) + 1;
     const pr: FakePull = {
       owner,
       repo,

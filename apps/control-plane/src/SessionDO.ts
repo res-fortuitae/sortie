@@ -411,7 +411,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
         const linked = (yield* tenant.getGitHub(record.requester.id))?.identity ?? null;
         const bot = linked
           ? { name: "", email: "" }
-          : yield* github.botIdentity.pipe(
+          : yield* github.botIdentity({ owner: record.repo.owner, name: record.repo.name }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("botIdentity failed; using app slug", cause).pipe(
                   Effect.as({

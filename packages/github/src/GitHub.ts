@@ -63,8 +63,14 @@ export class GitHub extends Context.Service<
     /** Refresh tokens are single-use; callers must serialize per user. */
     readonly refreshUserToken: (refreshToken: string) => Effect.Effect<OAuthGrant, GitHubError>;
     readonly getAuthenticatedUser: (accessToken: string) => Effect.Effect<GitHubUser, GitHubError>;
-    /** The app bot identity used as git author when no user is linked. */
-    readonly botIdentity: Effect.Effect<{ readonly name: string; readonly email: string }, GitHubError>;
+    /**
+     * The app bot identity used as git author when no user is linked. The
+     * lookup is authenticated with the repo's installation token (the
+     * unauthenticated 60/h limit is easily exhausted on shared egress IPs).
+     */
+    readonly botIdentity: (
+      repo: RepoCoordinates,
+    ) => Effect.Effect<{ readonly name: string; readonly email: string }, GitHubError>;
     readonly findOpenPullRequest: (
       token: string,
       options: RepoCoordinates & { readonly head: string },
