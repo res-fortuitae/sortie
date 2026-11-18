@@ -1,0 +1,16 @@
+{
+  "name": "@lca/environments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "effect": "^4.1.4",
+    "@alchemy.run/aws": "2.0.0-beta.87",
+    "@lca/runner": "workspace:*",
+    "@lca/core": "workspace:*"
+  }
+}

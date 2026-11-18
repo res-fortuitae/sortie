@@ -1,0 +1,14 @@
+{
+  "name": "@lca/integration-linear",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "effect": "^4.1.4",
+    "@lca/core": "workspace:*"
+  }
+}

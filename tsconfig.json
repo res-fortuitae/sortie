@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/integration-linear"
+    },
+    {
+      "path": "packages/integration-http"
+    },
+    {
+      "path": "packages/github"
+    },
+    {
+      "path": "packages/runner"
+    },
+    {
+      "path": "environments"
+    },
+    {
+      "path": "apps/control-plane"
+    },
+    {
+      "path": "apps/fakes"
+    }
+  ]
+}

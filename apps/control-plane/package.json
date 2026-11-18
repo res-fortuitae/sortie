@@ -1,0 +1,21 @@
+{
+  "name": "@lca/control-plane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "effect": "^4.1.4",
+    "@alchemy.run/aws": "2.0.0-beta.87",
+    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.87",
+    "@lca/core": "workspace:*",
+    "@lca/integration-linear": "workspace:*",
+    "@lca/integration-http": "workspace:*",
+    "@lca/github": "workspace:*",
+    "@lca/environments": "workspace:*"
+  }
+}
