@@ -12,6 +12,7 @@
     "@lca/core": "workspace:*"
   },
   "devDependencies": {
+    "@linear/sdk": "^102.0.0",
     "graphql": "16"
   }
 }

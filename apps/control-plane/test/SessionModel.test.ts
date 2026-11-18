@@ -16,8 +16,10 @@ import {
   keepaliveIntervalMs,
   recordKeepalive,
   VM_IDLE_POLICY,
+  vmGoneMessage,
   vmLost,
   vmMaximumDurationSeconds,
+  vmStateVerdict,
   buildStartRequest,
   dueTimer,
   effectiveLimits,
@@ -282,6 +284,39 @@ describe("hard deadline (SESSION_MAX_SECONDS)", () => {
 describe("keepalive", () => {
   const vm = { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN };
 
+  test("SESSION_KEEPALIVE_SECONDS only shortens the period, and maxIdle/3 still bounds it", () => {
+    expect(keepaliveIntervalMs(undefined, 15)).toBe(15_000);
+    expect(keepaliveIntervalMs(undefined, 3600)).toBe(KEEPALIVE_INTERVAL_MS);
+    expect(keepaliveIntervalMs(undefined, 0)).toBe(KEEPALIVE_INTERVAL_MS);
+    expect(keepaliveIntervalMs(30, 15)).toBe(9_000); // floor(30s/3) - 1s
+    expect(effectiveLimits({}, { keepaliveSeconds: 15 }).keepaliveSeconds).toBe(15);
+    expect(effectiveLimits({}, { keepaliveSeconds: 0 }).keepaliveSeconds).toBeUndefined();
+    expect(effectiveLimits().keepaliveSeconds).toBeUndefined();
+  });
+
+  test("a capped period drives the timer, retries included", () => {
+    const limits = effectiveLimits({}, { keepaliveSeconds: 15 });
+    const fresh = makeRecord({ status: "running", vm, limits });
+    expect(timers(fresh).find((t) => t.kind === "keepalive")?.at).toBe(T0 + 15_000);
+    const failing = makeRecord({ status: "running", vm, limits, lastKeepaliveAt: T0 + 15_000, keepaliveFailures: 1 });
+    expect(timers(failing).find((t) => t.kind === "keepalive")?.at).toBe(T0 + 30_000);
+    // Keepalives never move the idle timer.
+    const idle = timers(failing).find((t) => t.kind === "idle")?.at;
+    expect(idle).toBe(timers(fresh).find((t) => t.kind === "idle")?.at);
+  });
+
+  test("VM state verdicts for a failed keepalive", () => {
+    expect(vmStateVerdict("SUSPENDED")).toBe("resume");
+    expect(vmStateVerdict("suspending")).toBe("resume");
+    expect(vmStateVerdict("TERMINATED")).toBe("gone");
+    expect(vmStateVerdict("FAILED")).toBe("gone");
+    expect(vmStateVerdict("RUNNING")).toBe("count");
+    expect(vmStateVerdict("PENDING")).toBe("count");
+    expect(vmGoneMessage({ branch: "agent/x" }, "TERMINATED", "MicroVM exceeded maximumDurationInSeconds")).toContain(
+      "(TERMINATED: MicroVM exceeded maximumDurationInSeconds)",
+    );
+  });
+
   test("interval is 5 minutes and always below maxIdle/3", () => {
     expect(keepaliveIntervalMs()).toBe(KEEPALIVE_INTERVAL_MS);
     expect(KEEPALIVE_INTERVAL_MS).toBe(5 * MIN);
@@ -292,11 +327,13 @@ describe("keepalive", () => {
     expect(VM_IDLE_POLICY.suspendedDurationSeconds * 1000).toBeGreaterThan(KEEPALIVE_MAX_FAILURES * keepaliveIntervalMs() - 1);
   });
 
-  test("armed only while a VM is live", () => {
-    for (const status of ["provisioning", "running", "stopping"] as const) {
+  test("armed only while a VM is live and not stopping", () => {
+    for (const status of ["provisioning", "running"] as const) {
       const kinds = timers(makeRecord({ status, vm, provisionStartedAt: T0, stopRequestedAt: T0 })).map((t) => t.kind);
       expect(kinds).toContain("keepalive");
     }
+    // A stop is bounded by the stop grace; a ping to an exiting runner must not report "lost contact".
+    expect(timers(makeRecord({ status: "stopping", vm, stopRequestedAt: T0 })).map((t) => t.kind)).toEqual(["stop-timeout"]);
     for (const status of ["queued", "awaiting_credentials", "idle", "completed", "failed", "terminated"] as const) {
       expect(timers(makeRecord({ status, vm })).map((t) => t.kind)).not.toContain("keepalive");
     }
@@ -333,7 +370,7 @@ describe("keepalive", () => {
     const late = makeRecord({ status: "running", vm: { ...vm, deadlineAt: T0 + 5 * MIN }, lastInteractionAt: T0 - 30 * MIN });
     expect(dueTimer(late, T0 + 5 * MIN)).toBe("deadline");
     const stopping = makeRecord({ status: "stopping", vm, stopRequestedAt: T0 + 4.5 * MIN });
-    expect(dueTimer(stopping, T0 + 5 * MIN)).toBe("keepalive");
+    expect(dueTimer(stopping, T0 + 5 * MIN)).toBeNull(); // no keepalive while stopping
     expect(dueTimer(stopping, T0 + 4.5 * MIN + STOP_GRACE_MS)).toBe("stop-timeout");
   });
 

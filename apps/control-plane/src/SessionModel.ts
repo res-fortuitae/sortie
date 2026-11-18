@@ -34,12 +34,18 @@ export interface EffectiveLimits {
   readonly provisionTimeoutSeconds: number;
   readonly maxBudgetUsd: number;
   readonly maxTurns: number;
+  /**
+   * Inbound keepalive period cap in seconds (`SESSION_KEEPALIVE_SECONDS`);
+   * absent = the default period. See `keepaliveIntervalMs`.
+   */
+  readonly keepaliveSeconds?: number;
 }
 
-/** Deployment-wide caps (`SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS`). */
+/** Deployment-wide caps (`SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` / `SESSION_KEEPALIVE_SECONDS`). */
 export interface LimitCaps {
   readonly idleSeconds?: number | undefined;
   readonly maxSessionSeconds?: number | undefined;
+  readonly keepaliveSeconds?: number | undefined;
 }
 
 const capped = (value: number, cap: number | undefined) => (cap !== undefined && cap > 0 ? Math.min(value, cap) : value);
@@ -53,6 +59,7 @@ export const effectiveLimits = (env: EnvironmentLimits = {}, caps: LimitCaps = {
   provisionTimeoutSeconds: Limits.provisionTimeoutSeconds,
   maxBudgetUsd: env.maxBudgetUsd ?? Limits.maxBudgetUsd,
   maxTurns: env.maxTurns ?? Limits.maxTurns,
+  ...(caps.keepaliveSeconds !== undefined && caps.keepaliveSeconds > 0 ? { keepaliveSeconds: caps.keepaliveSeconds } : {}),
 });
 
 export interface VmCoords {
@@ -189,9 +196,17 @@ export const AUTH_REFRESH_MARGIN_MS = 10 * 60 * 1000;
  */
 export const HARD_CAP_GRACE_SECONDS = 120;
 
-/** Keepalive period: 5 minutes, and always strictly below maxIdle/3. */
-export const keepaliveIntervalMs = (maxIdleDurationSeconds: number = VM_IDLE_POLICY.maxIdleDurationSeconds): number =>
-  Math.max(1000, Math.min(KEEPALIVE_INTERVAL_MS, Math.floor((maxIdleDurationSeconds * 1000) / 3) - 1000));
+/**
+ * Keepalive period: 5 minutes (or the shorter `capSeconds`), and always
+ * strictly below maxIdle/3. A cap can only shorten it.
+ */
+export const keepaliveIntervalMs = (
+  maxIdleDurationSeconds: number = VM_IDLE_POLICY.maxIdleDurationSeconds,
+  capSeconds?: number,
+): number => {
+  const nominal = capSeconds !== undefined && capSeconds > 0 ? Math.min(KEEPALIVE_INTERVAL_MS, capSeconds * 1000) : KEEPALIVE_INTERVAL_MS;
+  return Math.max(1000, Math.min(nominal, Math.floor((maxIdleDurationSeconds * 1000) / 3) - 1000));
+};
 
 /** The AWS-side hard cap for a VM of a session with these limits. */
 export const vmMaximumDurationSeconds = (limits: Pick<EffectiveLimits, "maxSessionSeconds">): number =>
@@ -202,9 +217,12 @@ export const timers = (record: SessionRecord): ReadonlyArray<Timer> => {
   const out: Timer[] = [];
   // While stopping, the stop-timeout (≤ STOP_GRACE_MS) already bounds the VM.
   if (record.vm && record.status !== "stopping") out.push({ kind: "deadline", at: record.vm.deadlineAt });
-  if (record.vm && LIVE.has(record.status)) {
+  // Not while stopping: the stop grace (≤ STOP_GRACE_MS) is far below AWS's
+  // idle window, and the runner may already have exited — a failed ping there
+  // must not turn a deadline/user stop into "lost contact".
+  if (record.vm && LIVE.has(record.status) && record.status !== "stopping") {
     const failures = record.keepaliveFailures ?? 0;
-    const interval = keepaliveIntervalMs();
+    const interval = keepaliveIntervalMs(VM_IDLE_POLICY.maxIdleDurationSeconds, record.limits.keepaliveSeconds);
     const period = failures > 0 ? Math.min(KEEPALIVE_RETRY_MS, interval) : interval;
     out.push({ kind: "keepalive", at: (record.lastKeepaliveAt ?? record.vm.startedAt) + period });
   }
@@ -310,6 +328,24 @@ export const deadlineMessage = (record: Pick<SessionRecord, "limits" | "branch" 
 
 export const vmLostMessage = (record: Pick<SessionRecord, "branch">): string =>
   `Lost contact with the sandbox (${KEEPALIVE_MAX_FAILURES} health checks in a row failed), so it was shut down. Any pushed work is on \`${record.branch}\`; send a message to retry.`;
+
+/**
+ * What a failed keepalive should do given the VM's control-plane state
+ * (`GetMicrovm`): a SUSPENDED VM is resumed (AWS auto-resume only reacts to
+ * inbound requests, and an explicit ResumeMicrovm is the reliable path); a
+ * TERMINATED / FAILED VM is gone for good, so waiting for more failed
+ * keepalives is pointless; anything else counts as a plain failure.
+ */
+export type VmStateVerdict = "resume" | "gone" | "count";
+export const vmStateVerdict = (state: string): VmStateVerdict => {
+  const s = state.toUpperCase();
+  if (s === "SUSPENDED" || s === "SUSPENDING") return "resume";
+  if (s === "TERMINATED" || s === "TERMINATING" || s === "FAILED" || s === "STOPPED") return "gone";
+  return "count";
+};
+
+export const vmGoneMessage = (record: Pick<SessionRecord, "branch">, state: string, reason?: string): string =>
+  `The sandbox was shut down by the platform (${state}${reason ? `: ${reason}` : ""}). Any pushed work is on \`${record.branch}\`; send a message to continue in a fresh sandbox.`;
 
 // ---------------------------------------------------------------------------
 // Cost accounting

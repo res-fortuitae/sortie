@@ -8,13 +8,16 @@
  * in-VM runner program, which must never end up in the Worker bundle.
  */
 import * as Layer from "effect/Layer";
+import DocsImageLive from "./docs/image.ts";
 import SampleImageLive from "./sample/image.ts";
 
 export { default as SampleImageLive } from "./sample/image.ts";
+export { default as DocsImageLive } from "./docs/image.ts";
 /** Not part of `EnvironmentImagesLive` — example only. */
 export { default as MonorepoImageLive } from "./monorepo-snapshot/image.ts";
 
 export const EnvironmentImagesLive = Layer.mergeAll(
   SampleImageLive,
+  DocsImageLive,
   // MonorepoImageLive — add together with monorepoSnapshotEnvironment.
 );

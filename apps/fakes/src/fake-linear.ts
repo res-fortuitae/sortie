@@ -172,7 +172,9 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
       token_type: "Bearer",
       expires_in: 86400,
       refresh_token: refreshToken,
-      scope: params["scope"] ?? "read,write,app:assignable,app:mentionable",
+      // Requested comma-separated (`scope=read,write`), returned space-separated
+      // (`"scope": "read write"`): https://linear.app/developers/oauth-2-0-authentication
+      scope: (params["scope"] ?? "read,write,app:assignable,app:mentionable").split(/[\s,]+/).filter(Boolean).join(" "),
     });
   };
 

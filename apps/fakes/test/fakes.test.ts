@@ -381,7 +381,7 @@ describe("fake anthropic", () => {
     );
     const two = accumulate(parseSse(await second.text()));
     expect(two.stopReason).toBe("end_turn");
-    expect(two.blocks[0]).toEqual({ type: "text", text: SCRIPTED_FINAL_TEXT });
+    expect(two.blocks[0]).toEqual({ type: "text", text: SCRIPTED_FINAL_TEXT, citations: null });
 
     const recorded = anthropic.state.requests;
     expect(recorded.map((r) => r.reply)).toEqual(["tool_use", "final_text"]);

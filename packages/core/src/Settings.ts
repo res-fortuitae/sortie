@@ -69,6 +69,8 @@ export const SettingsConfig = Config.all({
   limitOverrides: Config.all({
     idleSeconds: Config.Int("SESSION_IDLE_SECONDS").pipe(Config.option),
     maxSessionSeconds: Config.Int("SESSION_MAX_SECONDS").pipe(Config.option),
+    /** Inbound keepalive period cap (never above the 5-minute default or maxIdle/3). */
+    keepaliveSeconds: Config.Int("SESSION_KEEPALIVE_SECONDS").pipe(Config.option),
   }),
 
   anthropic: Config.all({

@@ -11,5 +11,9 @@
     "effect": "^4.1.4",
     "@lca/core": "workspace:*",
     "@lca/github": "workspace:*"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.10.0",
+    "@linear/sdk": "^102.0.0"
   }
 }

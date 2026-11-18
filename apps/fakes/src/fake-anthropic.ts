@@ -75,6 +75,18 @@ type ContentBlock =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: unknown };
 
+/**
+ * Wire shape of a response content block. Every property the official SDK's
+ * `TextBlock` / `ToolUseBlock` types declare as required is present
+ * (`citations: null`, `caller: { type: "direct" }`), so streamed and
+ * non-streamed messages are field-for-field identical after the SDK's
+ * accumulator (`test/anthropic-sdk.contract.test.ts`).
+ */
+const wireBlock = (block: ContentBlock) =>
+  block.type === "text"
+    ? { type: "text" as const, text: block.text, citations: null }
+    : { type: "tool_use" as const, id: block.id, name: block.name, input: block.input, caller: { type: "direct" as const } };
+
 interface Reply {
   readonly kind: ReplyKind;
   readonly content: ReadonlyArray<ContentBlock>;
@@ -126,12 +138,28 @@ const scriptedReply = (body: Record<string, unknown>): Reply => {
   return { kind: "text", stopReason: "end_turn", content: [{ type: "text", text }] };
 };
 
+/** `Usage` with every property the SDK type declares. */
 const usageFor = (body: Record<string, unknown>, content: ReadonlyArray<ContentBlock>) => ({
   input_tokens: approxTokens([body["system"], body["messages"], body["tools"]]),
   cache_creation_input_tokens: 0,
   cache_read_input_tokens: 0,
+  cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
   output_tokens: approxTokens(content) + 8,
-  service_tier: "standard",
+  output_tokens_details: null,
+  server_tool_use: null,
+  service_tier: "standard" as const,
+  inference_geo: null,
+  speed: null,
+});
+
+/** `Message` envelope fields besides content/usage (all required-nullable in the SDK type). */
+const messageEnvelope = (message: { id: string; model: string }) => ({
+  id: message.id,
+  type: "message" as const,
+  role: "assistant" as const,
+  model: message.model,
+  container: null,
+  diagnostics: null,
 });
 
 const chunk = (text: string, parts: number): string[] => {
@@ -150,13 +178,11 @@ export const renderSse = (message: { id: string; model: string }, reply: Reply, 
     sse("message_start", {
       type: "message_start",
       message: {
-        id: message.id,
-        type: "message",
-        role: "assistant",
-        model: message.model,
+        ...messageEnvelope(message),
         content: [],
         stop_reason: null,
         stop_sequence: null,
+        stop_details: null,
         usage: { ...usage, output_tokens: 1 },
       },
     }),
@@ -164,7 +190,9 @@ export const renderSse = (message: { id: string; model: string }, reply: Reply, 
   ];
   reply.content.forEach((block, index) => {
     if (block.type === "text") {
-      events.push(sse("content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } }));
+      events.push(
+        sse("content_block_start", { type: "content_block_start", index, content_block: { ...wireBlock(block), text: "" } }),
+      );
       for (const piece of chunk(block.text, 4)) {
         events.push(sse("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: piece } }));
       }
@@ -173,7 +201,7 @@ export const renderSse = (message: { id: string; model: string }, reply: Reply, 
         sse("content_block_start", {
           type: "content_block_start",
           index,
-          content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
+          content_block: { ...wireBlock(block), input: {} },
         }),
       );
       events.push(sse("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: "" } }));
@@ -188,8 +216,16 @@ export const renderSse = (message: { id: string; model: string }, reply: Reply, 
   events.push(
     sse("message_delta", {
       type: "message_delta",
-      delta: { stop_reason: reply.stopReason, stop_sequence: null },
-      usage: { output_tokens: usage.output_tokens },
+      delta: { stop_reason: reply.stopReason, stop_sequence: null, stop_details: null, container: null },
+      // `MessageDeltaUsage`: cumulative totals for the whole message.
+      usage: {
+        input_tokens: usage.input_tokens,
+        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        cache_read_input_tokens: usage.cache_read_input_tokens,
+        output_tokens: usage.output_tokens,
+        output_tokens_details: null,
+        server_tool_use: null,
+      },
     }),
   );
   events.push(sse("message_stop", { type: "message_stop" }));
@@ -319,13 +355,11 @@ export const startFakeAnthropic = (options: FakeAnthropicOptions = {}): FakeAnth
     }
     return json(
       {
-        id: message.id,
-        type: "message",
-        role: "assistant",
-        model: message.model,
-        content: reply.content,
+        ...messageEnvelope(message),
+        content: reply.content.map(wireBlock),
         stop_reason: reply.stopReason,
         stop_sequence: null,
+        stop_details: null,
         usage,
       },
       200,

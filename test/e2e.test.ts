@@ -16,8 +16,9 @@
  * AWS config/credential files are /dev/null — so nothing it does can reach a
  * real account even by mistake. Env: DEBUG=1 streams the CLI output,
  * NO_DESTROY=1 keeps the stage + VMs for inspection, DOCKER_HOST (defaults to
- * the OrbStack socket when present), E2E_IDLE_SECONDS (default 45),
- * E2E_MAX_SECONDS (default 100: the session hard deadline, SESSION_MAX_SECONDS).
+ * the OrbStack socket when present), E2E_IDLE_SECONDS (default 60),
+ * E2E_MAX_SECONDS (default 110: the session hard deadline, SESSION_MAX_SECONDS),
+ * E2E_KEEPALIVE_SECONDS (default 10: SESSION_KEEPALIVE_SECONDS).
  *
  * Both limits are deployment-wide for the run. Idle stays below the deadline
  * so the idle step can fire; the deadline step is not affected by idle because
@@ -51,8 +52,11 @@ const ENV_FILE = path.join(HOME, "e2e.env");
 const ORBSTACK_SOCKET = path.join(homedir(), ".orbstack", "run", "docker.sock");
 const DOCKER_HOST =
   process.env["DOCKER_HOST"] ?? (existsSync(ORBSTACK_SOCKET) ? `unix://${ORBSTACK_SOCKET}` : undefined);
-const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 45);
-const MAX_SECONDS = Number(process.env["E2E_MAX_SECONDS"] ?? 100);
+const IDLE_SECONDS = Number(process.env["E2E_IDLE_SECONDS"] ?? 60);
+const MAX_SECONDS = Number(process.env["E2E_MAX_SECONDS"] ?? 110);
+const KEEPALIVE_SECONDS = Number(process.env["E2E_KEEPALIVE_SECONDS"] ?? 10);
+/** A VM started directly on floci with this tiny AWS-side cap proves floci enforces it. */
+const CAPPED_VM_SECONDS = 30;
 /** SessionModel HARD_CAP_GRACE_SECONDS: AWS maximumDurationInSeconds = deadline + this. */
 const HARD_CAP_GRACE_SECONDS = 120;
 const FLOCI = "http://localhost:4566";
@@ -79,6 +83,8 @@ let anthropic: FakeAnthropic | undefined;
 let worker = "";
 let orphanId: string | undefined;
 let orphanCreatedAt = 0;
+let cappedId: string | undefined;
+let cappedCreatedAt = 0;
 
 /** Environment for every `alchemy` invocation: no path to a real account. */
 const isolatedEnv = (): NodeJS.ProcessEnv => {
@@ -151,6 +157,7 @@ const writeEnvFile = async () => {
     "AGENT_MODEL=claude-opus-5-5",
     `SESSION_IDLE_SECONDS=${IDLE_SECONDS}`,
     `SESSION_MAX_SECONDS=${MAX_SECONDS}`,
+    `SESSION_KEEPALIVE_SECONDS=${KEEPALIVE_SECONDS}`,
   ];
   writeFileSync(ENV_FILE, `${lines.join("\n")}\n`, { mode: 0o600 });
 };
@@ -204,6 +211,8 @@ interface Activity {
 }
 interface Pull {
   readonly number: number;
+  readonly owner: string;
+  readonly repo: string;
   readonly head: string;
   readonly base: string;
   readonly html_url: string;
@@ -232,12 +241,18 @@ const pulls = () => getJson<ReadonlyArray<Pull>>(`${github!.url}/__fake/pulls`);
 const refs = () => getJson<Record<string, string>>(`${github!.url}/__fake/refs/acme/sample`);
 const anthropicRequests = () => getJson<ReadonlyArray<AnthropicRequest>>(`${anthropic!.url}/__fake/requests`);
 
-const linearHook = (action: "created" | "prompted" | "stop", sessionId: string, identifier: string, text?: string) =>
+const linearHook = (
+  action: "created" | "prompted" | "stop",
+  sessionId: string,
+  identifier: string,
+  text?: string,
+  team = "ENG",
+) =>
   sendLinearWebhook(`${worker}/hooks/linear`, SECRETS.linearWebhook, {
     action,
     sessionId,
     organizationId: ORG,
-    team: "ENG",
+    team,
     identifier,
     ...(text !== undefined ? { text } : {}),
   });
@@ -260,6 +275,22 @@ const waitNewVm = (before: ReadonlyArray<string>, timeoutMs = 240_000) =>
 const waitVmGone = (name: string, timeoutMs = 120_000) =>
   waitFor(`${name} to be terminated`, () => !vms().includes(name), timeoutMs);
 
+/** The container of the VM a session runs on (from the DO's "running on" log line), newest first. */
+const vmOf = (sessionId: string, source = "linear") => {
+  const all = [...output.matchAll(new RegExp(`session ${source}_${sessionId} running on (mvm-[0-9a-f]+)`, "g"))];
+  const id = all.at(-1)?.[1];
+  return id ? `floci-microvm-${id}` : undefined;
+};
+const microvmIdOf = (container: string) => container.replace(/^floci-microvm-/, "");
+const flociVm = (id: string) =>
+  getJson<{ state: string; stateReason?: string | null; maximumDurationInSeconds?: number }>(`${FLOCI}/2025-09-09/microvms/${id}`);
+const isPaused = (container: string) =>
+  docker(["inspect", "-f", "{{.State.Paused}}", container]).stdout.trim() === "true";
+/** Count of matches of `re` in the dev output after offset `from`. */
+const countSince = (from: number, re: RegExp) => [...output.slice(from).matchAll(new RegExp(re.source, "g"))].length;
+const keepaliveOk = (sessionKey: string, microvmId: string) =>
+  new RegExp(`session ${sessionKey}: keepalive ${microvmId} ok`);
+
 /** Fire the Worker's cron handler (the MicroVM sweeper) and return its summary line. */
 const runSweeper = async () => {
   const from = output.length;
@@ -275,6 +306,10 @@ const runSweeper = async () => {
   );
   return { registered: Number(line[1]), terminated: Number(line[2]), log: output.slice(from) };
 };
+
+/** The registry empties right after the session's teardown (which follows its error report). */
+const waitRegistryEmpty = () =>
+  waitFor("an empty registry", async () => ((await runSweeper()).registered === 0 ? true : undefined), 30_000, 1000);
 
 /**
  * Inside a session VM, act as a misbehaving agent: read the session bearer
@@ -351,10 +386,11 @@ const expectSubreaperTree = async (container: string) => {
   return raw;
 };
 
-const gitRoot = () => path.join(github!.state.gitRoot, "acme", "sample.git");
+const gitRoot = (repo = "sample") => path.join(github!.state.gitRoot, "acme", `${repo}.git`);
 /** Read a file at a ref straight from the fake's bare repo (local git, no HTTP). */
-const showFile = (ref: string, file: string) =>
-  spawnSync("git", ["--git-dir", gitRoot(), "show", `${ref}:${file}`], { encoding: "utf8" }).stdout;
+const showFile = (ref: string, file: string, repo = "sample") =>
+  spawnSync("git", ["--git-dir", gitRoot(repo), "show", `${ref}:${file}`], { encoding: "utf8" }).stdout;
+const showDocsFile = (ref: string, file: string) => showFile(ref, file, "docs");
 
 // ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -370,6 +406,13 @@ beforeAll(async () => {
   github = startFakeGitHub({ port: 4102, hostname: "0.0.0.0", dataDir });
   anthropic = startFakeAnthropic({ port: 4103, hostname: "0.0.0.0", mode: "scripted" });
   await github.ready;
+  // The docs environment's repository, through the fake's own API.
+  const seeded = await fetch(`${github.url}/__fake/repos`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ owner: "acme", name: "docs" }),
+  });
+  if (!seeded.ok) throw new Error(`seeding acme/docs failed: HTTP ${seeded.status}`);
 
   proc = spawn("bun", [alchemyBin, "dev", "--stage", STAGE, "--env-file", ENV_FILE, "--no-input"], {
     cwd: root,
@@ -459,6 +502,16 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     orphanId = ((await response.json()) as { microvmId: string }).microvmId;
     orphanCreatedAt = Date.now();
     await waitFor("the orphan container", () => vms().includes(`floci-microvm-${orphanId}`), 60_000);
+
+    // A second one with a tiny AWS-side hard cap (checked at the end).
+    const capped = await fetch(`${FLOCI}/2025-09-09/microvms`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ imageIdentifier: image!.imageArn, maximumDurationInSeconds: CAPPED_VM_SECONDS }),
+    });
+    expect(capped.ok).toBe(true);
+    cappedId = ((await capped.json()) as { microvmId: string }).microvmId;
+    cappedCreatedAt = Date.now();
   });
 
   test("install: Linear OAuth through the fake + workspace Anthropic key", async () => {
@@ -558,11 +611,50 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     await expectSubreaperTree(mainVm);
   }, 300_000);
 
+  test("keepalive pings the VM; a SUSPENDED VM is auto-resumed by the next ping (floci autoResume)", async () => {
+    const key = `linear_${main.session}`;
+    const id = microvmIdOf(mainVm);
+    // Pings are firing every SESSION_KEEPALIVE_SECONDS.
+    const from = output.length;
+    await waitFor("a keepalive", () => countSince(from, keepaliveOk(key, id)) >= 1, (KEEPALIVE_SECONDS + 10) * 1000, 200);
+    const suspended = await fetch(`${FLOCI}/2025-09-09/microvms/${id}/suspend`, { method: "POST" });
+    expect(suspended.ok).toBe(true);
+    expect((await flociVm(id)).state).toBe("SUSPENDED");
+    expect(isPaused(mainVm)).toBe(true); // floci suspends with `docker pause`
+    const afterSuspend = output.length;
+    await waitFor("the next keepalive", () => countSince(afterSuspend, keepaliveOk(key, id)) >= 1, (KEEPALIVE_SECONDS + 15) * 1000, 200);
+    expect(isPaused(mainVm)).toBe(false);
+    expect((await flociVm(id)).state).toBe("RUNNING");
+    console.log(`[e2e] suspended ${id}; the next inbound keepalive auto-resumed it`);
+  }, 120_000);
+
+  test("a prompt for a SUSPENDED VM resumes it explicitly (ResumeMicrovm) and the turn completes in the same VM", async () => {
+    const key = `linear_${main.session}`;
+    const id = microvmIdOf(mainVm);
+    const before = (await responses(main.session)).length;
+    // Act right after a keepalive, so the explicit resume (not the next ping) wakes it.
+    const from = output.length;
+    await waitFor("a keepalive", () => countSince(from, keepaliveOk(key, id)) >= 1, (KEEPALIVE_SECONDS + 10) * 1000, 100);
+    expect((await fetch(`${FLOCI}/2025-09-09/microvms/${id}/suspend`, { method: "POST" })).ok).toBe(true);
+    expect(isPaused(mainVm)).toBe(true);
+    const sent = output.length;
+    await linearHook("prompted", main.session, main.identifier, "One more after a suspend");
+    await waitFor("the explicit resume", () => output.slice(sent).includes(`resumed suspended VM ${id} (prompt)`), 20_000, 200);
+    const list = await waitResponses(main.session, before + 1, 120_000);
+    expect(list.at(-1)!.content.body).toContain("Done:");
+    expect(vms()).toContain(mainVm);
+    expect(isPaused(mainVm)).toBe(false);
+    // docker pause keeps the control WebSocket's TCP connection: no reconnect was needed.
+    const reconnected = output.slice(sent).includes("runner reconnected");
+    console.log(`[e2e] prompt after suspend: explicit ResumeMicrovm, turn completed; runner reconnected=${reconnected}`);
+  }, 200_000);
+
   test("stop → one 'Stopped' response, VM terminated, registry empty", async () => {
+    const before = (await responses(main.session)).length;
     await linearHook("stop", main.session, main.identifier);
     await waitVmGone(mainVm);
-    const list = await waitResponses(main.session, 3, 60_000);
-    expect(list[2]!.content.body).toStartWith("Stopped.");
+    const list = await waitResponses(main.session, before + 1, 60_000);
+    expect(list.at(-1)!.content.body).toStartWith("Stopped.");
     await Bun.sleep(2000);
     expect((await responses(main.session)).filter((r) => r.content.body?.startsWith("Stopped"))).toHaveLength(1);
     const sweep = await runSweeper();
@@ -576,8 +668,15 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     const vm = await waitNewVm(before);
     await waitResponses(idle.session, 1);
     const start = Date.now();
+    const from = output.length;
     await waitVmGone(vm, (IDLE_SECONDS + 90) * 1000);
-    expect(Date.now() - start).toBeGreaterThan((IDLE_SECONDS - 15) * 1000);
+    const idleAfter = (Date.now() - start) / 1000;
+    const pings = countSince(from, keepaliveOk(`linear_${idle.session}`, microvmIdOf(vm)));
+    console.log(`[e2e] idle fired ${idleAfter.toFixed(0)}s after the answer, with ${pings} keepalive(s) in between`);
+    // Keepalives kept arriving but did not reset the idle clock.
+    expect(pings).toBeGreaterThanOrEqual(Math.floor(IDLE_SECONDS / KEEPALIVE_SECONDS) - 2);
+    expect(idleAfter).toBeGreaterThan(IDLE_SECONDS - 5);
+    expect(idleAfter).toBeLessThan(IDLE_SECONDS + KEEPALIVE_SECONDS + 15);
     expect(output).toContain(`session linear_${idle.session} idle; terminating its VM`);
     expect((await runSweeper()).registered).toBe(0);
 
@@ -591,6 +690,67 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     await linearHook("stop", idle.session, idle.identifier);
     await waitVmGone(again);
   }, 600_000);
+
+  test("VM lost (container killed): 3 failed keepalives → error, failed, slot + registry freed; a prompt re-provisions", async () => {
+    const lost = { session: `e2e_lost_${RUN}`, identifier: "ENG-10", branch: "agent/eng-10" };
+    const key = `linear_${lost.session}`;
+    const before = vms();
+    await linearHook("created", lost.session, lost.identifier);
+    const vm = await waitNewVm(before);
+    await waitResponses(lost.session, 1);
+    const head = (await refs())[lost.branch];
+    expect(head).toBeDefined();
+    const from = output.length;
+    const killedAt = Date.now();
+    docker(["kill", vm]);
+    const error = await waitFor(
+      "the lost-contact error",
+      async () => (await activities(lost.session)).find((a) => a.content.type === "error" && a.content.body?.startsWith("Lost contact with the sandbox")),
+      (KEEPALIVE_SECONDS * 4 + 30) * 1000,
+    );
+    const lostAfter = (Date.now() - killedAt) / 1000;
+    console.log(`[e2e] VM lost declared ${lostAfter.toFixed(0)}s after docker kill: ${error.content.body}`);
+    const log = output.slice(from);
+    for (const n of [1, 2, 3]) expect(log).toContain(`session ${key}: keepalive failure ${n}`);
+    expect(log).toContain(`session ${key}: VM ${microvmIdOf(vm)} lost (keepalives failing)`);
+    expect(error.content.body).toContain(`\`${lost.branch}\``);
+    await waitRegistryEmpty();
+
+    // A later prompt starts a fresh VM on the same branch, which pushes again.
+    await linearHook("prompted", lost.session, lost.identifier, "Try again after losing the VM");
+    const fresh = await waitNewVm(vms());
+    expect(fresh).not.toBe(vm);
+    await waitResponses(lost.session, 2);
+    expect((await refs())[lost.branch]).not.toBe(head);
+    expect((await pulls()).filter((p) => p.head === lost.branch)).toHaveLength(1);
+    await linearHook("stop", lost.session, lost.identifier);
+    await waitVmGone(fresh);
+  }, 400_000);
+
+  test("VM terminated by the platform (as at the AWS hard cap): the next keepalive sees TERMINATED and fails the session at once", async () => {
+    const gone = { session: `e2e_gone_${RUN}`, identifier: "ENG-12", branch: "agent/eng-12" };
+    const key = `linear_${gone.session}`;
+    const before = vms();
+    await linearHook("created", gone.session, gone.identifier);
+    const vm = await waitNewVm(before);
+    await waitResponses(gone.session, 1);
+    const id = microvmIdOf(vm);
+    const from = output.length;
+    // What AWS does at maximumDurationInSeconds (floci's own cap is checked separately).
+    expect((await fetch(`${FLOCI}/2025-09-09/microvms/${id}`, { method: "DELETE" })).ok).toBe(true);
+    const error = await waitFor(
+      "the platform-termination error",
+      async () => (await activities(gone.session)).find((a) => a.content.type === "error" && a.content.body?.includes("shut down by the platform")),
+      (KEEPALIVE_SECONDS + 30) * 1000,
+    );
+    console.log(`[e2e] platform termination reported: ${error.content.body}`);
+    expect(error.content.body).toContain("(TERMINATED");
+    const log = output.slice(from);
+    expect(log).toContain(`session ${key}: VM ${id} is TERMINATED`);
+    expect(log).not.toContain(`session ${key}: keepalive failure 2`); // no waiting for 3 failures
+    await waitVmGone(vm, 30_000);
+    expect((await runSweeper()).registered).toBe(0);
+  }, 300_000);
 
   test("generic HTTP integration: signed start → auth request → personal key → PR → stop", async () => {
     const received: HttpCallbackBody[] = [];
@@ -758,6 +918,59 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect((await runSweeper()).registered).toBe(0);
   }, 600_000);
 
+  test("multi-environment routing: env:docs label and team DOCS → docs (acme/docs, its own image); ENG → sample", async () => {
+    const byLabel = { session: `e2e_docsl_${RUN}`, identifier: "ENG-13", team: "ENG", branch: "agent/eng-13" };
+    const byTeam = { session: `e2e_docst_${RUN}`, identifier: "DOCS-1", team: "DOCS", branch: "agent/docs-1" };
+    const eng = { session: `e2e_eng_${RUN}`, identifier: "ENG-14", team: "ENG", branch: "agent/eng-14" };
+    linear!.state.issueLabels.set(`issue_${byLabel.identifier.toLowerCase()}`, ["env:docs"]);
+    const all = [byLabel, byTeam, eng];
+    await Promise.all(all.map((s) => linearHook("created", s.session, s.identifier, undefined, s.team)));
+    for (const s of all) await waitResponses(s.session, 1);
+    const envOf = (s: { session: string }) =>
+      new RegExp(`session linear_${s.session} → env (\\S+),`).exec(output)?.[1];
+    expect(envOf(byLabel)).toBe("docs");
+    expect(envOf(byTeam)).toBe("docs");
+    expect(envOf(eng)).toBe("sample");
+
+    const prs = await pulls();
+    const images = new Map<string, string>();
+    const inspect = (vm: string) => {
+      const image = docker(["inspect", "-f", "{{.Image}}", vm]).stdout.trim();
+      const tags = docker(["image", "inspect", "-f", "{{join .RepoTags \",\"}}", image]).stdout.trim();
+      const memory = Number(docker(["inspect", "-f", "{{.HostConfig.Memory}}", vm]).stdout.trim());
+      return { image, tags, memory };
+    };
+    for (const s of [byLabel, byTeam]) {
+      const pr = prs.find((p) => p.head === s.branch);
+      expect(pr?.repo).toBe("docs");
+      expect(pr?.owner).toBe("acme");
+      expect(showDocsFile(s.branch, "AGENT_CHANGES.md")).toContain("Change made by fake agent");
+      // Its own image (DocsAgentVm), its workdir/repo and its setup command.
+      const vm = vmOf(s.session)!;
+      const { image, tags, memory } = inspect(vm);
+      images.set(s.session, image);
+      if (tags) expect(tags.toLowerCase()).toContain("docsagentvm");
+      const probe = await vmShell(vm, "cat /tmp/lca-setup-docs.marker; cd /workspace/docs && git remote get-url origin");
+      expect(probe).toContain("setup-docs");
+      expect(probe).toContain(`/git/linear_${s.session}/acme/docs.git`);
+      console.log(`[e2e] ${s.session} → docs: image ${image} [${tags}] memory=${memory}, PR ${pr?.html_url}`);
+    }
+    const engPr = prs.find((p) => p.head === eng.branch);
+    expect(engPr?.repo).toBe("sample");
+    const engVm = inspect(vmOf(eng.session)!);
+    console.log(`[e2e] ${eng.session} → sample: image ${engVm.image} [${engVm.tags}] memory=${engVm.memory}, PR ${engPr?.html_url}`);
+    if (engVm.tags) expect(engVm.tags.toLowerCase()).toContain("sampleagentvm");
+    // Both docs sessions boot the docs image; the ENG session boots a different (sample) image.
+    expect(images.get(byLabel.session)).toBe(images.get(byTeam.session)!);
+    expect(engVm.image).not.toBe(images.get(byLabel.session)!);
+
+    const live = all.map((s) => vmOf(s.session)!);
+    await Promise.all(all.map((s) => linearHook("stop", s.session, s.identifier, undefined, s.team)));
+    await waitFor("the three VMs terminated", () => live.every((name) => !vms().includes(name)), 120_000);
+    // The sweeper lists every environment's image.
+    expect((await runSweeper()).registered).toBe(0);
+  }, 600_000);
+
   test("per-tenant concurrency: 3 parallel sessions run, a 4th is refused; all slots come back", async () => {
     const ids = [3, 4, 5, 6].map((n) => ({ session: `e2e_c${n}_${RUN}`, identifier: `ENG-${n}` }));
     const before = vms();
@@ -803,7 +1016,20 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     expect(output).toContain(`terminating orphan VM ${orphanId}`);
     await waitVmGone(`floci-microvm-${orphanId}`, 60_000);
     expect(vms()).toHaveLength(0);
-    // Keepalive (every 5 min) never failed or declared a VM lost during the run.
-    expect(output).not.toMatch(/keepalive .* failed|keepalive failure|lost \(keepalives failing\)/);
+    // Keepalive failures happened only where the test broke a VM on purpose.
+    const failures = output.split("\n").filter((line) => /keepalive failure|lost \(keepalives failing\)/.test(line));
+    expect(failures.length).toBeGreaterThan(0);
+    for (const line of failures) expect(line).toMatch(new RegExp(`linear_e2e_(lost|gone)_${RUN}`));
+  }, 300_000);
+
+  test("floci enforces the AWS-side hard cap (maximumDurationInSeconds)", async () => {
+    expect(cappedId).toBeDefined();
+    const wait = cappedCreatedAt + (CAPPED_VM_SECONDS + 10) * 1000 - Date.now();
+    if (wait > 0) await Bun.sleep(wait);
+    const vm = await flociVm(cappedId!);
+    console.log(`[e2e] capped VM ${cappedId}: ${vm.state} (${vm.stateReason})`);
+    expect(vm.state).toBe("TERMINATED");
+    expect(vm.stateReason).toBe("MicroVM exceeded maximumDurationInSeconds");
+    expect(vms()).not.toContain(`floci-microvm-${cappedId}`);
   }, 300_000);
 });

@@ -79,8 +79,10 @@ import {
   type SessionRecord,
   type SessionStatus,
   VM_IDLE_POLICY,
+  vmGoneMessage,
   vmLost,
   vmLostMessage,
+  vmStateVerdict,
   vmMaximumDurationSeconds,
 } from "./SessionModel.ts";
 import { ControlPlaneServices } from "./Services.ts";
@@ -606,41 +608,97 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           yield* teardown("completed");
         });
 
+      /** One authenticated `GET https://<vm>/health`; true on 2xx. */
+      const ping = (ops: SessionVmOps, vm: { readonly microvmId: string; readonly endpoint: string }) =>
+        authHeadersFor(ops, vm.microvmId).pipe(
+          Effect.flatMap((headers) =>
+            http.execute(HttpClientRequest.get(`https://${vm.endpoint}/health`).pipe(HttpClientRequest.setHeaders(headers))),
+          ),
+          Effect.timeout(KEEPALIVE_TIMEOUT),
+          Effect.flatMap((response) => {
+            // A rejected token is re-minted on the next attempt.
+            if (response.status === 401 || response.status === 403) vmAuth = null;
+            return response.status < 300
+              ? Effect.succeed(true)
+              : Effect.logWarning(`keepalive ${vm.microvmId}: /health returned ${response.status}`).pipe(Effect.as(false));
+          }),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`keepalive ${vm.microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
+          ),
+        );
+
+      /** The VM's control-plane state, or null if it cannot be read. */
+      const vmState = (ops: SessionVmOps, microvmId: string) =>
+        ops.state(microvmId).pipe(
+          Effect.map((s): { readonly state: string; readonly reason?: string } | null => s),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`GetMicrovm ${microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(null)),
+          ),
+        );
+
+      /** Resume a SUSPENDED VM explicitly; true if it was suspended and is resumed. */
+      const resumeIfSuspended = (ops: SessionVmOps, microvmId: string, why: string) =>
+        Effect.gen(function* () {
+          const current = yield* vmState(ops, microvmId);
+          if (!current || vmStateVerdict(current.state) !== "resume") return false;
+          yield* ops.resume(microvmId);
+          yield* Effect.logInfo(`resumed suspended VM ${microvmId} (${why})`);
+          return true;
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`ResumeMicrovm ${microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
+          ),
+        );
+
+      /** The platform ended the VM (hard cap, crash, external terminate): report and reap now. */
+      const vmGone = (record: SessionRecord, microvmId: string, state: string, reason?: string) =>
+        Effect.gen(function* () {
+          yield* Effect.logError(`session ${record.key}: VM ${microvmId} is ${state}${reason ? ` (${reason})` : ""}`);
+          yield* report("error", reporterFor(record).error(vmGoneMessage(record, state, reason)));
+          yield* update((r) => ({ ...r, error: `vm ${state.toLowerCase()}${reason ? `: ${reason}` : ""}` }));
+          yield* teardown("failed");
+        });
+
       /**
-       * Inbound keepalive to the VM (never counted as activity). Failures are
-       * counted; KEEPALIVE_MAX_FAILURES in a row → the VM is lost.
+       * Inbound keepalive to the VM (never counted as activity). On a failed
+       * ping the VM's state decides: SUSPENDED → ResumeMicrovm and ping again;
+       * TERMINATED/FAILED → gone now; otherwise the failure is counted and
+       * KEEPALIVE_MAX_FAILURES in a row → the VM is lost.
        */
       const keepalive = (record: SessionRecord) =>
         Effect.gen(function* () {
           const vm = record.vm;
           const ops = vmOps.get(record.envId);
           if (!vm || !ops) return yield* reschedule(record);
-          const ok = yield* authHeadersFor(ops, vm.microvmId).pipe(
-            Effect.flatMap((headers) =>
-              http.execute(HttpClientRequest.get(`https://${vm.endpoint}/health`).pipe(HttpClientRequest.setHeaders(headers))),
-            ),
-            Effect.timeout(KEEPALIVE_TIMEOUT),
-            Effect.flatMap((response) => {
-              // A rejected token is re-minted on the next attempt.
-              if (response.status === 401 || response.status === 403) vmAuth = null;
-              return response.status < 300
-                ? Effect.succeed(true)
-                : Effect.logWarning(`keepalive ${vm.microvmId}: /health returned ${response.status}`).pipe(Effect.as(false));
-            }),
-            Effect.catchCause((cause) => Effect.logWarning(`keepalive ${vm.microvmId} failed`, cause).pipe(Effect.as(false))),
-          );
+          let ok = yield* ping(ops, vm);
+          if (!ok) {
+            const current = yield* vmState(ops, vm.microvmId);
+            const verdict = current ? vmStateVerdict(current.state) : "count";
+            if (current && verdict === "gone") return yield* vmGone(record, vm.microvmId, current.state, current.reason);
+            if (verdict === "resume" && (yield* resumeIfSuspended(ops, vm.microvmId, "keepalive"))) ok = yield* ping(ops, vm);
+          }
           const now = Date.now();
           const next = yield* update((r) =>
             r.vm?.microvmId === vm.microvmId && LIVE.has(r.status) ? { ...r, ...recordKeepalive(r, ok, now) } : r,
           );
           if (!next || next.vm?.microvmId !== vm.microvmId || !LIVE.has(next.status)) return;
-          if (!ok) yield* Effect.logWarning(`session ${record.key}: keepalive failure ${next.keepaliveFailures}`);
+          if (ok) yield* Effect.logInfo(`session ${record.key}: keepalive ${vm.microvmId} ok`);
+          else yield* Effect.logWarning(`session ${record.key}: keepalive failure ${next.keepaliveFailures}`);
           if (vmLost(next)) {
             yield* Effect.logError(`session ${record.key}: VM ${vm.microvmId} lost (keepalives failing)`);
             yield* report("error", reporterFor(next).error(vmLostMessage(next)));
             yield* update((r) => ({ ...r, error: "vm lost (keepalive failures)" }));
             yield* teardown("failed");
           }
+        });
+
+      /** A prompt for a live VM: make sure it is not sitting SUSPENDED (no inbound traffic would wake it). */
+      const wakeForPrompt = (record: SessionRecord) =>
+        Effect.gen(function* () {
+          const vm = record.vm;
+          const ops = vmOps.get(record.envId);
+          if (!vm || !ops) return;
+          yield* resumeIfSuspended(ops, vm.microvmId, "prompt");
         });
 
       const onTimer = Effect.gen(function* () {
@@ -713,6 +771,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
               repo: { owner: spec.repo.owner, name: spec.repo.name, baseBranch: spec.repo.baseBranch },
               branch: branchName(started.task, started.externalSessionId),
               limits: effectiveLimits(spec.limits, {
+                keepaliveSeconds: Option.getOrUndefined(settings.limitOverrides.keepaliveSeconds),
                 idleSeconds: Option.getOrUndefined(settings.limitOverrides.idleSeconds),
                 maxSessionSeconds: Option.getOrUndefined(settings.limitOverrides.maxSessionSeconds),
               }),
@@ -757,6 +816,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             // Not created yet (queue reordering): fail so the queue retries.
             if (!record) return yield* Effect.die(new Error(`unknown session ${sessionKey(event)}`));
             const text = event.body;
+            if (record.status === "running" && record.vm) yield* state.waitUntil(wakeForPrompt(record));
             if (record.status === "running" && (yield* sendToRunner({ _tag: "Prompt", text }))) {
               const now = Date.now();
               const next = yield* update((r) => ({ ...r, pendingTurns: r.pendingTurns + 1, lastInteractionAt: now }));

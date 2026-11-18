@@ -22,12 +22,19 @@ const registry = [sampleEnvironment, monorepoSnapshotEnvironment, web];
 const route = makeRouter(registry, "sample");
 
 describe("registry", () => {
-  test("only the sample environment is registered by default", () => {
-    expect(environments.map((e) => e.id)).toEqual(["sample"]);
+  test("sample (default) and docs are registered", () => {
+    expect(environments.map((e) => e.id)).toEqual(["sample", "docs"]);
     expect(defaultEnvironmentId).toBe("sample");
     expect(routeEnvironment({}).id).toBe("sample");
     expect(routeEnvironment({ team: "ENG" }).id).toBe("sample");
     expect(routeEnvironment({ environment: "monorepo" }).id).toBe("sample");
+  });
+
+  test("docs routes by team DOCS, label env:docs or its repository", () => {
+    expect(routeEnvironment({ team: "DOCS" }).id).toBe("docs");
+    expect(routeEnvironment({ team: "ENG", labels: ["env:docs"] }).id).toBe("docs");
+    expect(routeEnvironment({ repository: "acme/docs" }).id).toBe("docs");
+    expect(routeEnvironment({ team: "ENG", labels: ["bug"] }).id).toBe("sample");
   });
 });
 

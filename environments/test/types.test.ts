@@ -2,7 +2,7 @@ import * as AWS from "@alchemy.run/aws";
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
-import { environments, SampleAgentVm } from "../index.ts";
+import { DocsAgentVm, environments, SampleAgentVm } from "../index.ts";
 import { EnvironmentImagesLive } from "../images.ts";
 
 // Compile-time checks: an EnvironmentSpec's `image` is accepted by the
@@ -18,8 +18,8 @@ export const bindAll = Effect.gen(function* () {
   yield* AWS.Lambda.RunMicrovm(SampleAgentVm);
 });
 
-export const imagesLayer: Layer.Layer<SampleAgentVm, never, unknown> = EnvironmentImagesLive;
+export const imagesLayer: Layer.Layer<SampleAgentVm | DocsAgentVm, never, unknown> = EnvironmentImagesLive;
 
 test("environment images are the declared classes", () => {
-  expect(environments.map((e) => e.image.LogicalId)).toEqual(["SampleAgentVm"]);
+  expect(environments.map((e) => e.image.LogicalId)).toEqual(["SampleAgentVm", "DocsAgentVm"]);
 });

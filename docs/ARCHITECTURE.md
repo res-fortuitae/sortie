@@ -27,7 +27,9 @@ Linear ─webhook─▶ Worker /hooks/:integration ── decode+verify (Integra
                                                ├─ Reporter (Integration) ← maps RunnerEvents to app activities
                                                ├─ on Pushed → GitHub PR (user token if linked, else bot) → addLink
                                                ├─ alarms: idle (30m) / deadline (4h: Stop → ≤60s grace) / provision timeout → TerminateMicrovm
-                                               └─ alarm: keepalive GET https://<vm>/health every 5m (not activity; 3 fails → failed)
+                                               └─ alarm: keepalive GET https://<vm>/health every 5m (not activity). On failure GetMicrovm decides:
+                                                    SUSPENDED → ResumeMicrovm + ping again; TERMINATED/FAILED → fail now; else 3 fails → failed.
+                                                    A prompt for a SUSPENDED VM also ResumeMicrovm's it.
 Worker /git/<sessionKey>/<owner>/<repo>.git/*  git smart-HTTP proxy (session token → real GitHub token, ref policy)
 Worker /llm/<sessionKey>/v1/*                  Anthropic proxy (session token → real API key, budget accounting)
 Worker cron */5                                sweeper: ListMicrovms per env image, terminate orphans/overdue
@@ -97,12 +99,18 @@ environment (AWS/Cloudflare variables removed, `HOME=.e2e-home`, AWS config
 files `/dev/null`) and drives: Linear install + workspace key, `created` →
 PR + response + link, the VM process tree (node PID 1 → tini → runner, no
 zombies), git-proxy policy probes from inside the VM (`! [remote rejected]`
-report-status), `prompted` (same VM), `stop`, idle cleanup
-(`SESSION_IDLE_SECONDS=45`), the HTTP integration (auth request → personal key
-→ resume), Linear label enrichment in the queue consumer (fake `issueLabels`),
-the hard deadline (`SESSION_MAX_SECONDS=100` + the fake Anthropic long-turn
-trigger `[[fake:long-turn]]`), per-tenant concurrency and slot release, and the
-cron sweeper reaping an orphan VM (triggered through
+report-status), `prompted` (same VM), keepalives (`SESSION_KEEPALIVE_SECONDS=10`)
+incl. Floci suspend → auto-resume by the next ping and → explicit ResumeMicrovm
+on a prompt, `stop`, idle cleanup (`SESSION_IDLE_SECONDS=60`, keepalives do not
+reset it), VM lost (`docker kill` → 3 failed keepalives → failed → re-provision),
+platform termination (Floci TerminateMicrovm → failed at the next keepalive),
+the HTTP integration (auth request → personal key → resume), Linear label
+enrichment in the queue consumer (fake `issueLabels`), the hard deadline
+(`SESSION_MAX_SECONDS=110` + the fake Anthropic long-turn trigger
+`[[fake:long-turn]]`), multi-environment routing (`docs`: team `DOCS` /
+`env:docs` → `acme/docs`, seeded with the fake's `POST /__fake/repos`),
+per-tenant concurrency and slot release, Floci enforcing a VM's
+`maximumDurationInSeconds`, and the cron sweeper reaping an orphan VM (triggered through
 workerd's `POST /cdn-cgi/local/scheduled?cron=…`). It ends with
 `alchemy destroy --stage e2e` (local state + Floci only) and removes the
 `floci-microvm-*` containers. Ports 1337 and 4101–4103 must be free.

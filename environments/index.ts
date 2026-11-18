@@ -9,12 +9,15 @@
 import type { RoutingHints } from "@lca/core";
 import type { EnvironmentSpec } from "@lca/runner/Environment";
 import { makeRouter } from "./router.ts";
+import { docsEnvironment } from "./docs/environment.ts";
 import { sampleEnvironment } from "./sample/environment.ts";
 
 export type { EnvironmentSpec } from "@lca/runner/Environment";
 export { makeRouter, normalizeRepository } from "./router.ts";
 export { sampleEnvironment } from "./sample/environment.ts";
 export { SampleAgentVm } from "./sample/vm.ts";
+export { DOCS_SETUP_MARKER, docsEnvironment } from "./docs/environment.ts";
+export { DocsAgentVm } from "./docs/vm.ts";
 /**
  * Example of a snapshot-based environment. Exported for reference but
  * deliberately NOT in `environments` (its `baseImage` ARN is a placeholder).
@@ -24,6 +27,7 @@ export { MonorepoAgentVm } from "./monorepo-snapshot/vm.ts";
 
 export const environments: ReadonlyArray<EnvironmentSpec> = [
   sampleEnvironment,
+  docsEnvironment,
   // monorepoSnapshotEnvironment — example only, see ./monorepo-snapshot
 ];
 

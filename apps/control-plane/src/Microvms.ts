@@ -32,6 +32,8 @@ export interface SessionVmOps {
   /** Mint a data-plane token; returns the request headers to send. */
   readonly authHeaders: (microvmId: string, minutes: number) => Effect.Effect<Record<string, string>, unknown>;
   readonly terminate: (microvmId: string) => Effect.Effect<void, unknown>;
+  /** Resume a SUSPENDED VM (AWS auto-resume reacts only to inbound requests). */
+  readonly resume: (microvmId: string) => Effect.Effect<void, unknown>;
 }
 
 /** What the sweeper needs per environment. */
@@ -45,6 +47,7 @@ export const SessionVmBindings = Layer.mergeAll(
   AWS.Lambda.GetMicrovmHttp,
   AWS.Lambda.CreateAuthTokenHttp,
   AWS.Lambda.TerminateMicrovmHttp,
+  AWS.Lambda.ResumeMicrovmHttp,
 );
 
 export const SweeperVmBindings = Layer.mergeAll(AWS.Lambda.ListMicrovmsHttp, AWS.Lambda.TerminateMicrovmHttp);
@@ -55,6 +58,7 @@ export const bindSessionVmOps = (spec: EnvironmentSpec) =>
     const get = yield* AWS.Lambda.GetMicrovm(spec.image);
     const createAuthToken = yield* AWS.Lambda.CreateAuthToken(spec.image);
     const terminate = yield* AWS.Lambda.TerminateMicrovm(spec.image);
+    const resume = yield* AWS.Lambda.ResumeMicrovm(spec.image);
     const ops: SessionVmOps = {
       run: (request) => run(request).pipe(Effect.map((vm) => ({ microvmId: vm.microvmId, endpoint: vm.endpoint }))),
       state: (microvmId) =>
@@ -68,6 +72,7 @@ export const bindSessionVmOps = (spec: EnvironmentSpec) =>
           allowedPorts: [{ port: RUNNER_PORT }],
         }).pipe(Effect.map(({ authToken }) => AWS.Lambda.microvmAuthHeaders(authToken))),
       terminate: (microvmId) => terminate({ microvmIdentifier: microvmId }).pipe(Effect.asVoid),
+      resume: (microvmId) => resume({ microvmIdentifier: microvmId }).pipe(Effect.asVoid),
     };
     return ops;
   });

@@ -24,6 +24,16 @@ import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { bearer, json, randomId, readParams, redirect, serve, type FakeServer, type ListenOptions } from "./http.ts";
 import { ensureRepo, git, httpBackend, listBranches, repoExists } from "./git.ts";
+import {
+  githubTime,
+  installation as installationJson,
+  privateUser,
+  publicUser,
+  pullRequest,
+  pullRequestSimple,
+  type PullInfo,
+  type UserInfo,
+} from "./github-shapes.ts";
 
 export const DEFAULT_GITHUB_PORT = 4102;
 
@@ -47,6 +57,8 @@ export interface FakePull {
   readonly head: string;
   readonly base: string;
   readonly draft: boolean;
+  readonly headSha: string;
+  readonly baseSha: string;
   state: "open" | "closed";
   readonly html_url: string;
   readonly author: string;
@@ -88,9 +100,32 @@ const REFRESH_TOKEN_TTL_S = 15897600;
 /** Installation tokens are ~520 chars like the real ones now. */
 const longToken = (prefix: string) => `${prefix}${randomId("", 256)}`.slice(0, 520);
 
-const notFound = () => json({ message: "Not Found", documentation_url: "https://docs.github.com/rest" }, 404);
-const unauthorized = (message = "Bad credentials") =>
-  json({ message, documentation_url: "https://docs.github.com/rest" }, 401);
+const DOCS = "https://docs.github.com/rest";
+const notFound = () => json({ message: "Not Found", documentation_url: DOCS, status: "404" }, 404);
+const unauthorized = (message = "Bad credentials") => json({ message, documentation_url: DOCS, status: "401" }, 401);
+const forbidden = (message = "Resource not accessible by integration") =>
+  json({ message, documentation_url: DOCS, status: "403" }, 403);
+/** `validation-error` (422): `message` and `documentation_url` are required. */
+const validationFailed = (errors: ReadonlyArray<Record<string, string>>) =>
+  json({ message: "Validation Failed", errors, documentation_url: `${DOCS}/pulls/pulls#create-a-pull-request`, status: "422" }, 422);
+/** OAuth errors as documented (HTTP 200 with `error`, `error_description`, `error_uri`). */
+const oauthError = (error: string, error_description: string, anchor: string) =>
+  json({
+    error,
+    error_description,
+    error_uri: `https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors/#${anchor}`,
+  });
+
+/** `iss` of an App JWT (the app id), without verifying it. */
+const jwtIssuer = (token: string | undefined): number | undefined => {
+  try {
+    const payload = JSON.parse(atob((token ?? "").split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { iss?: unknown };
+    const iss = Number(payload.iss);
+    return Number.isInteger(iss) ? iss : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const looksLikeJwt = (token: string | undefined): boolean => !!token && token.split(".").length === 3;
 
@@ -123,6 +158,13 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
   };
   const ttl = options.installationTokenTtlMs ?? INSTALLATION_TOKEN_TTL;
   const ready = options.seed === false ? Promise.resolve() : ensureRepo(gitRoot, "acme", "sample").then(() => undefined);
+
+  const ownerAccount = (owner: string): UserInfo => ({
+    id: 3000 + installationId(owner),
+    login: owner,
+    type: "Organization",
+  });
+  const userInfo = (): UserInfo => ({ ...state.user, type: "User" });
 
   const installationId = (owner: string) => {
     const key = owner.toLowerCase();
@@ -161,19 +203,21 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     });
   };
 
-  const pullJson = (pr: FakePull, baseUrl: string) => ({
+  const pullInfo = (pr: FakePull): PullInfo => ({
     id: pr.number + 900000,
     number: pr.number,
     state: pr.state,
     title: pr.title,
     body: pr.body,
     draft: pr.draft,
-    html_url: pr.html_url,
-    url: `${baseUrl}/repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`,
-    head: { ref: pr.head, label: `${pr.owner}:${pr.head}` },
-    base: { ref: pr.base, label: `${pr.owner}:${pr.base}` },
-    user: { login: pr.author },
-    created_at: pr.created_at,
+    createdAt: pr.created_at,
+    author:
+      pr.author === state.user.login ? userInfo() : { id: state.botUserId, login: pr.author, type: "Bot", name: null },
+    owner: ownerAccount(pr.owner),
+    repo: pr.repo,
+    repoId: 100000 + installationId(pr.owner),
+    head: { ref: pr.head, sha: pr.headSha },
+    base: { ref: pr.base, sha: pr.baseSha },
   });
 
   const handlePulls = async (request: Request, url: URL, owner: string, repo: string, baseUrl: string) => {
@@ -181,7 +225,7 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if (!issued) return unauthorized();
     if (!repoExists(gitRoot, owner, repo)) return notFound();
     if (!canAccessRepo(issued, owner, repo)) {
-      return json({ message: "Resource not accessible by integration" }, 403);
+      return forbidden();
     }
     const forRepo = state.pulls.filter(
       (p) => p.owner.toLowerCase() === owner.toLowerCase() && p.repo.toLowerCase() === repo.toLowerCase(),
@@ -192,27 +236,30 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       const list = forRepo.filter(
         (p) => (wanted === "all" || p.state === wanted) && (!head || `${p.owner}:${p.head}` === head),
       );
-      return json(list.map((p) => pullJson(p, baseUrl)));
+      return json(list.map((p) => pullRequestSimple(baseUrl, baseUrl, pullInfo(p))));
     }
     let body: Record<string, unknown>;
     try {
       body = (await request.json()) as Record<string, unknown>;
     } catch {
-      return json({ message: "Problems parsing JSON" }, 400);
+      return json({ message: "Problems parsing JSON", documentation_url: DOCS, status: "400" }, 400);
     }
     const title = typeof body["title"] === "string" ? body["title"] : "";
     const head = typeof body["head"] === "string" ? body["head"].replace(/^[^:]+:/, "") : "";
     const base = typeof body["base"] === "string" ? body["base"] : "";
-    if (!title || !head || !base) return json({ message: "Validation Failed", errors: [{ code: "missing_field" }] }, 422);
+    if (!title || !head || !base) {
+      return validationFailed([{ resource: "PullRequest", field: !title ? "title" : !head ? "head" : "base", code: "missing_field" }]);
+    }
     const branches = await listBranches(gitRoot, owner, repo);
-    if (!branches[head] || !branches[base]) {
-      return json({ message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }, 422);
+    const headSha = branches[head];
+    const baseSha = branches[base];
+    if (!headSha || !baseSha) {
+      return validationFailed([{ resource: "PullRequest", field: headSha ? "base" : "head", code: "invalid" }]);
     }
     if (forRepo.some((p) => p.state === "open" && p.head === head)) {
-      return json(
-        { message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: `A pull request already exists for ${owner}:${head}.` }] },
-        422,
-      );
+      return validationFailed([
+        { resource: "PullRequest", code: "custom", message: `A pull request already exists for ${owner}:${head}.` },
+      ]);
     }
     const number = forRepo.reduce((max, p) => Math.max(max, p.number), 0) + 1;
     const pr: FakePull = {
@@ -224,14 +271,18 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       head,
       base,
       draft: body["draft"] === true,
+      headSha,
+      baseSha,
       state: "open",
       html_url: `${baseUrl}/${owner}/${repo}/pull/${number}`,
       author: issued.kind === "user" ? issued.login : "app[bot]",
-      created_at: new Date().toISOString(),
+      created_at: githubTime(Date.now()),
     };
     state.pulls.push(pr);
     console.log(`[fake-github] PR #${number} ${owner}/${repo} ${head} → ${base}: ${title}`);
-    return json(pullJson(pr, baseUrl), 201);
+    return json(pullRequest(baseUrl, baseUrl, pullInfo(pr)), 201, {
+      location: `${baseUrl}/repos/${owner}/${repo}/pulls/${number}`,
+    });
   };
 
   const handleGit = async (request: Request, url: URL) => {
@@ -300,18 +351,22 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if (method === "POST" && path === "/login/oauth/access_token") {
       const params = await readParams(request);
       if (!params["client_id"] || !params["client_secret"]) {
-        return json({ error: "incorrect_client_credentials", error_description: "The client_id and/or client_secret passed are incorrect." });
+        return oauthError(
+          "incorrect_client_credentials",
+          "The client_id and/or client_secret passed are incorrect.",
+          "incorrect-client-credentials",
+        );
       }
       if (params["grant_type"] === "refresh_token") {
         const refresh = params["refresh_token"] ?? "";
         if (!state.refreshTokens.delete(refresh)) {
-          return json({ error: "bad_refresh_token", error_description: "The refresh token passed is incorrect or expired." });
+          return oauthError("bad_refresh_token", "The refresh token passed is incorrect or expired.", "bad-refresh-token");
         }
         return issueUserTokens();
       }
       const code = params["code"] ?? "";
       if (!state.codes.delete(code)) {
-        return json({ error: "bad_verification_code", error_description: "The code passed is incorrect or expired." });
+        return oauthError("bad_verification_code", "The code passed is incorrect or expired.", "bad-verification-code");
       }
       return issueUserTokens();
     }
@@ -321,13 +376,15 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       if (!looksLikeJwt(bearer(request))) return unauthorized("A JSON web token could not be decoded");
       const [, owner = "", repo = ""] = m;
       if (!repoExists(gitRoot, owner, repo)) return notFound();
-      return json({
-        id: installationId(owner),
-        account: { login: owner, type: "Organization" },
-        repository_selection: "all",
-        access_tokens_url: `${baseUrl}/app/installations/${installationId(owner)}/access_tokens`,
-        permissions: { contents: "write", pull_requests: "write", metadata: "read" },
-      });
+      return json(
+        installationJson(baseUrl, baseUrl, {
+          id: installationId(owner),
+          appId: jwtIssuer(bearer(request)) ?? 1,
+          appSlug: "fake-app",
+          account: ownerAccount(owner),
+          permissions: { contents: "write", pull_requests: "write", metadata: "read" },
+        }),
+      );
     }
     if (method === "POST" && (m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path))) {
       if (!looksLikeJwt(bearer(request))) return unauthorized("A JSON web token could not be decoded");
@@ -339,7 +396,7 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
         const text = await request.text();
         if (text) body = JSON.parse(text) as typeof body;
       } catch {
-        return json({ message: "Problems parsing JSON" }, 400);
+        return json({ message: "Problems parsing JSON", documentation_url: DOCS, status: "400" }, 400);
       }
       const repositories = Array.isArray(body.repositories)
         ? body.repositories.filter((r): r is string => typeof r === "string").map((r) => r.toLowerCase())
@@ -350,7 +407,7 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       return json(
         {
           token,
-          expires_at: new Date(expiresAt).toISOString(),
+          expires_at: githubTime(expiresAt),
           permissions: body.permissions ?? { contents: "write", pull_requests: "write" },
           repository_selection: "selected",
         },
@@ -360,13 +417,15 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if (method === "GET" && path === "/user") {
       const issued = validToken(bearer(request));
       if (!issued) return unauthorized();
-      if (issued.kind !== "user") return json({ message: "Resource not accessible by integration" }, 403);
-      return json({ ...state.user, type: "User" });
+      if (issued.kind !== "user") return forbidden();
+      return json(privateUser(baseUrl, baseUrl, userInfo()));
     }
     if (method === "GET" && (m = /^\/users\/([^/]+)$/.exec(path))) {
       const login = decodeURIComponent(m[1] ?? "");
-      if (login.endsWith("[bot]")) return json({ id: state.botUserId, login, type: "Bot" });
-      if (login === state.user.login) return json({ ...state.user, type: "User" });
+      if (login.endsWith("[bot]")) {
+        return json(publicUser(baseUrl, baseUrl, { id: state.botUserId, login, type: "Bot", name: null }));
+      }
+      if (login === state.user.login) return json(publicUser(baseUrl, baseUrl, userInfo()));
       return notFound();
     }
     if ((m = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(path)) && (method === "GET" || method === "POST")) {
