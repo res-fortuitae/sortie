@@ -16,6 +16,9 @@
       "path": "../../packages/core"
     },
     {
+      "path": "../../packages/runner"
+    },
+    {
       "path": "../../packages/integration-linear"
     },
     {

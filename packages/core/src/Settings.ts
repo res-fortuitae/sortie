@@ -29,6 +29,13 @@ const url = (name: string, fallback: string) =>
 export const SettingsConfig = Config.all({
   encryptionKey: Config.Redacted("ENCRYPTION_KEY"),
   publicUrl: Config.String("PUBLIC_URL").pipe(Config.option),
+  /**
+   * Origin the MicroVM uses to reach the Worker (control WebSocket, git and
+   * LLM proxies). Locally the VM runs in a Floci Docker container, so this is
+   * `http://host.docker.internal:<worker dev port>`. Defaults to the origin
+   * the webhook arrived on.
+   */
+  vmPublicUrl: Config.String("VM_PUBLIC_URL").pipe(Config.option),
 
   linear: Config.all({
     clientId: Config.String("LINEAR_CLIENT_ID"),

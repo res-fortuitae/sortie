@@ -1,0 +1,38 @@
+/**
+ * The environment registry and router.
+ *
+ * This entry is safe to import from the control plane (Worker/DOs): it only
+ * references image CLASSES. The image Layers (which carry the in-VM runner
+ * program) live in `@lca/environments/images` — provide
+ * `EnvironmentImagesLive` on the alchemy stack, not in the Worker.
+ */
+import type { RoutingHints } from "@lca/core";
+import type { EnvironmentSpec } from "@lca/runner/Environment";
+import { makeRouter } from "./router.ts";
+import { sampleEnvironment } from "./sample/environment.ts";
+
+export type { EnvironmentSpec } from "@lca/runner/Environment";
+export { makeRouter, normalizeRepository } from "./router.ts";
+export { sampleEnvironment } from "./sample/environment.ts";
+export { SampleAgentVm } from "./sample/vm.ts";
+/**
+ * Example of a snapshot-based environment. Exported for reference but
+ * deliberately NOT in `environments` (its `baseImage` ARN is a placeholder).
+ */
+export { monorepoSnapshotEnvironment } from "./monorepo-snapshot/environment.ts";
+export { MonorepoAgentVm } from "./monorepo-snapshot/vm.ts";
+
+export const environments: ReadonlyArray<EnvironmentSpec> = [
+  sampleEnvironment,
+  // monorepoSnapshotEnvironment — example only, see ./monorepo-snapshot
+];
+
+export const defaultEnvironmentId = "sample";
+
+export const getEnvironment = (id: string): EnvironmentSpec | undefined =>
+  environments.find((env) => env.id === id);
+
+export const routeEnvironment: (hints: RoutingHints) => EnvironmentSpec = makeRouter(
+  environments,
+  defaultEnvironmentId,
+);

@@ -1,0 +1,58 @@
+/**
+ * The integration registry — THE extension point of the control plane.
+ *
+ * Every enabled integration is one line in `enabled` below: its service tag
+ * and its Layer. Adding Slack means writing a `SlackIntegration` package that
+ * implements `@lca/core`'s `Integration` and appending
+ *
+ *   integration(SlackIntegration, layerSlack(settings.slack)),
+ *
+ * Nothing else in the control plane names an integration.
+ */
+import { Integrations, makeIntegrations, TenantTokens } from "@lca/core";
+import type { InstallFlow, Integration, Settings } from "@lca/core";
+import { HttpIntegration, layerHttp } from "@lca/integration-http";
+import { layerLinear, LinearIntegration } from "@lca/integration-linear";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
+import { layerTenantTokens, type TenantLookup } from "./Tokens.ts";
+
+type Deps = HttpClient.HttpClient | TenantTokens;
+
+/** Build one integration's Layer and pull its `Integration` out of it. */
+const integration = <I>(
+  tag: Context.Key<I, Integration>,
+  layer: Layer.Layer<I, never, Deps>,
+): Effect.Effect<Integration, never, Deps | Scope.Scope> =>
+  Layer.build(layer).pipe(Effect.map((context) => Context.get(context, tag)));
+
+const enabled = (settings: Settings) => [
+  integration(LinearIntegration, layerLinear(settings.linear)),
+  integration(HttpIntegration, layerHttp(settings.http)),
+];
+
+/**
+ * Provides the `Integrations` registry and `TenantTokens` (TenantDO-backed,
+ * refreshing through each integration's `install.refresh`).
+ */
+export const IntegrationsLive = (
+  settings: Settings,
+  tenants: TenantLookup,
+): Layer.Layer<Integrations | TenantTokens, never, HttpClient.HttpClient> => {
+  // Integrations depend on TenantTokens, and TenantTokens refreshes through
+  // the integrations' install flows: break the cycle with a late-bound map.
+  const installs = new Map<string, InstallFlow>();
+  const tokens = layerTenantTokens(tenants, (source) => installs.get(source));
+  const registry = Layer.effect(
+    Integrations,
+    Effect.gen(function* () {
+      const all = yield* Effect.all(enabled(settings));
+      for (const i of all) if (i.install) installs.set(i.id, i.install);
+      return makeIntegrations(all);
+    }),
+  ).pipe(Layer.provide(tokens));
+  return Layer.merge(registry, tokens);
+};

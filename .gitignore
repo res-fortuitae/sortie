@@ -4,3 +4,4 @@ node_modules
 *.pem
 .tsbuild
 *.tsbuildinfo
+.fakes

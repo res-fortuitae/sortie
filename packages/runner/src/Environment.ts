@@ -5,6 +5,24 @@
  */
 import type * as AWS from "@alchemy.run/aws";
 import type { RepoRef } from "@lca/core";
+import type * as Effect from "effect/Effect";
+
+/**
+ * What `AWS.Lambda.RunMicrovm(image)` (and the other per-image bindings)
+ * accept: the image CLASS declared with
+ * `class X extends AWS.Lambda.MicrovmImage<X>()("X") {}`. The class itself is
+ * an `Effect` yielding the `MicrovmImage` resource (requiring the AWS
+ * providers), which the binding resolves — see `BindParameters` in
+ * `alchemy/Binding`. Each image's `.make(...)` Layer must be provided on the
+ * stack (`EnvironmentImagesLive`).
+ */
+export type EnvironmentImage = Effect.Effect<
+  AWS.Lambda.MicrovmImage,
+  never,
+  AWS.Lambda.MicrovmImage["Providers"]
+> & {
+  readonly LogicalId: string;
+};
 
 export interface EnvironmentLimits {
   readonly maxSessionSeconds?: number;
@@ -26,7 +44,7 @@ export interface EnvironmentSpec {
   readonly id: string;
   readonly description: string;
   /** The MicroVM image class (declared with `AWS.Lambda.MicrovmImage<Self>()(…)`). */
-  readonly image: AWS.Lambda.MicrovmImage;
+  readonly image: EnvironmentImage;
   readonly repo: RepoRef;
   /** Path inside the VM where the repo lives (pre-baked or cloned on start). */
   readonly workdir: string;

@@ -16,6 +16,7 @@
     "@lca/integration-linear": "workspace:*",
     "@lca/integration-http": "workspace:*",
     "@lca/github": "workspace:*",
-    "@lca/environments": "workspace:*"
+    "@lca/environments": "workspace:*",
+    "@lca/runner": "workspace:*"
   }
 }

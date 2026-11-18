@@ -29,6 +29,7 @@
         "@lca/github": "workspace:*",
         "@lca/integration-http": "workspace:*",
         "@lca/integration-linear": "workspace:*",
+        "@lca/runner": "workspace:*",
         "alchemy": "2.0.0-beta.87",
         "effect": "^4.1.4",
       },
@@ -38,6 +39,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@lca/core": "workspace:*",
+        "@lca/github": "workspace:*",
         "effect": "^4.1.4",
       },
     },

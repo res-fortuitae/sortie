@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "effect": "^4.1.4",
-    "@lca/core": "workspace:*"
+    "@lca/core": "workspace:*",
+    "@lca/github": "workspace:*"
   }
 }

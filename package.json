@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "alchemy dev",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.stack.json",
     "test": "bun test",
     "fakes": "bun run apps/fakes/src/main.ts"
   },
