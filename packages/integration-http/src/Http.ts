@@ -2,11 +2,11 @@
  * A generic signed HTTP/JSON integration. Proves the `Integration` seam and
  * drives tests/scripts without Linear.
  *
- * Signing (both directions): `x-lca-timestamp: <ms>` and
- * `x-lca-signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
+ * Signing (both directions): `x-sortie-timestamp: <ms>` and
+ * `x-sortie-signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
  */
-import { Crypto, IntegrationError, InvalidWebhook, Requester, RoutingHints, Task } from "@lca/core";
-import type { InboundEvent, InboundRequest, Integration, Reporter, ReporterContext, Settings } from "@lca/core";
+import { Crypto, IntegrationError, InvalidWebhook, Requester, RoutingHints, Task } from "@sortie/core";
+import type { InboundEvent, InboundRequest, Integration, Reporter, ReporterContext, Settings } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -18,8 +18,8 @@ import * as Schema from "effect/Schema";
 
 export const SOURCE = "http";
 export const MAX_SKEW_MS = 5 * 60_000;
-export const TIMESTAMP_HEADER = "x-lca-timestamp";
-export const SIGNATURE_HEADER = "x-lca-signature";
+export const TIMESTAMP_HEADER = "x-sortie-timestamp";
+export const SIGNATURE_HEADER = "x-sortie-signature";
 export const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
 
 export class HttpIntegration extends Context.Service<HttpIntegration, Integration>()("HttpIntegration") {}
@@ -91,7 +91,7 @@ export type HttpCallbackBody = typeof HttpCallbackBody.Type;
 // Signing
 // ---------------------------------------------------------------------------
 
-/** The `x-lca-signature` header value for `body` sent at `timestampMs`. */
+/** The `x-sortie-signature` header value for `body` sent at `timestampMs`. */
 export const signHttpRequest = (secret: string, body: string, timestampMs: number): Effect.Effect<string> =>
   Crypto.hmacSha256Hex(secret, `${timestampMs}.${body}`).pipe(Effect.map((hex) => `sha256=${hex}`));
 

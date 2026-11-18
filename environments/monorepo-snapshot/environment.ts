@@ -1,4 +1,4 @@
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import { MonorepoAgentVm } from "./vm.ts";
 
 /**

@@ -12,10 +12,10 @@
  * (retried up to 3 times). Cron `*\/5 * * * *`: the MicroVM sweeper.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { InboundEvent, Integrations, loadSettings, QueueMessage, sessionKey } from "@lca/core";
-import type { InboundRequest } from "@lca/core";
-import { environments } from "@lca/environments";
-import { GitHub } from "@lca/github";
+import { InboundEvent, Integrations, loadSettings, QueueMessage, sessionKey } from "@sortie/core";
+import type { InboundRequest } from "@sortie/core";
+import { environments } from "@sortie/environments";
+import { GitHub } from "@sortie/github";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";

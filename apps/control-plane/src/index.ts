@@ -1,6 +1,6 @@
 /**
  * Pure building blocks of the control plane. The Worker itself (and its
- * Durable Objects) is imported from `@lca/control-plane/Worker` by
+ * Durable Objects) is imported from `@sortie/control-plane/Worker` by
  * `alchemy.run.ts`; nothing here pulls in the Cloudflare runtime.
  */
 export * as GitPolicy from "./GitPolicy.ts";

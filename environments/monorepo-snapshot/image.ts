@@ -14,7 +14,7 @@
  * present locally — the runner then simply clones the repo into the workdir.
  */
 import * as AWS from "@alchemy.run/aws";
-import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@lca/runner";
+import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@sortie/runner";
 import * as Effect from "effect/Effect";
 import { MonorepoAgentVm } from "./vm.ts";
 
@@ -37,7 +37,7 @@ export default MonorepoAgentVm.make(
         buildRole,
         baseImage: MONOREPO_BASE_IMAGE_ARN,
         memoryMiB: 8192,
-        description: "lca monorepo agent environment (snapshot-based)",
+        description: "sortie monorepo agent environment (snapshot-based)",
       }),
     ),
   ),

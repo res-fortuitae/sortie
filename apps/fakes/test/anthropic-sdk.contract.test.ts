@@ -33,7 +33,7 @@ const proxy = (await import(
   new URL("../../control-plane/src/LlmProxy.ts", import.meta.url).href
 )) as LlmProxyModule;
 
-const SESSION_TOKEN = "lca_session_bearer";
+const SESSION_TOKEN = "sortie_session_bearer";
 const REAL_KEY = "sk-ant-real-key";
 const BETA = "fine-grained-tool-streaming-2025-05-14";
 

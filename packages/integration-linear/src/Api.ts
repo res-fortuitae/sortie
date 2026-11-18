@@ -1,8 +1,8 @@
 /**
  * Thin Linear API client: GraphQL calls and the OAuth token endpoint.
  */
-import { IntegrationError } from "@lca/core";
-import type { OAuthGrant } from "@lca/core";
+import { IntegrationError } from "@sortie/core";
+import type { OAuthGrant } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";

@@ -4,7 +4,7 @@
  * stack through `../images.ts`.
  */
 import * as AWS from "@alchemy.run/aws";
-import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@lca/runner";
+import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@sortie/runner";
 import * as Effect from "effect/Effect";
 import { DocsAgentVm } from "./vm.ts";
 
@@ -30,7 +30,7 @@ export default DocsAgentVm.make(
         buildRole,
         memoryMiB: 1024,
         dockerfile: DOCS_DOCKERFILE,
-        description: "lca docs agent environment (acme/docs)",
+        description: "sortie docs agent environment (acme/docs)",
       }),
     ),
   ),

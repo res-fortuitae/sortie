@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Crypto } from "@lca/core";
-import type { InboundEvent, Integration, SessionStarted } from "@lca/core";
+import { Crypto } from "@sortie/core";
+import type { InboundEvent, Integration, SessionStarted } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -41,7 +41,7 @@ const signed = async (payload: unknown, options: { timestamp?: number; secret?: 
   return {
     method: "POST",
     url: new URL("http://worker.test/hooks/http"),
-    headers: new Headers({ "x-lca-timestamp": String(timestamp), "x-lca-signature": signature }),
+    headers: new Headers({ "x-sortie-timestamp": String(timestamp), "x-sortie-signature": signature }),
     body,
   };
 };
@@ -100,7 +100,7 @@ describe("signature", () => {
 
   test("rejects missing headers", async () => {
     const request = await signed(start);
-    request.headers.delete("x-lca-timestamp");
+    request.headers.delete("x-sortie-timestamp");
     expect(await runErr((h) => h.decode(request))).toMatchObject({ _tag: "InvalidWebhook" });
   });
 

@@ -1,5 +1,5 @@
-import type { RoutingHints } from "@lca/core";
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { RoutingHints } from "@sortie/core";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 
 const norm = (s: string) => s.trim().toLowerCase();
 

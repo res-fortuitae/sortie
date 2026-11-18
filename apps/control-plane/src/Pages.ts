@@ -11,8 +11,8 @@
  * Saving a credential for a session that waits on one (`sessionKey` claim)
  * resumes it.
  */
-import type { Integrations, Settings } from "@lca/core";
-import type { GitHub } from "@lca/github";
+import type { Integrations, Settings } from "@sortie/core";
+import type { GitHub } from "@sortie/github";
 import * as Effect from "effect/Effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -162,7 +162,7 @@ ${workspaceKeyForm(adminToken, id, status)}`,
       const link = yield* githubLinkUrl(claims);
       const github = status.github;
       return respond(
-        "Coding agent settings",
+        "Sortie settings",
         html`${notice ?? false}
 <form method="post" action="/settings">
   <input type="hidden" name="t" value="${token}" />

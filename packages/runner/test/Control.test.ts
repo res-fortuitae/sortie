@@ -1,4 +1,4 @@
-import type { ControlCommand, RunnerEvent } from "@lca/core";
+import type { ControlCommand, RunnerEvent } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";

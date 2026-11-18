@@ -16,8 +16,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { Crypto, TenantTokens } from "@lca/core";
-import type { InboundEvent, Integration, Reporter, Settings } from "@lca/core";
+import { Crypto, TenantTokens } from "@sortie/core";
+import type { InboundEvent, Integration, Reporter, Settings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";

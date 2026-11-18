@@ -1,4 +1,4 @@
-import { Limits } from "@lca/core";
+import { Limits } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import {
   accrueCost,
@@ -156,7 +156,7 @@ describe("VM wiring", () => {
   });
 
   test("linked users author commits; otherwise the bot with a co-author", () => {
-    const bot = { name: "lca-agent[bot]", email: "1+lca-agent[bot]@users.noreply.github.com" };
+    const bot = { name: "sortie-agent[bot]", email: "1+sortie-agent[bot]@users.noreply.github.com" };
     const requester = { id: "u1", name: "Ada", email: "ada@example.com" };
     expect(
       gitIdentity({ linked: { id: 7, login: "ada", noreplyEmail: "7+ada@users.noreply.github.com" }, bot, requester }),

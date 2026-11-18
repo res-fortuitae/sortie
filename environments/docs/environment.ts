@@ -1,8 +1,8 @@
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import { DocsAgentVm } from "./vm.ts";
 
 /** Marker the setup command writes (outside the repo, so it is never committed). */
-export const DOCS_SETUP_MARKER = "/tmp/lca-setup-docs.marker";
+export const DOCS_SETUP_MARKER = "/tmp/sortie-setup-docs.marker";
 
 /**
  * The documentation repository (`acme/docs`): a lighter Node-only image.

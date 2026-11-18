@@ -1,5 +1,5 @@
 /**
- * Fake GitHub: the REST + OAuth endpoints `@lca/github` calls, and git
+ * Fake GitHub: the REST + OAuth endpoints `@sortie/github` calls, and git
  * smart-HTTP over real bare repositories (`git http-backend`). One base URL
  * serves as apiUrl, webUrl and gitUrl.
  *

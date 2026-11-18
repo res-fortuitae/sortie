@@ -3,7 +3,7 @@
  * Each token is bound to a `purpose`, so an install `state` can never be
  * replayed as a settings link and vice versa.
  */
-import { Crypto } from "@lca/core";
+import { Crypto } from "@sortie/core";
 import * as Effect from "effect/Effect";
 
 export const SETTINGS_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;

@@ -9,7 +9,7 @@
  * each Durable Object still implements its interface.
  */
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { tenantKey } from "@lca/core";
+import { tenantKey } from "@sortie/core";
 import type * as Effect from "effect/Effect";
 import type RegistryDO from "./RegistryDO.ts";
 import { REGISTRY_NAME } from "./RegistryDO.ts";

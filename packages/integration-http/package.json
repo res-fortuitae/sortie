@@ -1,5 +1,5 @@
 {
-  "name": "@lca/integration-http",
+  "name": "@sortie/integration-http",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,6 +9,6 @@
   },
   "dependencies": {
     "effect": "^4.1.4",
-    "@lca/core": "workspace:*"
+    "@sortie/core": "workspace:*"
   }
 }

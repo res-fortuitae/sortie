@@ -8,9 +8,9 @@
  * this serialization is what keeps two Durable Objects from burning the same
  * token.
  */
-import { IntegrationError, tenantKey, TenantTokens } from "@lca/core";
-import type { InstallFlow, OAuthGrant } from "@lca/core";
-import type { GitHub } from "@lca/github";
+import { IntegrationError, tenantKey, TenantTokens } from "@sortie/core";
+import type { InstallFlow, OAuthGrant } from "@sortie/core";
+import type { GitHub } from "@sortie/github";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

@@ -6,7 +6,7 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
-import type { OAuthGrant } from "@lca/core";
+import type { OAuthGrant } from "@sortie/core";
 
 export class GitHubError extends Data.TaggedError("GitHubError")<{
   readonly operation: string;

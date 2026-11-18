@@ -4,7 +4,7 @@
  * on an existing MicroVM snapshot via `baseImage`) plus routing rules.
  */
 import type * as AWS from "@alchemy.run/aws";
-import type { RepoRef } from "@lca/core";
+import type { RepoRef } from "@sortie/core";
 import type * as Effect from "effect/Effect";
 
 /**

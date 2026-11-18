@@ -6,7 +6,7 @@
  * modules (token refresh, proxies, pages) depend only on these interfaces,
  * which keeps them testable with in-memory fakes.
  */
-import type { InboundEvent, OAuthGrant } from "@lca/core";
+import type { InboundEvent, OAuthGrant } from "@sortie/core";
 import type * as Effect from "effect/Effect";
 
 // ---------------------------------------------------------------------------

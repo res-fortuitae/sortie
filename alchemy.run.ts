@@ -9,14 +9,14 @@
  */
 import * as AWS from "@alchemy.run/aws";
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import ControlPlane from "@lca/control-plane/Worker";
-import { EnvironmentImagesLive } from "@lca/environments/images";
+import ControlPlane from "@sortie/control-plane/Worker";
+import { EnvironmentImagesLive } from "@sortie/environments/images";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 export default Alchemy.Stack(
-  "LinearCodingAgent",
+  "Sortie",
   {
     providers: Layer.mergeAll(AWS.providers(), Cloudflare.providers()),
     state: Alchemy.localState(),

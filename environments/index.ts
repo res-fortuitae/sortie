@@ -3,16 +3,16 @@
  *
  * This entry is safe to import from the control plane (Worker/DOs): it only
  * references image CLASSES. The image Layers (which carry the in-VM runner
- * program) live in `@lca/environments/images` — provide
+ * program) live in `@sortie/environments/images` — provide
  * `EnvironmentImagesLive` on the alchemy stack, not in the Worker.
  */
-import type { RoutingHints } from "@lca/core";
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { RoutingHints } from "@sortie/core";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import { makeRouter } from "./router.ts";
 import { docsEnvironment } from "./docs/environment.ts";
 import { sampleEnvironment } from "./sample/environment.ts";
 
-export type { EnvironmentSpec } from "@lca/runner/Environment";
+export type { EnvironmentSpec } from "@sortie/runner/Environment";
 export { makeRouter, normalizeRepository } from "./router.ts";
 export { sampleEnvironment } from "./sample/environment.ts";
 export { SampleAgentVm } from "./sample/vm.ts";

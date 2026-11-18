@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
-import { Crypto } from "@lca/core";
+import { Crypto } from "@sortie/core";
 import {
   buildAgentSessionEvent,
   git,

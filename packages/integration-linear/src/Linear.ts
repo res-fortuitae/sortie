@@ -1,5 +1,5 @@
-import { IntegrationError, TenantTokens } from "@lca/core";
-import type { InstallFlow, Integration, Reporter, ReporterContext, SessionStarted, Settings } from "@lca/core";
+import { IntegrationError, TenantTokens } from "@sortie/core";
+import type { InstallFlow, Integration, Reporter, ReporterContext, SessionStarted, Settings } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";

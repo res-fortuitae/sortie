@@ -12,7 +12,7 @@
  * them (`FakeLinearState.issueLabels`).
  */
 import * as Effect from "effect/Effect";
-import { Crypto } from "@lca/core";
+import { Crypto } from "@sortie/core";
 import { randomId } from "./http.ts";
 
 export type WebhookAction = "created" | "prompted" | "stop";

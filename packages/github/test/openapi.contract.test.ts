@@ -4,7 +4,7 @@
  * `fixtures/github-openapi.subset.json`, produced by
  * `scripts/extract-openapi.ts` with the `X-GitHub-Api-Version` we send applied).
  *
- * 1. Every request `@lca/github` sends (captured by an in-memory HttpClient) is
+ * 1. Every request `@sortie/github` sends (captured by an in-memory HttpClient) is
  *    matched to a documented operation and checked: method, path params, query
  *    params (declared + schema-valid), required headers, JSON body against the
  *    operation's `requestBody` schema.
@@ -169,7 +169,7 @@ describe("vendored description", () => {
   });
 });
 
-describe("requests @lca/github sends", () => {
+describe("requests @sortie/github sends", () => {
   test("every request is a documented operation with valid params, headers and body", async () => {
     const { captured } = await exerciseAll(
       "response-with-public-and-private-profile-information",

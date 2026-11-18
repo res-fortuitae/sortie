@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
-import type { OAuthGrant } from "@lca/core";
+import type { OAuthGrant } from "@sortie/core";
 import { GitHub, GitHubError, type GitHubSettings, type GitHubUser, type PullRequest, type RepoCoordinates } from "./GitHub.ts";
 import { importAppKey, signAppJwt } from "./Jwt.ts";
 
@@ -58,7 +58,7 @@ export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never
       const apiUrl = trimSlash(settings.apiUrl);
       const webUrl = trimSlash(settings.webUrl);
       const gitUrl = trimSlash(settings.gitUrl);
-      const userAgent = `lca-github-app/${settings.appSlug}`;
+      const userAgent = `sortie-github-app/${settings.appSlug}`;
 
       // --- low-level request helper -------------------------------------
       const send = <S extends Schema.Constraint>(

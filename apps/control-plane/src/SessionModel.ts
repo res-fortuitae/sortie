@@ -3,9 +3,9 @@
  * makes about it: status transitions, timers (alarm computation), branch
  * naming, prompts and the `StartRequest` sent to the runner.
  */
-import { Limits } from "@lca/core";
-import type { ControlCommand, Requester, RoutingHints, StartRequest, Task } from "@lca/core";
-import type { EnvironmentLimits } from "@lca/runner/Environment";
+import { Limits } from "@sortie/core";
+import type { ControlCommand, Requester, RoutingHints, StartRequest, Task } from "@sortie/core";
+import type { EnvironmentLimits } from "@sortie/runner/Environment";
 import type { GitHubIdentity } from "./Rpc.ts";
 
 export type SessionStatus =

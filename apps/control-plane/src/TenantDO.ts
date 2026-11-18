@@ -9,8 +9,8 @@
  * Also coordinates the tenant's concurrency slots and token-refresh leases.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { Crypto, loadSettings } from "@lca/core";
-import type { OAuthGrant } from "@lca/core";
+import { Crypto, loadSettings } from "@sortie/core";
+import type { OAuthGrant } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import type {

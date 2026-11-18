@@ -2,7 +2,7 @@
  * Pure policy for the git smart-HTTP proxy: route parsing, credential
  * extraction, repo scoping and ref-update checks.
  */
-import { PktLine } from "@lca/core";
+import { PktLine } from "@sortie/core";
 
 export type GitOperation = "info-refs" | "upload-pack" | "receive-pack";
 export type GitService = "git-upload-pack" | "git-receive-pack";

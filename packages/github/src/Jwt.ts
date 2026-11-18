@@ -3,7 +3,7 @@
  * workerd, Bun and Node. No `node:crypto`, no `Buffer`.
  */
 import * as Effect from "effect/Effect";
-import { Crypto } from "@lca/core";
+import { Crypto } from "@sortie/core";
 import { GitHubError } from "./GitHub.ts";
 
 const encoder = new TextEncoder();

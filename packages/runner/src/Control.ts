@@ -9,7 +9,7 @@
  * parameter is the fallback for runtimes that ignore it. The server should
  * accept either.
  *
- * Delivery (see `FrameMeta` in @lca/core): every event except `Heartbeat`
+ * Delivery (see `FrameMeta` in @sortie/core): every event except `Heartbeat`
  * carries a `seq` and stays queued until the control plane acknowledges it
  * (`{"_tag":"Ack","ack":n}`), so frames written into a connection that died
  * silently are resent after the reconnect — exactly once, because the DO
@@ -22,7 +22,7 @@
  * (e.g. a network partition): the socket is dropped and redialled with capped
  * exponential backoff with jitter.
  */
-import { ACK_TAG, ControlCommandJson, FrameMetaJson, RunnerEvent, RunnerEventJson, type ControlCommand } from "@lca/core";
+import { ACK_TAG, ControlCommandJson, FrameMetaJson, RunnerEvent, RunnerEventJson, type ControlCommand } from "@sortie/core";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";

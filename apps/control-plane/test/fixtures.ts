@@ -1,4 +1,4 @@
-import type { Link, Reporter } from "@lca/core";
+import type { Link, Reporter } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import { effectiveLimits, type SessionRecord } from "../src/SessionModel.ts";
 

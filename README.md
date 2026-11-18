@@ -1,8 +1,12 @@
-# linear-coding-agent
+# sortie
 
-On-demand coding agent. Delegate (or @mention) the agent on a Linear issue. Every
+On-demand coding agents, started from whichever app your team already uses. Every
 session boots a fresh AWS Lambda MicroVM running the Claude Agent SDK on your repo.
-Progress streams back into Linear, and the result lands as a GitHub PR.
+Progress streams back to the app that started the session, and the result lands as a GitHub PR.
+
+Integrations are Effect Layers. Two ship today: **Linear** (Agents API: delegate or
+@mention the agent on an issue) and a generic **signed HTTP/JSON** adapter. Slack,
+Jira and others plug in the same way.
 
 - **Control plane:** Cloudflare Workers, Queues and Durable Objects.
 - **Infrastructure:** 100% Alchemy v2 (Effect).
@@ -57,7 +61,7 @@ It needs Docker (OrbStack) and free ports 1337 and 4101–4103. It covers:
 
 ## Extending
 
-- **New app (Slack, Jira…):** implement `Integration` from `@lca/core` as a Layer,
+- **New app (Slack, Jira…):** implement `Integration` from `@sortie/core` as a Layer,
   then add one line to `apps/control-plane/src/Integrations.ts`.
 - **New environment / monorepo:** copy `environments/sample/`. Set a Dockerfile, or
   set `baseImage` to an existing MicroVM snapshot. Set the repo, workdir,

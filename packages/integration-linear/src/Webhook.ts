@@ -10,8 +10,8 @@
  * `test/schema.contract.test.ts`. The webhook issue payload carries no labels;
  * `Linear.ts` fetches them with `ISSUE_LABELS_QUERY`.
  */
-import { Crypto, InvalidWebhook } from "@lca/core";
-import type { InboundEvent, InboundRequest, Requester } from "@lca/core";
+import { Crypto, InvalidWebhook } from "@sortie/core";
+import type { InboundEvent, InboundRequest, Requester } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

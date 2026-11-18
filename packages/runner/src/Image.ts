@@ -46,7 +46,7 @@ You are running unattended inside an isolated MicroVM on behalf of a teammate wh
  */
 export const agentToolingDockerfile = (sdkVersion: string = CLAUDE_AGENT_SDK_VERSION): string =>
   [
-    "# --- @lca/runner: agent tooling ---",
+    "# --- @sortie/runner: agent tooling ---",
     "RUN dnf install -y git nodejs24 nodejs24-npm tar gzip && dnf clean all \\",
     '  && (command -v node >/dev/null 2>&1 || ln -sf "$(ls /usr/bin/node-24 /usr/bin/node24 2>/dev/null | head -n1)" /usr/local/bin/node) \\',
     '  && (command -v npm >/dev/null 2>&1 || ln -sf "$(ls /usr/bin/npm-24 /usr/bin/npm24 2>/dev/null | head -n1)" /usr/local/bin/npm) \\',

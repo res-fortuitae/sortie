@@ -1,4 +1,4 @@
-import type { RunnerEvent } from "@lca/core";
+import type { RunnerEvent } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { applyRunnerEvent, type PullRequestRef, type TurnState } from "../src/RunnerEvents.ts";

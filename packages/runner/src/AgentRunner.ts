@@ -95,4 +95,4 @@ export class AgentRunner extends Context.Service<
       options: AgentStartOptions,
     ) => Effect.Effect<AgentSessionHandle, AgentError, Scope.Scope>;
   }
->()("@lca/runner/AgentRunner") {}
+>()("@sortie/runner/AgentRunner") {}

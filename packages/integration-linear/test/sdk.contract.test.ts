@@ -25,8 +25,8 @@ import {
   LinearWebhookClient,
 } from "@linear/sdk/webhooks";
 import type { AgentSessionEventWebhookPayload, LinearWebhookPayload } from "@linear/sdk/webhooks";
-import { TenantTokens } from "@lca/core";
-import type { InboundEvent, Settings } from "@lca/core";
+import { TenantTokens } from "@sortie/core";
+import type { InboundEvent, Settings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";

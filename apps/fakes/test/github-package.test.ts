@@ -1,4 +1,4 @@
-/** The real `@lca/github` layer against the fake GitHub, over fetch. */
+/** The real `@sortie/github` layer against the fake GitHub, over fetch. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { GitHub, layerGitHub } from "@lca/github";
+import { GitHub, layerGitHub } from "@sortie/github";
 import { git, startFakeGitHub, type FakeGitHub } from "../src/index.ts";
 
 let github: FakeGitHub;
@@ -31,10 +31,10 @@ afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-test("@lca/github works end to end against the fake", async () => {
+test("@sortie/github works end to end against the fake", async () => {
   const layer = layerGitHub({
     appId: "1",
-    appSlug: "lca-agent",
+    appSlug: "sortie-agent",
     privateKey,
     clientId: "client",
     clientSecret: "secret",
@@ -82,7 +82,7 @@ test("@lca/github works end to end against the fake", async () => {
 
   expect(result.token).toStartWith("ghs_fake_");
   expect(result.again.token).toBe(result.token);
-  expect(result.bot).toEqual({ name: "lca-agent[bot]", email: "41898282+lca-agent[bot]@users.noreply.github.com" });
+  expect(result.bot).toEqual({ name: "sortie-agent[bot]", email: "41898282+sortie-agent[bot]@users.noreply.github.com" });
   expect(Option.isNone(result.before)).toBe(true);
   expect(result.pr.url).toBe(`${github.url}/acme/sample/pull/1`);
   expect(result.after).toEqual(Option.some(result.pr));

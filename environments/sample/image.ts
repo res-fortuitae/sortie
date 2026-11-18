@@ -6,7 +6,7 @@
  * also be provided on the stack (see `../images.ts`).
  */
 import * as AWS from "@alchemy.run/aws";
-import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@lca/runner";
+import { agentImageProps, ensureSubreaper, makeRunnerProgram } from "@sortie/runner";
 import * as Effect from "effect/Effect";
 import { SampleAgentVm } from "./vm.ts";
 
@@ -36,7 +36,7 @@ export default SampleAgentVm.make(
         buildRole,
         memoryMiB: 2048,
         dockerfile: SAMPLE_DOCKERFILE,
-        description: "lca sample agent environment (acme/sample)",
+        description: "sortie sample agent environment (acme/sample)",
       }),
     ),
   ),

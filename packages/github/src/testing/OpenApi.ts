@@ -2,7 +2,7 @@
  * Test-only helpers: a minimal OpenAPI 3.0 schema validator for the keyword
  * subset present in `test/fixtures/github-openapi.subset.json`, plus operation
  * lookup. Not imported by the runtime package (`src/index.ts`); it lives under
- * `src/` only so `apps/fakes` tests can import it as `@lca/github/testing/OpenApi`.
+ * `src/` only so `apps/fakes` tests can import it as `@sortie/github/testing/OpenApi`.
  *
  * Supported: `$ref` (local), `type` (incl. `integer`), `nullable`, `enum`,
  * `properties`, `required`, `additionalProperties` (boolean | schema), `items`,

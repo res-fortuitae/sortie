@@ -7,7 +7,7 @@
  * failures are logged, never fatal: losing one activity must not kill a
  * session.
  */
-import type { Reporter, RunnerEvent } from "@lca/core";
+import type { Reporter, RunnerEvent } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import { withPullRequest } from "./SessionModel.ts";
 

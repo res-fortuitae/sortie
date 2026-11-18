@@ -1,5 +1,5 @@
 {
-  "name": "@lca/integration-linear",
+  "name": "@sortie/integration-linear",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "effect": "^4.1.4",
-    "@lca/core": "workspace:*"
+    "@sortie/core": "workspace:*"
   },
   "devDependencies": {
     "@linear/sdk": "^102.0.0",

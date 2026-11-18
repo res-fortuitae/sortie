@@ -13,7 +13,7 @@ let root: string;
 let bare: string;
 
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "lca-git-"));
+  root = mkdtempSync(join(tmpdir(), "sortie-git-"));
   bare = join(root, "remote.git");
   sh(root, "init", "-q", "--bare", "-b", "main", bare);
   const seed = join(root, "seed");

@@ -1,7 +1,7 @@
 /**
  * Extracts the slice of GitHub's official REST OpenAPI description
  * (github/rest-api-description, `descriptions/api.github.com/api.github.com.json`)
- * that `@lca/github` and the fake GitHub use, into a small vendored fixture:
+ * that `@sortie/github` and the fake GitHub use, into a small vendored fixture:
  *
  *   bun packages/github/scripts/extract-openapi.ts <path/to/api.github.com.json>
  *

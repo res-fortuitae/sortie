@@ -1,4 +1,4 @@
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import { SampleAgentVm } from "./vm.ts";
 
 /** The default environment: `acme/sample`, served by the local fake GitHub. */

@@ -8,7 +8,7 @@
  * [err]   https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-oauth-app-access-token-request-errors
  *
  * Test-only (not exported from `src/index.ts`); shared by `packages/github`
- * tests and the fake GitHub tests in `apps/fakes` as `@lca/github/testing/OAuthDocs`.
+ * tests and the fake GitHub tests in `apps/fakes` as `@sortie/github/testing/OAuthDocs`.
  */
 
 export const AUTHORIZE_URL = "https://github.com/login/oauth/authorize";

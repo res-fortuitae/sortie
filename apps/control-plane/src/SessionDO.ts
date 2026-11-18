@@ -37,10 +37,10 @@ import {
   RunnerEventJson,
   sessionKey,
   tenantKey,
-} from "@lca/core";
-import type { InboundEvent, Reporter, SessionStarted } from "@lca/core";
-import { environments, routeEnvironment } from "@lca/environments";
-import { GitHub } from "@lca/github";
+} from "@sortie/core";
+import type { InboundEvent, Reporter, SessionStarted } from "@sortie/core";
+import { environments, routeEnvironment } from "@sortie/environments";
+import { GitHub } from "@sortie/github";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

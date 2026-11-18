@@ -147,7 +147,7 @@ const writeEnvFile = async () => {
     "LINEAR_API_URL=http://localhost:4101",
     "LINEAR_AUTHORIZE_URL=http://localhost:4101/oauth/authorize",
     "GITHUB_APP_ID=12345",
-    "GITHUB_APP_SLUG=lca-agent",
+    "GITHUB_APP_SLUG=sortie-agent",
     "GITHUB_CLIENT_ID=fake-github-client",
     "GITHUB_CLIENT_SECRET=fake-github-client-secret",
     "GITHUB_API_URL=http://localhost:4102",
@@ -851,7 +851,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
         const signature = await Effect.runPromise(signHttpRequest(SECRETS.http, body, timestamp));
         return fetch(`${worker}/hooks/http`, {
           method: "POST",
-          headers: { "content-type": "application/json", "x-lca-timestamp": String(timestamp), "x-lca-signature": signature },
+          headers: { "content-type": "application/json", "x-sortie-timestamp": String(timestamp), "x-sortie-signature": signature },
           body,
         });
       };
@@ -1025,7 +1025,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
       const { image, tags, memory } = inspect(vm);
       images.set(s.session, image);
       if (tags) expect(tags.toLowerCase()).toContain("docsagentvm");
-      const probe = await vmShell(vm, "cat /tmp/lca-setup-docs.marker; cd /workspace/docs && git remote get-url origin");
+      const probe = await vmShell(vm, "cat /tmp/sortie-setup-docs.marker; cd /workspace/docs && git remote get-url origin");
       expect(probe).toContain("setup-docs");
       expect(probe).toContain(`/git/linear_${s.session}/acme/docs.git`);
       console.log(`[e2e] ${s.session} → docs: image ${image} [${tags}] memory=${memory}, PR ${pr?.html_url}`);

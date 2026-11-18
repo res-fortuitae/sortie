@@ -1,5 +1,5 @@
 {
-  "name": "@lca/control-plane",
+  "name": "@sortie/control-plane",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,11 +12,11 @@
     "@alchemy.run/aws": "2.0.0-beta.87",
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "alchemy": "2.0.0-beta.87",
-    "@lca/core": "workspace:*",
-    "@lca/integration-linear": "workspace:*",
-    "@lca/integration-http": "workspace:*",
-    "@lca/github": "workspace:*",
-    "@lca/environments": "workspace:*",
-    "@lca/runner": "workspace:*"
+    "@sortie/core": "workspace:*",
+    "@sortie/integration-linear": "workspace:*",
+    "@sortie/integration-http": "workspace:*",
+    "@sortie/github": "workspace:*",
+    "@sortie/environments": "workspace:*",
+    "@sortie/runner": "workspace:*"
   }
 }

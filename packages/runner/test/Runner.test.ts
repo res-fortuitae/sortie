@@ -1,4 +1,4 @@
-import type { RunnerEvent, StartRequest } from "@lca/core";
+import type { RunnerEvent, StartRequest } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

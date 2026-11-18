@@ -22,7 +22,7 @@ describe("Process", () => {
   });
 
   test("interruption kills the whole process group and waits for the child", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "lca-proc-"));
+    const dir = mkdtempSync(join(tmpdir(), "sortie-proc-"));
     try {
       const pids = join(dir, "pids");
       // sh plus a backgrounded grandchild, both recording their pids.

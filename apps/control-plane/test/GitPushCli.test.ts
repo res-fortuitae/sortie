@@ -4,7 +4,7 @@
  * serves a temp bare repo through `git receive-pack --stateless-rpc`. Asserts
  * what `git push` actually prints for refused pushes.
  */
-import type { GitHub } from "@lca/github";
+import type { GitHub } from "@sortie/github";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -73,7 +73,7 @@ const upstreamRef = async (ref: string) =>
   (await git(["--git-dir", bare, "rev-parse", "--verify", "--quiet", ref])).exitCode === 0;
 
 beforeAll(async () => {
-  dir = mkdtempSync(join(tmpdir(), "lca-git-cli-"));
+  dir = mkdtempSync(join(tmpdir(), "sortie-git-cli-"));
   bare = join(dir, "upstream.git");
   work = join(dir, "work");
   for (const args of [

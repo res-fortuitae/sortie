@@ -1,4 +1,4 @@
-import { PktLine } from "@lca/core";
+import { PktLine } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import {
   basicAuthorization,

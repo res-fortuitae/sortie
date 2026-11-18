@@ -32,7 +32,7 @@ export const TINI_URL = `https://github.com/krallin/tini/releases/download/${TIN
 export const TINI_SHA256 = "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9";
 export const TINI_PATH = "/usr/local/bin/tini";
 /** Set on the re-executed child so it never re-executes again. */
-export const UNDER_TINI_ENV = "LCA_UNDER_TINI";
+export const UNDER_TINI_ENV = "SORTIE_UNDER_TINI";
 
 /** Dockerfile lines that install the pinned, checksum-verified static tini. */
 export const tiniDockerfile = (): string =>
@@ -102,7 +102,7 @@ export const ensureSubreaper = (): Promise<void> => {
     child.once("error", (error) => {
       // tini could not start: serve from PID 1 rather than not at all.
       for (const [signal, handler] of handlers) process.off(signal, handler);
-      console.error(`[lca] could not start ${decision.command} (${error.message}); running without a subreaper`);
+      console.error(`[sortie] could not start ${decision.command} (${error.message}); running without a subreaper`);
       resolve();
     });
     child.once("exit", (code, signal) => {

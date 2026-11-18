@@ -1,5 +1,5 @@
 {
-  "name": "@lca/fakes",
+  "name": "@sortie/fakes",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
   },
   "dependencies": {
     "effect": "^4.1.4",
-    "@lca/core": "workspace:*",
-    "@lca/github": "workspace:*"
+    "@sortie/core": "workspace:*",
+    "@sortie/github": "workspace:*"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.10.0",

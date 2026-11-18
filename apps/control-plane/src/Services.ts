@@ -3,8 +3,8 @@
  * the integration registry + `TenantTokens`, the GitHub App client and an
  * `HttpClient` (workerd `fetch`).
  */
-import type { Settings } from "@lca/core";
-import { layerGitHub, type GitHubSettings } from "@lca/github";
+import type { Settings } from "@sortie/core";
+import { layerGitHub, type GitHubSettings } from "@sortie/github";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";

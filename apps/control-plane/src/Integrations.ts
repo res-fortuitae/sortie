@@ -3,16 +3,16 @@
  *
  * Every enabled integration is one line in `enabled` below: its service tag
  * and its Layer. Adding Slack means writing a `SlackIntegration` package that
- * implements `@lca/core`'s `Integration` and appending
+ * implements `@sortie/core`'s `Integration` and appending
  *
  *   integration(SlackIntegration, layerSlack(settings.slack)),
  *
  * Nothing else in the control plane names an integration.
  */
-import { Integrations, makeIntegrations, TenantTokens } from "@lca/core";
-import type { InstallFlow, Integration, Settings } from "@lca/core";
-import { HttpIntegration, layerHttp } from "@lca/integration-http";
-import { layerLinear, LinearIntegration } from "@lca/integration-linear";
+import { Integrations, makeIntegrations, TenantTokens } from "@sortie/core";
+import type { InstallFlow, Integration, Settings } from "@sortie/core";
+import { HttpIntegration, layerHttp } from "@sortie/integration-http";
+import { layerLinear, LinearIntegration } from "@sortie/integration-linear";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";

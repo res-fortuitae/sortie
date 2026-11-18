@@ -7,7 +7,7 @@
  * the Floci emulator.
  */
 import * as AWS from "@alchemy.run/aws";
-import type { EnvironmentSpec } from "@lca/runner/Environment";
+import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

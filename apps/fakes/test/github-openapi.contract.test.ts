@@ -2,14 +2,14 @@
  * The fake GitHub's REST responses validated against GitHub's OFFICIAL REST
  * description (vendored subset `packages/github/test/fixtures/github-openapi.subset.json`,
  * version `X-GitHub-Api-Version: 2026-03-10`), and its OAuth responses against
- * GitHub's documented shapes (`@lca/github/testing/OAuthDocs`).
+ * GitHub's documented shapes (`@sortie/github/testing/OAuthDocs`).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadGitHubOpenApiSubset, validateResponse } from "@lca/github/testing/OpenApi";
-import * as OAuthDocs from "@lca/github/testing/OAuthDocs";
+import { loadGitHubOpenApiSubset, validateResponse } from "@sortie/github/testing/OpenApi";
+import * as OAuthDocs from "@sortie/github/testing/OAuthDocs";
 import { git, startFakeGitHub, type FakeGitHub } from "../src/index.ts";
 
 const doc = await loadGitHubOpenApiSubset();
@@ -122,7 +122,7 @@ describe("fake GitHub REST vs official description", () => {
   });
 
   test("GET /users/{username} (200 public-user for bot and user, 404)", async () => {
-    const bot = await call("GET", `/users/${encodeURIComponent("lca-agent[bot]")}`);
+    const bot = await call("GET", `/users/${encodeURIComponent("sortie-agent[bot]")}`);
     expect(bot.json["type"]).toBe("Bot");
     expect((await call("GET", "/users/octo-fake")).json["user_view_type"]).toBe("public");
     expect((await call("GET", "/users/nobody")).status).toBe(404);

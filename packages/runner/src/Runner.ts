@@ -14,8 +14,8 @@
  * it) and provides its own scope (`Effect.scoped`), so nothing it acquires is
  * tied to the request's scope.
  */
-import type { StartRequest as StartRequestType, RunnerEvent } from "@lca/core";
-import { StartRequest } from "@lca/core";
+import type { StartRequest as StartRequestType, RunnerEvent } from "@sortie/core";
+import { StartRequest } from "@sortie/core";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
@@ -416,7 +416,7 @@ export const handleRequest = (controller: RunnerController) =>
       const result = yield* controller.start(body);
       return HttpServerResponse.jsonUnsafe(result.body, { status: result.status });
     }
-    return HttpServerResponse.text("lca runner: GET /health, POST /start, GET /status", { status: 404 });
+    return HttpServerResponse.text("sortie runner: GET /health, POST /start, GET /status", { status: 404 });
   });
 
 /**

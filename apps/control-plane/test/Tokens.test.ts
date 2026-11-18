@@ -1,4 +1,4 @@
-import type { OAuthGrant } from "@lca/core";
+import type { OAuthGrant } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import type { TenantRpc } from "../src/Rpc.ts";
