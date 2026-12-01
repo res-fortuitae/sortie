@@ -1,6 +1,6 @@
 /**
  * Singleton Durable Object (`REGISTRY_NAME`) listing every live session VM.
- * The cron sweeper compares it with `ListMicrovms` to find orphans.
+ * The cron sweeper compares it with the listed Boat sandboxes to find orphans.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Effect from "effect/Effect";

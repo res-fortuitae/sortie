@@ -1,6 +1,6 @@
 /**
  * Wire protocol between the SessionDO (Cloudflare) and the runner inside the
- * MicroVM (AWS). The DO starts the runner with an HTTPS `POST /start`; the
+ * Boat sandbox. The DO starts the runner with an HTTPS `POST /start`; the
  * runner then dials back over a WebSocket and streams `RunnerEvent`s up while
  * the DO pushes `ControlCommand`s down.
  */

@@ -1,13 +1,14 @@
 /**
  * The cron sweeper's decisions (pure) and its run loop.
  *
- * Every 5 minutes: list each environment's MicroVMs, terminate any VM that
+ * Every 5 minutes: list each environment's Boat sandboxes (by the
+ * `sortie.env` label), delete any sandbox that
  * no session has registered (after a short startup grace) or that is past
  * its registered deadline (plus grace), then let every registered session
  * re-check its own timers (`SessionDO.sweep`).
  */
 import * as Effect from "effect/Effect";
-import type { SweeperVmOps, VmItem } from "./Microvms.ts";
+import type { SandboxItem, SweeperSandboxOps } from "./Sandboxes.ts";
 import type { RegistryEntry, RegistryRpc, SessionRpc } from "./Rpc.ts";
 
 export const SWEEP_CRON = "*/5 * * * *";
@@ -19,25 +20,25 @@ export const STARTUP_GRACE_MS = 2 * 60 * 1000;
 const GONE = new Set(["TERMINATED", "TERMINATING"]);
 
 export interface Verdict {
-  readonly microvmId: string;
+  readonly sandboxId: string;
   readonly reason: "orphan" | "overdue";
   readonly sessionKey?: string;
 }
 
 export const judge = (
-  items: ReadonlyArray<VmItem>,
+  items: ReadonlyArray<SandboxItem>,
   registered: ReadonlyArray<RegistryEntry>,
   now: number,
 ): ReadonlyArray<Verdict> => {
-  const byVm = new Map(registered.map((entry) => [entry.microvmId, entry] as const));
+  const byVm = new Map(registered.map((entry) => [entry.sandboxId, entry] as const));
   const verdicts: Verdict[] = [];
   for (const item of items) {
     if (GONE.has(item.state)) continue;
-    const entry = byVm.get(item.microvmId);
+    const entry = byVm.get(item.sandboxId);
     if (!entry) {
-      if (now - item.startedAt > STARTUP_GRACE_MS) verdicts.push({ microvmId: item.microvmId, reason: "orphan" });
+      if (now - item.startedAt > STARTUP_GRACE_MS) verdicts.push({ sandboxId: item.sandboxId, reason: "orphan" });
     } else if (now > entry.deadline + DEADLINE_GRACE_MS) {
-      verdicts.push({ microvmId: item.microvmId, reason: "overdue", sessionKey: entry.sessionKey });
+      verdicts.push({ sandboxId: item.sandboxId, reason: "overdue", sessionKey: entry.sessionKey });
     }
   }
   return verdicts;
@@ -46,7 +47,7 @@ export const judge = (
 export interface SweepDeps {
   readonly registry: RegistryRpc;
   readonly sessions: (key: string) => SessionRpc;
-  readonly environments: ReadonlyArray<{ readonly id: string; readonly ops: SweeperVmOps }>;
+  readonly environments: ReadonlyArray<{ readonly id: string; readonly ops: SweeperSandboxOps }>;
 }
 
 export const sweep = (deps: SweepDeps) =>
@@ -57,14 +58,14 @@ export const sweep = (deps: SweepDeps) =>
     for (const env of deps.environments) {
       const items = yield* env.ops.list().pipe(
         Effect.catchCause((cause) =>
-          Effect.logError(`sweeper: listing ${env.id} failed`, cause).pipe(Effect.as([] as ReadonlyArray<VmItem>)),
+          Effect.logError(`sweeper: listing ${env.id} failed`, cause).pipe(Effect.as([] as ReadonlyArray<SandboxItem>)),
         ),
       );
       for (const verdict of judge(items, registered.filter((e) => e.envId === env.id), now)) {
-        yield* Effect.logWarning(`sweeper: terminating ${verdict.reason} VM ${verdict.microvmId}`);
-        yield* env.ops.terminate(verdict.microvmId).pipe(
+        yield* Effect.logWarning(`sweeper: terminating ${verdict.reason} VM ${verdict.sandboxId}`);
+        yield* env.ops.terminate(verdict.sandboxId).pipe(
           Effect.tap(() => Effect.sync(() => void terminated++)),
-          Effect.catchCause((cause) => Effect.logError(`sweeper: terminate ${verdict.microvmId} failed`, cause)),
+          Effect.catchCause((cause) => Effect.logError(`sweeper: terminate ${verdict.sandboxId} failed`, cause)),
         );
       }
     }

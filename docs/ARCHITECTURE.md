@@ -1,18 +1,20 @@
 # Architecture
 
 Sortie runs on-demand coding agents. A human starts a session from any
-integration, for example by delegating or @mentioning the agent on a Linear issue. Every session gets a fresh AWS Lambda MicroVM running
-the Claude Agent SDK against the session's repository. Progress streams back
-into the source app, and the work lands as a GitHub pull request. Cloudflare
-(Workers, Queues, Durable Objects) is the control plane. Everything is
-declared with Alchemy v2 (Effect-based) and, for now, runs **only locally**
-under `alchemy dev`:
+integration, for example by delegating or @mentioning the agent on a Linear
+issue. Every session gets a fresh [Boat](https://boat.dev) sandbox (a cloud
+VM) running the Claude Agent SDK against the session's repository. Progress
+streams back into the source app, and the work lands as a GitHub pull request.
+Cloudflare (Workers, Queues, Durable Objects) is the control plane.
+Everything is declared with Alchemy v2 (Effect) — `@alchemy.run/cloudflare`
+and `@alchemy.run/boat` (built on the `@distilled.cloud/boat-dev` SDK) — and,
+for now, runs under `alchemy dev`:
 
 - Worker and DOs run in local workerd.
-- MicroVMs run in the Floci emulator on Docker (OrbStack).
+- Session sandboxes run on Boat, started from per-environment snapshots that
+  `alchemy dev` builds. They reach the local Worker through a public tunnel
+  (`VM_PUBLIC_URL`).
 - Linear, GitHub and Anthropic are faked by `apps/fakes`.
-
-**Nothing is ever deployed.**
 
 ```
 Linear ─webhook─▶ Worker /hooks/:integration ── decode+verify (Integration) ── acknowledge (<10s)
@@ -20,19 +22,19 @@ Linear ─webhook─▶ Worker /hooks/:integration ── decode+verify (Integra
                      └─▶ Queue ─▶ consumer ─▶ SessionDO(name = sessionKey)
                                                ├─ route → Environment (image, repo, limits)
                                                ├─ TenantDO: concurrency slot, model key, GitHub identity
-                                               ├─ RunMicrovm(env.image) → wait RUNNING → CreateAuthToken
-                                               ├─ POST https://<vm>/start  (StartRequest)
+                                               ├─ CreateSandbox(env.snapshot).create → wait RUNNING → start runner (tini) → host port 8080
+                                               ├─ POST https://<port host>/start  (StartRequest, `_port_auth` cookie)
                                                ◀══ runner dials  ws(s)://<worker>/vm/<sessionKey>/ws
                                                │     RunnerEvent ▲   ▼ ControlCommand
                                                ├─ Reporter (Integration) ← maps RunnerEvents to app activities
                                                ├─ on Pushed → GitHub PR (user token if linked, else bot) → addLink
-                                               ├─ alarms: idle (30m) / deadline (4h: Stop → ≤60s grace) / provision timeout → TerminateMicrovm
-                                               └─ alarm: keepalive GET https://<vm>/health every 5m (not activity). On failure GetMicrovm decides:
-                                                    SUSPENDED → ResumeMicrovm + ping again; TERMINATED/FAILED → fail now; else 3 fails → failed.
-                                                    A prompt for a SUSPENDED VM also ResumeMicrovm's it.
+                                               ├─ alarms: idle (30m) / deadline (4h: Stop → ≤60s grace) / provision timeout → delete sandbox
+                                               └─ alarm: keepalive GET https://<port host>/health every 5m (not activity). On failure getSandbox decides:
+                                                    stopped (SUSPENDED) → resume + ping again; deleted/error (TERMINATED/FAILED) → fail now;
+                                                    else 3 fails → failed. A prompt for a stopped sandbox also resumes it.
 Worker /git/<sessionKey>/<owner>/<repo>.git/*  git smart-HTTP proxy (session token → real GitHub token, ref policy)
 Worker /llm/<sessionKey>/v1/*                  Anthropic proxy (session token → real API key, budget accounting)
-Worker cron */5                                sweeper: ListMicrovms per env image, terminate orphans/overdue
+Worker cron */5                                sweeper: list sandboxes per env (label sortie.env), delete orphans/overdue
 ```
 
 ## Packages (bun workspaces, strict TS, Effect 4)
@@ -43,14 +45,15 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
 | `packages/integration-linear` | Linear Agents API integration (webhook verify/decode, issue-label lookup, activities reporter, OAuth install). GraphQL documents, variables and webhook fields are contract-tested against Linear's published schema (`test/fixtures/linear-schema.graphql`). |
 | `packages/integration-http` | Generic signed HTTP/JSON integration (proves the seam; used by tests/scripts). |
 | `packages/github` | GitHub App: JWT (WebCrypto RS256, PKCS#8), installation tokens, user OAuth, PRs. |
-| `packages/runner` | In-VM runner: HTTP `/start`, control WebSocket client, Claude Agent SDK loop, git commit/push. Exposes a helper to declare an environment's MicroVM image. |
-| `environments` (`@sortie/environments`) | One file per environment (Dockerfile or `baseImage` snapshot) + registry and router. |
+| `packages/runner` | In-sandbox runner: HTTP `/start`, control WebSocket client, Claude Agent SDK loop, git commit/push. `main.ts` is its process entry; `Sandbox.ts` holds the sandbox layout, tooling setup commands and start command. |
+| `environments` (`@sortie/environments`) | One folder per environment (its `Boat.Snapshot`: setup commands, optionally on a snapshot saved elsewhere) + registry and router. `runner-bundle.ts` bundles the runner into the snapshots at plan time. |
 | `apps/control-plane` | Cloudflare Worker, SessionDO, TenantDO, RegistryDO, git/LLM proxies, settings pages. |
 | `apps/fakes` | Local fake Linear GraphQL+OAuth, fake GitHub REST+OAuth+git smart-HTTP (real bare repos via `git http-backend`), fake Anthropic Messages API (scripted tool-use, SSE). |
 
 ## Key rules
 
-- **Credentials never enter the VM.** The VM only gets a per-session bearer
+- **Credentials never enter the sandbox.** Sandboxes are created with
+  `noEnv` (none of the Boat account's secrets). The sandbox only gets a per-session bearer
   (`sessionToken`), used for three things:
   - the control WebSocket;
   - the git proxy (HTTP Basic, username `x-access-token`, password = `sessionToken`);
@@ -70,8 +73,8 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
 - **Cleanup has three layers:**
   - the DO terminates the VM when the session ends or on an alarm;
   - the cron sweeper catches orphans;
-  - the AWS `maximumDurationInSeconds` hard cap (DO deadline + 120s, so the
-    DO's graceful stop always runs first).
+  - the Boat `autoStop` hard cap (DO deadline + 120s, so the DO's graceful
+    stop always runs first).
 - **Integrations are Layers.** Adding Slack means writing one
   `Integration` plus one line in `apps/control-plane/src/Integrations.ts`.
 
@@ -93,15 +96,15 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
   jittered backoff. The DO replaces the stale socket ("runner reconnected;
   replacing N stale socket(s); resending M unacknowledged command(s)") and
   flushes any prompts queued while no runner was connected.
-- **Unreachable is not lost.** A VM whose `GetMicrovm` still says RUNNING is
+- **Unreachable is not lost.** A sandbox whose `getSandbox` still says running is
   declared lost only when all of these hold:
   - keepalives have failed 3 times in a row;
   - the failures span at least `min(2 min, ¾ idle)`;
   - no runner frame has arrived since the failures began.
 
   A live runner is always heard from sooner than that, and a lost VM is still
-  reported before idle would reap it. TERMINATED,
-  FAILED or SUSPENDED states are handled immediately (fail, or ResumeMicrovm).
+  reported before idle would reap it. Deleted, errored or stopped sandboxes
+  are handled immediately (fail, or resume).
 
 ## Contract tests (wire shapes checked against official specs/SDKs)
 
@@ -123,43 +126,72 @@ Worker cron */5                                sweeper: ListMicrovms per env ima
   `FetchHttpClient.layer`.
 - Schema: `Schema.Struct`, `Schema.TaggedUnion`, `Schema.decodeUnknownEffect`,
   `Schema.fromJsonString`.
-- Reference implementation of the Worker→DO→MicroVM pattern: the Alchemy repo
-  clone, `examples/cloudflare-microvm-shell`, at
-  `/private/tmp/claude-501/-Users-stvya--t3-scratch-2026-11-17-i-want-you-to-make-78ad16be/1b7009bd-42d0-4be0-8a61-f63cb10c69b4/scratchpad/repo`.
-  Its other examples, under `examples/cloudflare-*`, and its docs, under
-  `website/src/content/docs`, are in the same clone.
 
-## Local end-to-end test
+## Sandboxes (Boat)
+
+- **Snapshots.** Each environment declares two `Boat.Snapshot`s with
+  `agentSnapshot(id, { setup, type, from })` (`environments/snapshot.ts`):
+  - `<Id>Tooling` runs `agentToolingCommands()` (git, tini, Node ≥ 22, the
+    Claude Agent SDK in `/home/user/.sortie/app`) and the environment's own
+    setup, on a fresh sandbox or on `from` (a snapshot saved elsewhere, e.g.
+    a pre-cloned monorepo);
+  - `<Id>Runner` adds the runner bundle at `/home/user/.sortie/app/runner.mjs`.
+  The bundle is built at plan time (`RunnerBundleLive`, provided on the
+  stack only) and travels in the runner layer's setup commands as
+  gzip+base64 chunks with a sha256 check, so only the runner layer is
+  rebuilt when the runner changes, and the Worker never bundles the runner.
+- **Session sandboxes.** `Boat.CreateSandbox(snapshot)` is bound in the
+  Worker and the SessionDO (one scoped Boat key on the Worker host: create,
+  read, stop, resume, exec, host ports, delete-own). Each session sandbox is
+  created with `noEnv`, the environment's size, `autoStop` = deadline + 120s
+  and the labels `sortie.env` / `sortie.session` (alchemy adds
+  `alchemy.stack` / `alchemy.stage` / `alchemy.id`).
+- **Runner.** Once the sandbox is running, the DO starts
+  `exec tini -s -g -- node runner.mjs` as a background command (tini reaps
+  orphans) and hosts port 8080 through Boat; the DO talks to it at
+  `https://<subdomain>-8080.on.boat.dev` with the port's `_port_auth` token.
+- **States.** Boat states map to `PENDING` (init…cloning), `RUNNING` (ready,
+  idle, running), `SUSPENDING`/`SUSPENDED` (archiving/archived — a stop saves
+  the disk; Boat never stops a sandbox for idleness, only at `autoStop`),
+  `FAILED` (error, cancelled) and `TERMINATED` (deleted: 404).
+- **Sweeper.** Lists sandboxes by `sortie.env`. Boat refuses to let the
+  Worker's key delete sandboxes it did not create (another stage's, or ones
+  made by hand); the sweeper logs and skips those.
+
+## End-to-end test
 
 `bun run test:e2e` (`test/e2e.test.ts`) is skipped by a plain `bun test`. It
-starts the fakes in-process and spawns `alchemy dev --stage e2e` with a
-credential-free environment: AWS and Cloudflare variables removed,
-`HOME=.e2e-home`, AWS config files set to `/dev/null`. The env file sets
-`SESSION_IDLE_SECONDS=90`, `SESSION_MAX_SECONDS=130` and
-`SESSION_KEEPALIVE_SECONDS=10`. Steps:
+starts the fakes in-process and spawns `alchemy dev --stage e2e` with an
+isolated environment: AWS, Cloudflare and alchemy variables removed,
+`HOME=.e2e-home`; only `BOAT_API_KEY` / `BOAT_ORG` pass through. Sandboxes
+reach the local Worker through `E2E_VM_PUBLIC_URL` or a `cloudflared` quick
+tunnel it starts. The env file sets `SESSION_IDLE_SECONDS=90`,
+`SESSION_MAX_SECONDS=130` and `SESSION_KEEPALIVE_SECONDS=10`. Steps:
 
-1. Dev identity: workerd + Floci only, and a warning-free VM bundle. An orphan
-   VM and a VM with a 30s AWS-side cap are started directly on Floci.
+1. Dev identity: workerd + Boat, and a warning-free runner bundle. An orphan
+   sandbox and one with a 60s auto-stop are created directly on Boat (with
+   the test's key).
 2. Linear OAuth install through the fake, plus the workspace Anthropic key.
 3. `created` webhook (answered in <1s):
-   - acknowledge thought, VM boot, clone through the git proxy;
+   - acknowledge thought, sandbox boot, clone through the git proxy;
    - Claude Code through the LLM proxy (the workspace key is injected);
    - push, PR, response and session link.
-4. VM process tree: node (PID 1) → tini → runner, with no zombies.
-5. Git policy probed from inside the VM with the session's own bearer:
+4. Sandbox process tree: tini → node (runner), with no zombies under tini.
+5. Git policy probed from inside the sandbox with the session's own bearer:
    `! [remote rejected]` for `main` and for deletes; other repos refused.
-6. `prompted`: a second turn in the same VM, one PR.
-7. Keepalive pings. A Floci `SuspendMicrovm` is auto-resumed by the next ping.
-   A prompt for a suspended VM triggers an explicit `ResumeMicrovm`, and the
-   turn completes.
-8. `stop`: exactly one "Stopped." response, VM terminated, registry empty.
+6. `prompted`: a second turn in the same sandbox, one PR.
+7. Keepalive pings. A Boat stop is resumed by the next keepalive. A prompt
+   for a stopped sandbox triggers an explicit resume, and the turn completes
+   (relies on Boat keeping the machine's memory for ~10 minutes after a stop).
+8. `stop`: exactly one "Stopped." response, sandbox deleted, registry empty.
 9. Idle: fires on schedule despite keepalives. A later prompt re-provisions
    on the same branch.
-10. VM lost (`docker kill`): keepalives fail past the lost window → "Lost contact…",
-    failed, slot and registry freed. A prompt re-provisions and pushes.
-11. Platform termination (Floci `TerminateMicrovm`, as at the AWS hard cap):
-    TERMINATED is seen at the next keepalive and the session fails at once.
-12. Network partition mid-turn (`docker network disconnect`):
+10. VM lost (the runner killed inside the sandbox): keepalives fail past the
+    lost window → "Lost contact…", failed, slot and registry freed. A prompt
+    re-provisions and pushes.
+11. Sandbox deleted outside the control plane: TERMINATED is seen at the next
+    keepalive and the session fails at once.
+12. Network partition mid-turn (Boat network policy `deny`, then `open`):
     - the runner detects the silence and redials;
     - the DO replaces the stale socket and resends the prompt sent during
       the outage;
@@ -170,16 +202,17 @@ credential-free environment: AWS and Cloudflare variables removed,
     resume → PR → stop.
 14. Linear label enrichment in the queue consumer (fake `issueLabels`).
 15. Hard deadline with a long turn (`[[fake:long-turn]]`): Stop → push →
-    time-limit error → VM reaped.
+    time-limit error → sandbox reaped; Boat's `ttlSeconds` is deadline + 120.
 16. Multi-environment routing: team `DOCS` or `env:docs` → `docs` (its own
-    image, `acme/docs` seeded via `POST /__fake/repos`, setup command); ENG →
-    `sample`.
+    snapshot without Bun, `acme/docs` seeded via `POST /__fake/repos`, setup
+    command); ENG → `sample`.
 17. Per-tenant concurrency: a 4th parallel session is refused, and the slots
     come back.
 18. The cron sweeper (triggered with workerd's
-    `POST /cdn-cgi/local/scheduled?cron=…`) reaps the orphan VM, and Floci has
-    terminated the capped VM at its `maximumDurationInSeconds`.
+    `POST /cdn-cgi/local/scheduled?cron=…`) judges the orphan sandbox and does
+    not delete it (not created by the Worker's key); Boat stops the capped
+    sandbox at its auto-stop.
 
-It ends with `alchemy destroy --stage e2e` (local state + Floci only) and
-removes the `floci-microvm-*` containers. Ports 1337 and 4101–4103 must be
-free.
+It ends by deleting the stage's leftover sandboxes (runtime sandboxes are not
+stack resources) and `alchemy destroy --stage e2e` (local state, the stage's
+snapshots and its Boat API key). Ports 1337 and 4101–4103 must be free.

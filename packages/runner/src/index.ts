@@ -3,7 +3,6 @@ export * from "./ClaudeRunner.ts";
 export * from "./Control.ts";
 export * from "./Environment.ts";
 export * from "./Git.ts";
-export * from "./Image.ts";
 export * from "./Process.ts";
 export * from "./Runner.ts";
-export * from "./Subreaper.ts";
+export * from "./Sandbox.ts";

@@ -1,9 +1,8 @@
 /**
- * The in-VM runner program: the `impl` of an environment image's
- * `X.make(props, makeRunnerProgram())`.
+ * The in-sandbox runner program, served by `main.ts` (the process entry in
+ * the Boat sandbox).
  *
- * HTTP (served by the alchemy MicroVM bootstrap on :8080, behind the MicroVM
- * auth-token proxy):
+ * HTTP (on :8080, reached through Boat's token-gated hosted port):
  * - `GET /health`  → `ok`
  * - `POST /start`  → decode `StartRequest`, 202 and run the session in the
  *   background; 409 if a session was already started; 400 on a bad body.
@@ -404,7 +403,7 @@ export interface RunnerProgramOptions {
 export const handleRequest = (controller: RunnerController) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest;
-    const url = new URL(request.url, "http://microvm");
+    const url = new URL(request.url, "http://sandbox");
     if (request.method === "GET" && url.pathname === "/health") {
       return HttpServerResponse.text("ok");
     }
@@ -420,8 +419,8 @@ export const handleRequest = (controller: RunnerController) =>
   });
 
 /**
- * The image `impl`: `X.make(props, makeRunnerProgram())`. One runner process
- * serves exactly one session.
+ * The runner program (served by `main.ts`). One runner process serves
+ * exactly one session.
  */
 export const makeRunnerProgram = (options: RunnerProgramOptions = {}) =>
   Effect.sync(() => {

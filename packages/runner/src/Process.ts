@@ -5,7 +5,7 @@
  * the whole group (so `sh -c` pipelines and their descendants go too) and
  * waits for the direct child to be reaped before the interruption completes —
  * no child outlives its effect, and none is left unreaped. (Orphans of the
- * group are reaped by tini, see `Subreaper.ts`.)
+ * group are reaped by tini, see `runnerStartCommand` in `Sandbox.ts`.)
  */
 import { spawn } from "node:child_process";
 import * as Data from "effect/Data";

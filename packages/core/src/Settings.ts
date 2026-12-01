@@ -10,11 +10,11 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
 export const Limits = {
-  /** Hard MicroVM lifetime (the AWS-side `maximumDurationInSeconds`). */
+  /** Session lifetime per sandbox (the DO deadline; Boat's `autoStop` adds a grace). */
   maxSessionSeconds: 4 * 60 * 60,
-  /** Terminate the VM after this long without runner activity or prompts. */
+  /** Delete the sandbox after this long without runner activity or prompts. */
   idleSeconds: 30 * 60,
-  /** Fail a session whose VM does not become ready within this window. */
+  /** Fail a session whose sandbox does not become ready within this window. */
   provisionTimeoutSeconds: 5 * 60,
   maxBudgetUsd: 20,
   maxTurns: 200,
@@ -30,10 +30,11 @@ export const SettingsConfig = Config.all({
   encryptionKey: Config.Redacted("ENCRYPTION_KEY"),
   publicUrl: Config.String("PUBLIC_URL").pipe(Config.option),
   /**
-   * Origin the MicroVM uses to reach the Worker (control WebSocket, git and
-   * LLM proxies). Locally the VM runs in a Floci Docker container, so this is
-   * `http://host.docker.internal:<worker dev port>`. Defaults to the origin
-   * the webhook arrived on.
+   * Origin the sandbox uses to reach the Worker (control WebSocket, git and
+   * LLM proxies). Boat sandboxes run in the cloud, so under `alchemy dev`
+   * this must be a public URL tunnelled to the local Worker (for example
+   * `cloudflared tunnel --url http://localhost:1337`). Defaults to the
+   * origin the webhook arrived on.
    */
   vmPublicUrl: Config.String("VM_PUBLIC_URL").pipe(Config.option),
 

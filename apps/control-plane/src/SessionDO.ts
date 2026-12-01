@@ -11,13 +11,13 @@
  *
  * Hard deadline: the VM's deadline (VM start + maxSessionSeconds, capped by
  * SESSION_MAX_SECONDS) asks the runner to Stop (it pushes its work), waits
- * at most STOP_GRACE_MS, terminates and reports the time limit. AWS's own
- * `maximumDurationInSeconds` is the deadline + HARD_CAP_GRACE_SECONDS.
+ * at most STOP_GRACE_MS, deletes the sandbox and reports the time limit.
+ * Boat's own `autoStop` is the deadline + HARD_CAP_GRACE_SECONDS.
  *
- * Keepalive: while a VM is live (provisioning/running/stopping) the DO sends
- * `GET https://<endpoint>/health` every KEEPALIVE_INTERVAL_MS so an
- * outbound-only agent turn is never idle-suspended by AWS. It is another
- * timer of the single alarm and is NOT session activity. After
+ * Keepalive: while a VM (Boat sandbox) is live (provisioning/running/
+ * stopping) the DO probes the runner with `GET https://<port host>/health`
+ * through Boat's token-gated hosted port every KEEPALIVE_INTERVAL_MS. It is
+ * another timer of the single alarm and is NOT session activity. After
  * KEEPALIVE_MAX_FAILURES consecutive failures the VM is considered lost: the
  * session reports an error and fails (a later prompt re-provisions).
  *
@@ -55,13 +55,12 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { settingsUrl } from "./Links.ts";
-import { bindSessionVmOps, SessionVmBindings, type SessionVmOps } from "./Microvms.ts";
+import { bindSessionSandboxOps, SandboxBindings, type SessionSandboxOps } from "./Sandboxes.ts";
 import RegistryDO from "./RegistryDO.ts";
 import type { ProxyGrant, SessionSummary } from "./Rpc.ts";
 import { applyRunnerEvent, type PullRequestRef } from "./RunnerEvents.ts";
 import {
   accrueCost,
-  AUTH_TOKEN_MINUTES,
   authExpiresAt,
   authNeedsRefresh,
   branchName,
@@ -80,7 +79,6 @@ import {
   RESTING,
   type SessionRecord,
   type SessionStatus,
-  VM_IDLE_POLICY,
   enqueueCommand,
   isNewRunnerSeq,
   pruneOutbox,
@@ -88,7 +86,8 @@ import {
   vmLost,
   vmLostMessage,
   vmStateVerdict,
-  vmMaximumDurationSeconds,
+  sandboxAutoStopSeconds,
+  HARD_CAP_GRACE_SECONDS,
 } from "./SessionModel.ts";
 import { ControlPlaneServices } from "./Services.ts";
 import { registryStub, tenantLookup } from "./Stubs.ts";
@@ -116,7 +115,7 @@ const noopReporter = (source: string): Reporter => {
 const summarize = (record: SessionRecord): SessionSummary => ({
   sessionKey: record.key,
   status: record.status,
-  microvmId: record.vm?.microvmId ?? null,
+  sandboxId: record.vm?.sandboxId ?? null,
 });
 
 const describe = (cause: unknown): string => {
@@ -141,13 +140,13 @@ class ProvisionAborted extends Error {
 export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
   "SessionDO",
   Effect.gen(function* () {
-    // ── construction phase: settings, sibling objects, MicroVM bindings ──
+    // ── construction phase: settings, sibling objects, Boat sandbox bindings ──
     const settings = yield* loadSettings;
     const state = yield* Cloudflare.DurableObjectState;
     const tenants = tenantLookup(yield* TenantDO);
     const registry = registryStub(yield* RegistryDO);
-    const vmOps = new Map<string, SessionVmOps>();
-    for (const spec of environments) vmOps.set(spec.id, yield* bindSessionVmOps(spec));
+    const vmOps = new Map<string, SessionSandboxOps>();
+    for (const spec of environments) vmOps.set(spec.id, yield* bindSessionSandboxOps(spec));
     const specs = new Map(environments.map((spec) => [spec.id, spec] as const));
 
     const services = ControlPlaneServices(settings, tenants);
@@ -205,17 +204,17 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
       const publicBase = (record: SessionRecord) => Option.getOrElse(settings.publicUrl, () => record.origin);
       const vmOrigin = (record: SessionRecord) => Option.getOrElse(settings.vmPublicUrl, () => record.origin);
 
-      // ── data-plane auth: cached per VM (memory only), re-minted ahead of expiry ──
+      // ── data-plane auth: Boat port token, cached per sandbox (memory only), refetched ahead of expiry ──
 
       let vmAuth: (CachedAuth & { readonly headers: Record<string, string> }) | null = null;
 
-      const authHeadersFor = (ops: SessionVmOps, microvmId: string) =>
+      const authHeadersFor = (ops: SessionSandboxOps, sandboxId: string) =>
         Effect.gen(function* () {
           const cached = vmAuth;
-          if (cached && !authNeedsRefresh(cached, microvmId, Date.now())) return cached.headers;
+          if (cached && !authNeedsRefresh(cached, sandboxId, Date.now())) return cached.headers;
           const mintedAt = Date.now();
-          const headers = yield* ops.authHeaders(microvmId, AUTH_TOKEN_MINUTES);
-          vmAuth = { microvmId, expiresAt: authExpiresAt(mintedAt), headers };
+          const headers = yield* ops.authHeaders(sandboxId);
+          vmAuth = { sandboxId, expiresAt: authExpiresAt(mintedAt), headers };
           return headers;
         });
 
@@ -271,8 +270,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             const ops = vmOps.get(record.envId);
             if (ops) {
               yield* ops
-                .terminate(record.vm.microvmId)
-                .pipe(Effect.catchCause((cause) => Effect.logError(`terminate ${record.vm?.microvmId} failed`, cause)));
+                .terminate(record.vm.sandboxId)
+                .pipe(Effect.catchCause((cause) => Effect.logError(`terminate ${record.vm?.sandboxId} failed`, cause)));
             }
           }
           yield* registry.unregister(record.key).pipe(Effect.catchCause((c) => Effect.logError("unregister failed", c)));
@@ -298,8 +297,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
       // ── provisioning ──
 
-      const waitRunning = (ops: SessionVmOps, microvmId: string, timeoutSeconds: number) =>
-        ops.state(microvmId).pipe(
+      const waitRunning = (ops: SessionSandboxOps, sandboxId: string, timeoutSeconds: number) =>
+        ops.state(sandboxId).pipe(
           Effect.flatMap((vm): Effect.Effect<void, { readonly retry: boolean; readonly state: string }> =>
             vm.state === "RUNNING"
               ? Effect.void
@@ -314,7 +313,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           }),
           Effect.mapError((error) =>
             typeof error === "object" && error !== null && "state" in error
-              ? new Error(`microvm did not become RUNNING: ${String(error.state)}`)
+              ? new Error(`sandbox did not become RUNNING: ${String(error.state)}`)
               : error,
           ),
         );
@@ -362,16 +361,15 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           const ops = vmOps.get(record.envId);
           if (!spec || !ops) return yield* Effect.fail(new Error(`unknown environment ${record.envId}`));
 
-          // Measured before RunMicrovm so the DO deadline never trails AWS's clock.
+          // Measured before the create so the DO deadline never trails Boat's auto-stop clock.
           const startedAt = Date.now();
-          const vm = yield* ops.run({
-            maximumDurationInSeconds: vmMaximumDurationSeconds(record.limits),
-            idlePolicy: { ...VM_IDLE_POLICY },
-          });
+          const vm = yield* ops.create({ sessionKey: record.key, autoStopSeconds: sandboxAutoStopSeconds(record.limits) });
           const deadlineAt = startedAt + record.limits.maxSessionSeconds * 1000;
+          // Recorded before anything else can fail, so teardown always reaps it.
+          // The endpoint (the runner's hosted port) is known once the runner starts.
           const withVm = yield* update((r) => ({
             ...r,
-            vm: { microvmId: vm.microvmId, endpoint: vm.endpoint, startedAt, deadlineAt },
+            vm: { sandboxId: vm.sandboxId, endpoint: "", startedAt, deadlineAt },
             provisions: r.provisions + 1,
             lastKeepaliveAt: null,
             keepaliveFailures: 0,
@@ -380,13 +378,17 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             runnerSeq: 0,
             outbox: [],
           }));
-          yield* registry.register({ sessionKey: record.key, microvmId: vm.microvmId, envId: record.envId, deadline: deadlineAt });
+          yield* registry.register({ sessionKey: record.key, sandboxId: vm.sandboxId, envId: record.envId, deadline: deadlineAt });
           // A stop that raced the launch saw no VM: abort so teardown reaps it.
           if (withVm?.status !== "provisioning") return yield* Effect.fail(new ProvisionAborted("stopped during launch"));
 
-          yield* waitRunning(ops, vm.microvmId, record.limits.provisionTimeoutSeconds);
-          const current = yield* stillProvisioning;
-          const headers = yield* authHeadersFor(ops, vm.microvmId);
+          yield* waitRunning(ops, vm.sandboxId, record.limits.provisionTimeoutSeconds);
+          yield* stillProvisioning;
+          const { endpoint, processId } = yield* ops.startRunner(vm.sandboxId);
+          const current = yield* update((r) =>
+            r.vm?.sandboxId === vm.sandboxId ? { ...r, vm: { ...r.vm, endpoint } } : r,
+          ).pipe(Effect.flatMap((r) => (r?.status === "provisioning" ? Effect.succeed(r) : Effect.fail(new ProvisionAborted("session left provisioning")))));
+          const headers = yield* authHeadersFor(ops, vm.sandboxId);
           const start = buildStartRequest({
             record: current,
             vmOrigin: vmOrigin(current),
@@ -397,12 +399,12 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             git,
             prompt,
           });
-          yield* postStart(vm.endpoint, headers, start);
+          yield* postStart(endpoint, headers, start);
           const now = Date.now();
           yield* update((r) =>
             r.status === "provisioning" ? { ...r, status: "running", lastActivityAt: now, lastInteractionAt: now } : r,
           );
-          yield* Effect.logInfo(`session ${record.key} running on ${vm.microvmId}`);
+          yield* Effect.logInfo(`session ${record.key} running on ${vm.sandboxId} (runner process ${processId})`);
         });
 
       const provision = Effect.gen(function* () {
@@ -669,8 +671,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
         });
 
       /** One authenticated `GET https://<vm>/health`; true on 2xx. */
-      const ping = (ops: SessionVmOps, vm: { readonly microvmId: string; readonly endpoint: string }) =>
-        authHeadersFor(ops, vm.microvmId).pipe(
+      const ping = (ops: SessionSandboxOps, vm: { readonly sandboxId: string; readonly endpoint: string }) =>
+        authHeadersFor(ops, vm.sandboxId).pipe(
           Effect.flatMap((headers) =>
             http.execute(HttpClientRequest.get(`https://${vm.endpoint}/health`).pipe(HttpClientRequest.setHeaders(headers))),
           ),
@@ -680,48 +682,57 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             if (response.status === 401 || response.status === 403) vmAuth = null;
             return response.status < 300
               ? Effect.succeed(true)
-              : Effect.logWarning(`keepalive ${vm.microvmId}: /health returned ${response.status}`).pipe(Effect.as(false));
+              : Effect.logWarning(`keepalive ${vm.sandboxId}: /health returned ${response.status}`).pipe(Effect.as(false));
           }),
           Effect.catchCause((cause) =>
-            Effect.logWarning(`keepalive ${vm.microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
+            Effect.logWarning(`keepalive ${vm.sandboxId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
           ),
         );
 
       /** The VM's control-plane state, or null if it cannot be read. */
-      const vmState = (ops: SessionVmOps, microvmId: string) =>
-        ops.state(microvmId).pipe(
+      const vmState = (ops: SessionSandboxOps, sandboxId: string) =>
+        ops.state(sandboxId).pipe(
           Effect.map((s): { readonly state: string; readonly reason?: string } | null => s),
           Effect.catchCause((cause) =>
-            Effect.logWarning(`GetMicrovm ${microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(null)),
+            Effect.logWarning(`getSandbox ${sandboxId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(null)),
           ),
         );
 
-      /** Resume a SUSPENDED VM explicitly; true if it was suspended and is resumed. */
-      const resumeIfSuspended = (ops: SessionVmOps, microvmId: string, why: string) =>
+      /**
+       * Resume a stopped (SUSPENDED) sandbox explicitly, keeping its hard cap
+       * at the deadline + grace; true if it was stopped and is resumed.
+       */
+      const resumeIfSuspended = (
+        ops: SessionSandboxOps,
+        vm: { readonly sandboxId: string; readonly deadlineAt: number },
+        why: string,
+      ) =>
         Effect.gen(function* () {
-          const current = yield* vmState(ops, microvmId);
+          const sandboxId = vm.sandboxId;
+          const current = yield* vmState(ops, sandboxId);
           if (!current || vmStateVerdict(current.state) !== "resume") return false;
-          yield* ops.resume(microvmId);
-          yield* Effect.logInfo(`resumed suspended VM ${microvmId} (${why})`);
+          const autoStopSeconds = Math.ceil((vm.deadlineAt - Date.now()) / 1000) + HARD_CAP_GRACE_SECONDS;
+          yield* ops.resume(sandboxId, autoStopSeconds);
+          yield* Effect.logInfo(`resumed stopped sandbox ${sandboxId} (${why})`);
           return true;
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning(`ResumeMicrovm ${microvmId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
+            Effect.logWarning(`resumeSandbox ${vm.sandboxId} failed: ${describe(Cause.squash(cause))}`).pipe(Effect.as(false)),
           ),
         );
 
       /** The platform ended the VM (hard cap, crash, external terminate): report and reap now. */
-      const vmGone = (record: SessionRecord, microvmId: string, state: string, reason?: string) =>
+      const vmGone = (record: SessionRecord, sandboxId: string, state: string, reason?: string) =>
         Effect.gen(function* () {
-          yield* Effect.logError(`session ${record.key}: VM ${microvmId} is ${state}${reason ? ` (${reason})` : ""}`);
+          yield* Effect.logError(`session ${record.key}: VM ${sandboxId} is ${state}${reason ? ` (${reason})` : ""}`);
           yield* report("error", reporterFor(record).error(vmGoneMessage(record, state, reason)));
           yield* update((r) => ({ ...r, error: `vm ${state.toLowerCase()}${reason ? `: ${reason}` : ""}` }));
           yield* teardown("failed");
         });
 
       /**
-       * Inbound keepalive to the VM (never counted as activity). On a failed
-       * ping the VM's state decides: SUSPENDED → ResumeMicrovm and ping again;
+       * Keepalive probe of the runner (never counted as activity). On a failed
+       * ping the sandbox's state decides: SUSPENDED (stopped) → resume and ping again;
        * TERMINATED/FAILED → gone now; otherwise the failure is counted and
        * KEEPALIVE_MAX_FAILURES in a row → the VM is lost.
        */
@@ -730,35 +741,36 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           const vm = record.vm;
           const ops = vmOps.get(record.envId);
           if (!vm || !ops) return yield* reschedule(record);
-          let ok = yield* ping(ops, vm);
+          // No endpoint yet: the runner is still being started (the provision timeout bounds that).
+          let ok = vm.endpoint === "" ? true : yield* ping(ops, vm);
           if (!ok) {
-            const current = yield* vmState(ops, vm.microvmId);
+            const current = yield* vmState(ops, vm.sandboxId);
             const verdict = current ? vmStateVerdict(current.state) : "count";
-            if (current && verdict === "gone") return yield* vmGone(record, vm.microvmId, current.state, current.reason);
-            if (verdict === "resume" && (yield* resumeIfSuspended(ops, vm.microvmId, "keepalive"))) ok = yield* ping(ops, vm);
+            if (current && verdict === "gone") return yield* vmGone(record, vm.sandboxId, current.state, current.reason);
+            if (verdict === "resume" && (yield* resumeIfSuspended(ops, vm, "keepalive"))) ok = yield* ping(ops, vm);
           }
           const now = Date.now();
           const next = yield* update((r) =>
-            r.vm?.microvmId === vm.microvmId && LIVE.has(r.status) ? { ...r, ...recordKeepalive(r, ok, now) } : r,
+            r.vm?.sandboxId === vm.sandboxId && LIVE.has(r.status) ? { ...r, ...recordKeepalive(r, ok, now) } : r,
           );
-          if (!next || next.vm?.microvmId !== vm.microvmId || !LIVE.has(next.status)) return;
-          if (ok) yield* Effect.logInfo(`session ${record.key}: keepalive ${vm.microvmId} ok`);
+          if (!next || next.vm?.sandboxId !== vm.sandboxId || !LIVE.has(next.status)) return;
+          if (ok) yield* Effect.logInfo(`session ${record.key}: keepalive ${vm.sandboxId} ok`);
           else yield* Effect.logWarning(`session ${record.key}: keepalive failure ${next.keepaliveFailures}`);
           if (vmLost(next, now)) {
-            yield* Effect.logError(`session ${record.key}: VM ${vm.microvmId} lost (keepalives failing)`);
+            yield* Effect.logError(`session ${record.key}: VM ${vm.sandboxId} lost (keepalives failing)`);
             yield* report("error", reporterFor(next).error(vmLostMessage(next)));
             yield* update((r) => ({ ...r, error: "vm lost (keepalive failures)" }));
             yield* teardown("failed");
           }
         });
 
-      /** A prompt for a live VM: make sure it is not sitting SUSPENDED (no inbound traffic would wake it). */
+      /** A prompt for a live VM: make sure the sandbox is not sitting stopped (Boat never wakes it on its own). */
       const wakeForPrompt = (record: SessionRecord) =>
         Effect.gen(function* () {
           const vm = record.vm;
           const ops = vmOps.get(record.envId);
           if (!vm || !ops) return;
-          yield* resumeIfSuspended(ops, vm.microvmId, "prompt");
+          yield* resumeIfSuspended(ops, vm, "prompt");
         });
 
       const onTimer = Effect.gen(function* () {
@@ -1001,5 +1013,5 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           ),
       };
     });
-  }).pipe(Effect.provide(SessionVmBindings)),
+  }).pipe(Effect.provide(SandboxBindings)),
 ) {}

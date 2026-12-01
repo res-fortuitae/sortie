@@ -89,7 +89,7 @@ export interface ProxyGrant {
 export interface SessionSummary {
   readonly sessionKey: string;
   readonly status: string;
-  readonly microvmId: string | null;
+  readonly sandboxId: string | null;
 }
 
 export interface SessionRpc {
@@ -108,7 +108,7 @@ export interface SessionRpc {
 
 export interface RegistryEntry {
   readonly sessionKey: string;
-  readonly microvmId: string;
+  readonly sandboxId: string;
   readonly envId: string;
   /** Epoch ms after which the VM is overdue. */
   readonly deadline: number;
