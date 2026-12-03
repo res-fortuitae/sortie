@@ -7,54 +7,81 @@
  *     [--text "Do the thing"] [--team ENG] [--identifier ENG-1] [--title "…"] [--comment "@Sortie reviewer …"] [--user user_fake_1]
  */
 import { parseArgs } from "node:util";
-import { sendLinearWebhook, type WebhookAction } from "./linear-webhook.ts";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
+import * as Config from "effect/Config";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { deliverLinearWebhook } from "./linear-webhook.ts";
 
-const usage =
+const USAGE =
   "usage: send-linear-webhook --url <worker>/hooks/linear --secret <secret> --action created|prompted|stop " +
   "--session <id> --org <orgId> [--text …] [--team ENG] [--identifier ENG-1] [--title …] [--comment …] [--user …]";
 
-const main = async () => {
-  const { values } = parseArgs({
-    options: {
-      url: { type: "string" },
-      secret: { type: "string" },
-      action: { type: "string" },
-      session: { type: "string" },
-      org: { type: "string" },
-      text: { type: "string" },
-      team: { type: "string" },
-      identifier: { type: "string" },
-      title: { type: "string" },
-      comment: { type: "string" },
-      user: { type: "string" },
-      help: { type: "boolean" },
-    },
-  });
-  const secret = values.secret ?? process.env["LINEAR_WEBHOOK_SECRET"];
-  const action = values.action as WebhookAction | undefined;
-  if (values.help || !values.url || !secret || !values.session || !values.org) {
-    console.error(usage);
-    process.exit(values.help ? 0 : 2);
-  }
-  if (action !== "created" && action !== "prompted" && action !== "stop") {
-    console.error(`--action must be created, prompted or stop\n${usage}`);
-    process.exit(2);
-  }
-  const response = await sendLinearWebhook(values.url, secret, {
-    action,
-    sessionId: values.session,
-    organizationId: values.org,
-    ...(values.text !== undefined ? { text: values.text } : {}),
-    ...(values.team !== undefined ? { team: values.team } : {}),
-    ...(values.identifier !== undefined ? { identifier: values.identifier } : {}),
-    ...(values.title !== undefined ? { title: values.title } : {}),
-    ...(values.comment !== undefined ? { comment: values.comment } : {}),
-    ...(values.user !== undefined ? { creator: { id: values.user, name: values.user, email: `${values.user}@example.com` } } : {}),
-  });
-  console.log(`${response.status} ${response.statusText}`);
-  const text = await response.text();
-  if (text) console.log(text);
-  process.exit(response.ok ? 0 : 1);
-};
+class Usage extends Schema.TaggedError<Usage>()("Usage", { message: Schema.String }) {}
 
-await main();
+const usage = (problem: string) => new Usage({ message: `${problem}\n${USAGE}` });
+
+const optional = Schema.optionalKey(Schema.String);
+const Arguments = Schema.Struct({
+  url: Schema.String,
+  action: Schema.Literals(["created", "prompted", "stop"]),
+  session: Schema.String,
+  org: Schema.String,
+  secret: optional,
+  text: optional,
+  team: optional,
+  identifier: optional,
+  title: optional,
+  comment: optional,
+  user: optional,
+});
+
+const flag = { type: "string" } as const;
+const parsed = Effect.try({
+  try: () =>
+    parseArgs({
+      options: {
+        url: flag,
+        secret: flag,
+        action: flag,
+        session: flag,
+        org: flag,
+        text: flag,
+        team: flag,
+        identifier: flag,
+        title: flag,
+        comment: flag,
+        user: flag,
+      },
+    }).values,
+  catch: (cause) => usage(String(cause)),
+});
+
+const main = Effect.gen(function* () {
+  const { url, session, org, secret: given, user, ...rest } = yield* parsed.pipe(
+    Effect.flatMap((values) => Schema.decodeUnknownEffect(Arguments)(values)),
+    Effect.mapError((error) => usage(error.message)),
+  );
+  const secret =
+    given ??
+    Redacted.value(
+      yield* Config.Redacted("LINEAR_WEBHOOK_SECRET").pipe(Effect.mapError(() => usage("--secret or LINEAR_WEBHOOK_SECRET is needed"))),
+    );
+  const response = yield* deliverLinearWebhook(url, secret, {
+    ...rest,
+    sessionId: session,
+    organizationId: org,
+    ...(user === undefined ? {} : { creator: { id: user, name: user, email: `${user}@example.com` } }),
+  });
+  const answer = yield* response.text;
+  yield* Console.log(`${response.status}${answer === "" ? "" : `\n${answer}`}`);
+  if (response.status < 200 || response.status >= 300) return yield* usage("the webhook was refused");
+}).pipe(
+  Effect.catchTag("Usage", (error) => Console.error(error.message).pipe(Effect.andThen(Effect.fail(error)))),
+  Effect.provide(FetchHttpClient.layer),
+);
+
+BunRuntime.runMain(main, { disableErrorReporting: true });

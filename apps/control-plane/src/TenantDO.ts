@@ -6,16 +6,23 @@
  * (`OwnerStores.ts`) through `kv*`.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { loadSettings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import { kvOver } from "./Kv.ts";
+import { OBJECT_ERRORS, type ObjectError, type TenantRpc } from "./Rpc.ts";
+import { EncryptionKeyConfig } from "./Settings.ts";
 import { makeTenant } from "./Tenant.ts";
 
-export default class TenantDO extends Cloudflare.DurableObject<TenantDO>()(
-  "TenantDO",
+export class TenantDO extends Cloudflare.DurableObject<TenantDO, TenantRpc<ObjectError>>()("TenantDO", {
+  errors: OBJECT_ERRORS,
+}) {}
+
+export const layerTenantDO = TenantDO.make(
   Effect.gen(function* () {
-    const settings = yield* loadSettings;
+    const encryptionKey = yield* EncryptionKeyConfig;
     const state = yield* Cloudflare.DurableObjectState;
-    return Effect.succeed({ ...makeTenant(kvOver(state.storage), settings.encryptionKey) });
-  }),
-) {}
+    return Effect.succeed(makeTenant(kvOver(state.storage), encryptionKey));
+  }).pipe(
+    // The entry point of the object: an unusable deployment does not start.
+    Effect.orDie,
+  ),
+);

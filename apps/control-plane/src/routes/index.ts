@@ -8,11 +8,10 @@
  *   *    /git/:session/:owner/:repo…   git smart-HTTP proxy
  *   *    /llm/:session/v1/…            Anthropic proxy (`api_key` agents)
  *   PUT  /rescue/:session, GET /rescue work that could not be pushed
- *   *    /admin                        the owner's Claude token
+ *   *    /admin                        the owner's Claude token and its cooldown
  *   *    /settings, /integrations/…, /github/callback
  */
-import { Crypto, type InboundRequest, Integrations, type RescueStore, type Settings } from "@sortie/core";
-import { GitHub } from "@sortie/github";
+import { type AgentRegistry, Crypto, type InboundRequest, type McpServerRegistry, type RescueStore } from "@sortie/core";
 import { layerHttpApi } from "@sortie/integration-http";
 import { handleMcp, isMcpPath, layerMcpProxy, type McpProxy } from "@sortie/mcp-proxy";
 import * as Context from "effect/Context";
@@ -27,28 +26,18 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { handleAdmin, isAdminPath } from "../Admin.ts";
+import type { BoatKey } from "../BoatKey.ts";
+import { EncryptionKey, HttpApiConfig, PublicOrigin } from "../Config.ts";
 import { handleGit, isGitPath } from "../GitProxy.ts";
-import { trimOrigin } from "../Links.ts";
 import { handleLlm, isLlmPath } from "../LlmProxy.ts";
 import { handlePages, isPagePath } from "../Pages.ts";
 import { handleRescue, isRescuePath } from "../Rescue.ts";
 import { layerSessionGateway } from "../HttpGateway.ts";
 import { layerMcpAudit, layerMcpAuthorizer } from "../McpSessions.ts";
-import type { SessionLookup } from "../Rpc.ts";
+import type { Sessions, Tenants } from "../Rpc.ts";
 import type { ControlPlaneServices } from "../Services.ts";
-import type { TenantLookup } from "../Tokens.ts";
-import { endingWithScope, requestHeaders, requestUrl } from "../Upstream.ts";
+import { endingWithScope, readText, requestHeaders, requestUrl } from "../Upstream.ts";
 import { handleWebhook, type WebhookSink } from "../Webhooks.ts";
-
-/** The Durable Objects and settings, for handlers. */
-export class Edge extends Context.Service<
-  Edge,
-  {
-    readonly settings: Settings;
-    readonly sessions: SessionLookup;
-    readonly tenants: TenantLookup;
-  }
->()("@sortie/control-plane/Edge") {}
 
 /** `/v1`; `null` while no signing key is configured. */
 export class PublicApi extends Context.Service<
@@ -57,23 +46,26 @@ export class PublicApi extends Context.Service<
 >()("@sortie/control-plane/PublicApi") {}
 
 export type EdgeServices =
+  | AgentRegistry
+  | BoatKey
   | ControlPlaneServices
   | HttpClient.HttpClient
-  | Edge
   | McpProxy
+  | McpServerRegistry
   | PublicApi
   | RescueStore
+  | Sessions
+  | Tenants
   | WebhookSink;
 
 const layerPublicApi = Layer.effect(
   PublicApi,
   Effect.gen(function* () {
-    const { settings, sessions } = yield* Edge;
-    if (Option.isNone(settings.http)) return PublicApi.of({ handle: null });
-    const [ownerId = "owner"] = settings.owner.http.userIds;
+    const { settings, ownerId } = yield* HttpApiConfig;
+    if (Option.isNone(settings)) return PublicApi.of({ handle: null });
     const app = yield* HttpRouter.toHttpEffect(
-      layerHttpApi({ ...settings.http.value, owner: { id: ownerId } }).pipe(
-        Layer.provide(layerSessionGateway(sessions, settings.publicUrl)),
+      layerHttpApi({ ...settings.value, owner: { id: ownerId } }).pipe(
+        Layer.provide(layerSessionGateway),
         Layer.provide(HttpServer.layerServices),
       ),
     );
@@ -85,18 +77,24 @@ const layerPublicApi = Layer.effect(
 
 const layerMcp = Layer.unwrap(
   Effect.gen(function* () {
-    const { settings, sessions } = yield* Edge;
-    const signingKey = yield* Crypto.deriveKey(Redacted.value(settings.encryptionKey), "mcp-session-id");
+    const { key } = yield* EncryptionKey;
+    const signingKey = yield* Crypto.deriveKey(Redacted.value(key), "mcp-session-id");
     return layerMcpProxy({ signingKey: Redacted.make(signingKey) }).pipe(
-      Layer.provide(Layer.mergeAll(layerMcpAuthorizer(sessions), layerMcpAudit(sessions))),
-      Layer.provide(Layer.succeed(HttpClient.HttpClient, endingWithScope(yield* HttpClient.HttpClient))),
+      Layer.provide(Layer.mergeAll(layerMcpAuthorizer, layerMcpAudit)),
+      Layer.provide(Layer.effect(HttpClient.HttpClient, Effect.map(HttpClient.HttpClient, endingWithScope))),
     );
   }),
 );
 
 /** The handlers that are services of their own. */
-export const layerEdge: Layer.Layer<PublicApi | McpProxy, never, ControlPlaneServices | HttpClient.HttpClient | Edge> =
-  Layer.mergeAll(layerPublicApi, layerMcp);
+export const layerEdge: Layer.Layer<
+  PublicApi | McpProxy,
+  never,
+  AgentRegistry | ControlPlaneServices | HttpClient.HttpClient | McpServerRegistry | Sessions
+> = Layer.mergeAll(layerPublicApi, layerMcp);
+
+/** Larger webhooks than any app sends for the events asked of it are refused unread. */
+export const MAX_HOOK_BYTES = 1024 * 1024;
 
 export interface Route {
   readonly name: string;
@@ -108,13 +106,7 @@ const notFound = HttpServerResponse.text("not found", { status: 404 });
 
 const HOOK = /^\/hooks\/([A-Za-z0-9_-]+)$/;
 
-const publicOrigin = Effect.gen(function* () {
-  const { settings } = yield* Edge;
-  const request = yield* HttpServerRequest;
-  return trimOrigin(Option.getOrElse(settings.publicUrl, () => requestUrl(request).origin));
-});
-
-const hooks = Effect.gen(function* () {
+export const hooks = Effect.gen(function* () {
   const request = yield* HttpServerRequest;
   const url = requestUrl(request);
   const id = HOOK.exec(url.pathname)?.[1] ?? "";
@@ -123,10 +115,19 @@ const hooks = Effect.gen(function* () {
     method: request.method,
     url,
     headers: requestHeaders(request),
-    body: yield* request.text.pipe(Effect.orElseSucceed(() => "")),
+    body: yield* readText(request, MAX_HOOK_BYTES),
   };
-  return yield* handleWebhook(id, inbound, yield* publicOrigin);
-});
+  return yield* handleWebhook(id, inbound, (yield* PublicOrigin).resolve(url.origin));
+}).pipe(
+  Effect.catchTags({
+    BodyTooLarge: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ error: "too large" }, { status: 413 })),
+    BodyUnreadable: () => Effect.succeed(HttpServerResponse.jsonUnsafe({ error: "the body broke off" }, { status: 400 })),
+  }),
+);
+
+/** A handler of the request being handled. */
+const given = <A, E, R>(handle: (request: HttpServerRequest) => Effect.Effect<A, E, R>) =>
+  Effect.flatMap(HttpServerRequest, handle);
 
 export const routes: ReadonlyArray<Route> = [
   {
@@ -141,58 +142,11 @@ export const routes: ReadonlyArray<Route> = [
   },
   { name: "mcp", matches: isMcpPath, handle: handleMcp },
   { name: "hooks", matches: (path) => HOOK.test(path), handle: hooks },
-  {
-    name: "git",
-    matches: isGitPath,
-    handle: Effect.gen(function* () {
-      const { sessions, tenants } = yield* Edge;
-      return yield* handleGit(
-        { sessions, tenants, github: yield* GitHub, http: yield* HttpClient.HttpClient },
-        yield* HttpServerRequest,
-      );
-    }),
-  },
-  {
-    name: "llm",
-    matches: isLlmPath,
-    handle: Effect.gen(function* () {
-      const { sessions, tenants, settings } = yield* Edge;
-      return yield* handleLlm(
-        { sessions, tenants, apiUrl: settings.anthropic.apiUrl, http: yield* HttpClient.HttpClient },
-        yield* HttpServerRequest,
-      );
-    }),
-  },
-  {
-    name: "rescue",
-    matches: isRescuePath,
-    handle: Effect.gen(function* () {
-      const { sessions, settings } = yield* Edge;
-      return yield* handleRescue({ sessions, encryptionKey: settings.encryptionKey }, yield* HttpServerRequest);
-    }),
-  },
-  {
-    name: "admin",
-    matches: isAdminPath,
-    handle: Effect.gen(function* () {
-      const { settings } = yield* Edge;
-      return yield* handleAdmin(
-        { password: settings.adminPassword, encryptionKey: settings.encryptionKey },
-        yield* HttpServerRequest,
-      );
-    }),
-  },
-  {
-    name: "pages",
-    matches: isPagePath,
-    handle: Effect.gen(function* () {
-      const { sessions, tenants, settings } = yield* Edge;
-      return yield* handlePages(
-        { settings, tenants, sessions, integrations: yield* Integrations, github: yield* GitHub },
-        yield* HttpServerRequest,
-      );
-    }),
-  },
+  { name: "git", matches: isGitPath, handle: given(handleGit) },
+  { name: "llm", matches: isLlmPath, handle: given(handleLlm) },
+  { name: "rescue", matches: isRescuePath, handle: given(handleRescue) },
+  { name: "admin", matches: isAdminPath, handle: given(handleAdmin) },
+  { name: "pages", matches: isPagePath, handle: given(handlePages) },
 ];
 
 /** The first matching route's answer. Never fails. */

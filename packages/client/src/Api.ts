@@ -138,7 +138,7 @@ export type AgentList = typeof AgentList.Type;
 /** The key that signed the request. */
 export class ApiCaller extends Context.Service<ApiCaller, { readonly keyId: string }>()("@sortie/client/ApiCaller") {}
 
-/** HMAC over timestamp, method, path, query and body. */
+/** HMAC over timestamp, method, path, query, idempotency key and body. */
 export class Authorization extends HttpApiMiddleware.Service<Authorization, { provides: ApiCaller }>()(
   "@sortie/client/Authorization",
   {
@@ -177,7 +177,6 @@ export class SessionsGroup extends HttpApiGroup.make("sessions")
         Wire.DepthExceeded,
         Wire.KeyReused,
         Wire.RequestInProgress,
-        Wire.ConcurrencyLimit,
       ],
     }),
     HttpApiEndpoint.post("message", "/v1/sessions/:id/messages", {
@@ -187,11 +186,9 @@ export class SessionsGroup extends HttpApiGroup.make("sessions")
       error: [
         Wire.RequesterNotAllowed,
         Wire.SessionNotFound,
-        Wire.SessionClosed,
         Wire.McpServerNotAllowed,
         Wire.KeyReused,
         Wire.RequestInProgress,
-        Wire.ConcurrencyLimit,
       ],
     }),
     HttpApiEndpoint.post("stop", "/v1/sessions/:id/stop", {

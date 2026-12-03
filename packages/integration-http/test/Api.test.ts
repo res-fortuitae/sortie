@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ConcurrencyLimit, RepositoryNotAllowed, SessionId, SortieClient, Signature, Unavailable } from "@sortie/client";
+import { RepositoryNotAllowed, SessionId, SortieClient, Signature, Unavailable } from "@sortie/client";
 import { AgentName, CredentialVault, McpServerName, type SessionEventBody, sessionKey } from "@sortie/core";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -68,8 +68,6 @@ describe("client against server", () => {
         yield* gateway.setStatus(created.sessionId, "stopped");
         yield* TestClock.adjust(Duration.millis(1));
         expect(yield* client.stop(created.sessionId)).toMatchObject({ status: "stopped", handoff: null });
-        const closed = yield* Effect.flip(client.message(created.sessionId, { text: "x", messageId: "m2" }));
-        expect(closed._tag).toBe("session_closed");
       }).pipe(Effect.provide(layerClient())),
     ));
 
@@ -116,9 +114,9 @@ describe("client against server", () => {
         expect((yield* Effect.flip(client.message(missing, { text: "x", messageId: "m" })))._tag).toBe(
           "session_not_found",
         );
-        yield* Ref.set(gateway.failNext, new ConcurrencyLimit({ message: "full", retryAfterSeconds: 30 }));
+        yield* Ref.set(gateway.failNext, new Unavailable({ message: "down", retryAfterSeconds: 30 }));
         expect(yield* Effect.flip(client.create("k2", create))).toMatchObject({
-          _tag: "concurrency_limit",
+          _tag: "unavailable",
           retryAfterSeconds: 30,
         });
       }).pipe(Effect.provide(layerClient())),
@@ -148,12 +146,6 @@ describe("status codes", () => {
         });
         expect((yield* post(create, "k2")).status).toBe(202);
         expect((yield* raw("/v1/sessions/ses_nope")).status).toBe(404);
-
-        yield* Ref.set(gateway.failNext, new ConcurrencyLimit({ message: "full", retryAfterSeconds: 30 }));
-        const limited = yield* post(create, "k3");
-        expect(limited.status).toBe(429);
-        expect(limited.headers.get("retry-after")).toBe("30");
-        expect(limited.json).toEqual({ error: "concurrency_limit", message: "full", retryAfterSeconds: 30 });
 
         yield* Ref.set(gateway.failNext, new Unavailable({ message: "down", retryAfterSeconds: 5 }));
         const down = yield* post(create, "k4");
@@ -514,12 +506,51 @@ describe("per-session MCP credentials", () => {
         const gateway = yield* TestGateway;
         const vault = yield* CredentialVault;
         const body = { ...create, mcp: { board: { bearer: "t", url: "https://board.example/mcp" } } };
-        yield* Ref.set(gateway.failNext, new ConcurrencyLimit({ message: "full", retryAfterSeconds: 1 }));
+        yield* Ref.set(gateway.failNext, new RepositoryNotAllowed({ repository: "a/b", message: "no" }));
         yield* post(body, "a");
         expect((yield* Effect.flip(vault.sessionMcp(keyOf("ses_00000001"), "board")))._tag).toBe("MissingCredential");
         yield* Ref.set(gateway.failNext, new Unavailable({ message: "down", retryAfterSeconds: 1 }));
         yield* post(body, "b");
         expect(Redacted.value((yield* vault.sessionMcp(keyOf("ses_00000002"), "board")).bearer)).toBe("t");
+      }),
+    ));
+});
+
+describe("a captured create", () => {
+  test("starts nothing under another, or without any, idempotency key", () =>
+    run(
+      Effect.gen(function* () {
+        const gateway = yield* TestGateway;
+        const first = yield* post(create, "task:1");
+        expect(first.status).toBe(202);
+        const stolen = yield* first.resend({ "idempotency-key": "task:2" });
+        expect(stolen.status).toBe(401);
+        expect(yield* Effect.promise(() => stolen.json())).toMatchObject({ error: "unauthenticated", reason: "mismatch" });
+        expect(yield* Ref.get(gateway.creates)).toHaveLength(1);
+        const again = yield* first.resend();
+        expect(again.status).toBe(202);
+        expect(again.headers.get("idempotent-replayed")).toBe("true");
+        expect(yield* Ref.get(gateway.creates)).toHaveLength(1);
+      }),
+    ));
+
+  test("cannot move text between the key and the body", () =>
+    run(
+      Effect.gen(function* () {
+        const gateway = yield* TestGateway;
+        const inner = JSON.stringify(create);
+        const first = yield* post(`x.${inner}`, "k");
+        expect(first.status).toBe(400);
+        const server = yield* TestServer;
+        const moved = yield* server.fetch(
+          new Request(`https://sortie.example${first.sent.path}`, {
+            method: "POST",
+            headers: { ...first.sent.headers, "idempotency-key": "k.x" },
+            body: inner,
+          }),
+        );
+        expect(moved.status).toBe(401);
+        expect(yield* Ref.get(gateway.creates)).toHaveLength(0);
       }),
     ));
 });

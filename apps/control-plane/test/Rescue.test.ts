@@ -1,65 +1,60 @@
-import { Limits, RescueRef, RescueStore, SessionKey } from "@sortie/core";
+import { Ids, Limits, layerIds, RescueRef, RescueStore, SessionKey } from "@sortie/core";
 import { RescueLinks } from "@sortie/session";
 import { layerRescueMemory } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as HttpServerRequest from "effect/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { type EncryptionKey, layerPublicOrigin } from "../src/Config.ts";
 import { handleRescue, layerRescueLinks, parseRescueUpload } from "../src/Rescue.ts";
-import { sessionRpc } from "./Harness.ts";
+import type { Sessions } from "../src/Rpc.ts";
+import { answer, layerKey, layerSessionsGranting, webRequest } from "./Harness.ts";
 
-const encryptionKey = Redacted.make("k");
 const key = SessionKey.make("s1");
 const sha = "a".repeat(40);
 
-const call = (method: string, url: string, init: { readonly body?: Uint8Array; readonly token?: string; readonly type?: string } = {}) =>
-  handleRescue(
-    {
-      encryptionKey,
-      sessions: () =>
-        sessionRpc({
-          authorize: (token) =>
-            Effect.succeed(
-              token === "good"
-                ? {
-                    sessionKey: key,
-                    source: "http",
-                    tenantId: "t",
-                    requesterId: "u",
-                    agent: "coder",
-                    repo: { owner: "o", name: "r" },
-                    branch: "b",
-                    push: true,
-                    costUsd: 0,
-                    maxBudgetUsd: 1,
-                    mcp: {},
-                    depth: 0,
-                  }
-                : null,
-            ),
-        }),
-    },
-    HttpServerRequest.fromWeb(
-      new Request(url, {
-        method,
+interface Init {
+  readonly body?: Uint8Array;
+  readonly token?: string;
+  readonly type?: string;
+  /** What the request says its length is; `null`: nothing. */
+  readonly length?: number | null;
+}
+
+const call = (method: string, url: string, { body, token, type = "application/octet-stream", length = body?.byteLength ?? null }: Init = {}) =>
+  answer(
+    handleRescue(
+      webRequest(method, url, {
         headers: {
-          "content-type": init.type ?? "application/octet-stream",
-          ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+          "content-type": type,
+          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+          ...(length === null ? {} : { "content-length": String(length) }),
         },
-        ...(init.body === undefined ? {} : { body: init.body.slice().buffer }),
+        ...(body === undefined ? {} : { body: body.slice().buffer }),
       }),
     ),
-  ).pipe(Effect.map(HttpServerResponse.toWeb));
+  );
 
-const run = <A, E>(effect: Effect.Effect<A, E, RescueStore | RescueLinks>) =>
+const run = <A, E>(effect: Effect.Effect<A, E, EncryptionKey | Ids | RescueLinks | RescueStore | Sessions>) =>
   Effect.runPromise(
     effect.pipe(
-      Effect.provide(Layer.mergeAll(layerRescueMemory(), layerRescueLinks(encryptionKey, Option.none()))),
+      Effect.provide(
+        layerRescueLinks.pipe(
+          Layer.provide(layerPublicOrigin(Option.none())),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              layerKey,
+              // The route has the limit itself.
+              layerRescueMemory(Number.MAX_SAFE_INTEGER),
+              layerSessionsGranting(),
+              layerIds.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+            ),
+          ),
+        ),
+      ),
       Effect.provide(TestClock.layer()),
     ),
   );
@@ -72,12 +67,12 @@ describe("rescue routes", () => {
       Effect.gen(function* () {
         const response = yield* call("PUT", url, { body: bytes, token: "good" });
         expect(response.status).toBe(201);
-        const ref = yield* Effect.promise(() => response.json()).pipe(Effect.flatMap(Schema.decodeUnknownEffect(RescueRef)));
+        const ref = yield* Schema.decodeEffect(Schema.fromJsonString(RescueRef))(response.text);
         expect(ref).toMatchObject({ kind: "git-bundle", bytes: 3, headSha: sha });
         expect(ref.key).toStartWith("rescue/s1/");
         const link = yield* (yield* RescueLinks).sign(ref.key, "https://sortie.test/");
         const download = yield* call("GET", link);
-        expect(new Uint8Array(yield* Effect.promise(() => download.arrayBuffer()))).toEqual(bytes);
+        expect(new TextEncoder().encode(download.text)).toEqual(bytes);
         expect(download.headers.get("content-disposition")).toContain("attachment");
         expect((yield* call("GET", `${link}x`)).status).toBe(403);
         yield* TestClock.adjust("25 hours");
@@ -91,10 +86,33 @@ describe("rescue routes", () => {
         expect((yield* call("PUT", url, { body: bytes })).status).toBe(401);
         expect((yield* call("PUT", url, { body: bytes, token: "bad" })).status).toBe(401);
         expect((yield* call("PUT", url, { body: new Uint8Array(), token: "good" })).status).toBe(400);
-        expect((yield* call("PUT", url, { body: new Uint8Array(Limits.maxRescueBytes + 1), token: "good" })).status).toBe(413);
+        expect((yield* call("PUT", url, { body: bytes, length: Limits.maxRescueBytes + 1, token: "good" })).status).toBe(413);
         expect((yield* call("PUT", url, { body: bytes, token: "good", type: "text/plain" })).status).toBe(415);
         expect((yield* call("POST", url, { token: "good", body: bytes })).status).toBe(405);
         expect(yield* (yield* RescueStore).list(key)).toEqual([]);
+      }),
+    ));
+
+  test("as much as any push may hold", () => {
+    expect(Limits.maxRescueBytes).toBeGreaterThanOrEqual(Limits.maxPushBytes);
+  });
+
+  test("an upload that is not as long as it declares is not stored", () =>
+    run(
+      Effect.gen(function* () {
+        expect((yield* call("PUT", url, { body: bytes, token: "good", length: null })).status).toBe(411);
+        expect((yield* call("PUT", url, { body: bytes, token: "good", length: 2 })).status).toBe(400);
+        expect((yield* call("PUT", url, { body: bytes, token: "good", length: 4 })).status).toBe(400);
+        expect(yield* (yield* RescueStore).list(key)).toEqual([]);
+      }),
+    ));
+
+  test("two uploads of a session are two objects", () =>
+    run(
+      Effect.gen(function* () {
+        yield* call("PUT", url, { body: bytes, token: "good" });
+        yield* call("PUT", url, { body: bytes, token: "good" });
+        expect((yield* (yield* RescueStore).list(key)).length).toBe(2);
       }),
     ));
 

@@ -15,7 +15,34 @@
  *
  * Mode `passthrough`: forward to the real API with `ANTHROPIC_API_KEY`.
  */
-import { json, randomId, serve, type FakeServer, type ListenOptions } from "./http.ts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import {
+  type Asked,
+  bearer,
+  type Fake,
+  type FakeServer,
+  isRecord,
+  json,
+  type JsonRecord,
+  type ListenOptions,
+  makeApp,
+  parseRecord,
+  randomId,
+  type Reply as Response,
+  route,
+  startFake,
+} from "./http.ts";
 
 export const DEFAULT_ANTHROPIC_PORT = 4103;
 
@@ -83,16 +110,16 @@ export interface RecordedAnthropicRequest {
 }
 
 export interface FakeAnthropicState {
-  requests: RecordedAnthropicRequest[];
+  readonly requests: ReadonlyArray<RecordedAnthropicRequest>;
   readonly mode: FakeAnthropicMode;
 }
 
-export interface FakeAnthropicOptions extends ListenOptions {
+export interface FakeAnthropicOptions {
   readonly mode?: FakeAnthropicMode;
   /** Upstream for passthrough (default https://api.anthropic.com). */
   readonly upstreamUrl?: string;
-  /** Real key for passthrough (default env ANTHROPIC_API_KEY). */
-  readonly apiKey?: string;
+  /** Real key for passthrough. */
+  readonly apiKey?: Redacted.Redacted<string>;
   /** Keep at most this many recorded requests (default 500). */
   readonly maxRecorded?: number;
 }
@@ -121,11 +148,8 @@ interface Reply {
   readonly stopReason: "end_turn" | "tool_use";
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 const errorResponse = (status: number, type: string, message: string) =>
-  json({ type: "error", error: { type, message }, request_id: randomId("req_fake_", 12) }, status);
+  Effect.map(randomId("req_fake_"), (request_id) => json({ type: "error", error: { type, message }, request_id }, status));
 
 const approxTokens = (value: unknown): number =>
   Math.max(1, Math.ceil((typeof value === "string" ? value : JSON.stringify(value ?? "")).length / 4));
@@ -146,7 +170,7 @@ const toolNamesOf = (tools: unknown): ReadonlyArray<string> =>
     ? tools.flatMap((t) => (isRecord(t) && typeof t["name"] === "string" ? [t["name"]] : []))
     : [];
 
-const scriptedReply = (body: Record<string, unknown>): Reply => {
+const scriptedReply = (body: JsonRecord, toolUseId: string): Reply => {
   const tools = toolNamesOf(body["tools"]);
   if (tools.length > 0) {
     if (tools.includes("Bash") && !lastUserHasToolResult(body["messages"])) {
@@ -156,7 +180,7 @@ const scriptedReply = (body: Record<string, unknown>): Reply => {
       return {
         kind: "tool_use",
         stopReason: "tool_use",
-        content: [{ type: "tool_use", id: randomId("toolu_01", 11), name: "Bash", input }],
+        content: [{ type: "tool_use", id: toolUseId, name: "Bash", input }],
       };
     }
     return { kind: "final_text", stopReason: "end_turn", content: [{ type: "text", text: SCRIPTED_FINAL_TEXT }] };
@@ -168,7 +192,7 @@ const scriptedReply = (body: Record<string, unknown>): Reply => {
 };
 
 /** `Usage` with every property the SDK type declares. */
-const usageFor = (body: Record<string, unknown>, content: ReadonlyArray<ContentBlock>) => ({
+const usageFor = (body: JsonRecord, content: ReadonlyArray<ContentBlock>) => ({
   input_tokens: approxTokens([body["system"], body["messages"], body["tools"]]),
   cache_creation_input_tokens: 0,
   cache_read_input_tokens: 0,
@@ -261,138 +285,147 @@ export const renderSse = (message: { id: string; model: string }, reply: Reply, 
   return events;
 };
 
-const streamEvents = (events: ReadonlyArray<string>): ReadableStream<Uint8Array> => {
-  const encoder = new TextEncoder();
-  let i = 0;
-  return new ReadableStream({
-    async pull(controller) {
-      if (i >= events.length) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(encoder.encode(events[i++]!));
-      await Bun.sleep(2);
-    },
-  });
-};
+const HOP_HEADERS: ReadonlySet<string> = new Set([
+  "host",
+  "content-length",
+  "connection",
+  "transfer-encoding",
+  "authorization",
+  "x-api-key",
+  "accept-encoding",
+]);
 
-const HOP_HEADERS = ["host", "content-length", "connection", "authorization", "x-api-key", "accept-encoding"];
+const credential = (request: Asked["request"]): string | undefined =>
+  request.headers["x-api-key"] || (/^Bearer\s/i.test(request.headers["authorization"] ?? "") ? bearer(request) : undefined);
 
-export const startFakeAnthropic = (options: FakeAnthropicOptions = {}): FakeAnthropic => {
-  const state: FakeAnthropicState = { requests: [], mode: options.mode ?? "scripted" };
-  const maxRecorded = options.maxRecorded ?? 500;
-  const upstream = (options.upstreamUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
+const makeFakeAnthropic = (options: FakeAnthropicOptions) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient;
+    const mode = options.mode ?? "scripted";
+    const state = yield* Ref.make<FakeAnthropicState>({ requests: [], mode });
+    const maxRecorded = options.maxRecorded ?? 500;
+    const upstream = (options.upstreamUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
 
-  const record = (entry: RecordedAnthropicRequest) => {
-    state.requests.push(entry);
-    if (state.requests.length > maxRecorded) state.requests.splice(0, state.requests.length - maxRecorded);
-  };
+    const record = (entry: RecordedAnthropicRequest) =>
+      Ref.update(state, (current) => ({ ...current, requests: [...current.requests, entry].slice(-maxRecorded) }));
 
-  const credential = (request: Request): string | undefined => {
-    const key = request.headers.get("x-api-key");
-    if (key) return key;
-    const auth = request.headers.get("authorization");
-    const match = auth ? /^Bearer\s+(.+)$/i.exec(auth) : null;
-    return match?.[1]?.trim() || undefined;
-  };
+    const passthrough = ({ request, url }: Asked, rawBody: string) =>
+      Effect.gen(function* () {
+        if (options.apiKey === undefined) {
+          return yield* errorResponse(500, "api_error", "fake-anthropic passthrough: ANTHROPIC_API_KEY is not set");
+        }
+        const kept = Object.entries(request.headers).filter(([name]) => !HOP_HEADERS.has(name));
+        const base = request.method === "POST" ? HttpClientRequest.post : HttpClientRequest.get;
+        const response = yield* client.execute(
+          base(`${upstream}${url.pathname}${url.search}`).pipe(
+            request.method === "POST"
+              ? HttpClientRequest.bodyText(rawBody, request.headers["content-type"] ?? "application/json")
+              : (same) => same,
+            HttpClientRequest.setHeaders({ "anthropic-version": "2023-06-01", ...Object.fromEntries(kept) }),
+            HttpClientRequest.setHeader("x-api-key", Redacted.value(options.apiKey)),
+          ),
+        );
+        const { "content-encoding": _e, "content-length": _l, "transfer-encoding": _t, ...headers } = response.headers;
+        return HttpServerResponse.stream(response.stream, { status: response.status, headers });
+      }).pipe(
+        Effect.catchTag("HttpClientError", (error) => errorResponse(502, "api_error", `fake-anthropic passthrough: ${error.message}`)),
+      );
 
-  const passthrough = async (request: Request, url: URL, rawBody: string): Promise<Response> => {
-    const realKey = options.apiKey ?? process.env["ANTHROPIC_API_KEY"];
-    if (!realKey) return errorResponse(500, "api_error", "fake-anthropic passthrough: ANTHROPIC_API_KEY is not set");
-    const headers = new Headers(request.headers);
-    for (const h of HOP_HEADERS) headers.delete(h);
-    headers.set("x-api-key", realKey);
-    if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
-    const response = await fetch(`${upstream}${url.pathname}${url.search}`, {
-      method: request.method,
-      headers,
-      ...(request.method === "GET" || request.method === "HEAD" ? {} : { body: rawBody }),
-    });
-    const outHeaders = new Headers(response.headers);
-    outHeaders.delete("content-encoding");
-    outHeaders.delete("content-length");
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers: outHeaders });
-  };
-
-  return serve(options, DEFAULT_ANTHROPIC_PORT, state, async (request) => {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    if (request.method === "GET" && path === "/__fake/requests") return json(state.requests);
-    if (request.method === "POST" && path === "/__fake/reset") {
-      state.requests = [];
-      return json({ ok: true });
-    }
-
-    const apiKey = credential(request);
-    const isMessages = request.method === "POST" && (path === "/v1/messages" || path === "/v1/messages/count_tokens");
-    const rawBody = request.method === "POST" ? await request.text() : "";
-    let body: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = rawBody ? JSON.parse(rawBody) : {};
-      if (isRecord(parsed)) body = parsed;
-    } catch {
-      // handled below
-    }
-    const base = {
-      at: new Date().toISOString(),
-      method: request.method,
-      path,
-      ...(apiKey ? { apiKey } : {}),
-      ...(typeof body["model"] === "string" ? { model: body["model"] } : {}),
-      stream: body["stream"] === true,
-      toolNames: toolNamesOf(body["tools"]),
-      lastUserHasToolResult: lastUserHasToolResult(body["messages"]),
-      body,
-    };
-
-    if (!isMessages) {
-      if (state.mode === "passthrough" && path.startsWith("/v1/")) {
-        record({ ...base, reply: "passthrough" });
-        return passthrough(request, url, rawBody);
-      }
-      record({ ...base, reply: "not_found" });
-      return errorResponse(404, "not_found_error", `fake-anthropic: no route for ${request.method} ${path}`);
-    }
-    if (!apiKey) {
-      record({ ...base, reply: "unauthorized" });
-      return errorResponse(401, "authentication_error", "x-api-key header is required");
-    }
-    if (state.mode === "passthrough") {
-      record({ ...base, reply: "passthrough" });
-      return passthrough(request, url, rawBody);
-    }
-    if (rawBody && Object.keys(body).length === 0) {
-      record({ ...base, reply: "bad_request" });
-      return errorResponse(400, "invalid_request_error", "request body is not valid JSON");
-    }
-
-    if (path === "/v1/messages/count_tokens") {
-      record({ ...base, reply: "count_tokens" });
-      return json({ input_tokens: approxTokens([body["system"], body["messages"], body["tools"]]) });
-    }
-
-    const reply = scriptedReply(body);
-    record({ ...base, reply: reply.kind });
-    const message = { id: randomId("msg_01", 12), model: typeof body["model"] === "string" ? body["model"] : "claude-fake" };
-    const usage = usageFor(body, reply.content);
-    const headers = { "request-id": randomId("req_fake_", 12), "anthropic-organization-id": "fake-org" };
-
-    if (body["stream"] === true) {
-      return new Response(streamEvents(renderSse(message, reply, usage)), {
-        headers: { ...headers, "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+    const scripted = (body: JsonRecord) =>
+      Effect.gen(function* () {
+        const reply = scriptedReply(body, yield* randomId("toolu_01", 11));
+        const message = {
+          id: yield* randomId("msg_01"),
+          model: typeof body["model"] === "string" ? body["model"] : "claude-fake",
+        };
+        const usage = usageFor(body, reply.content);
+        const headers = { "request-id": yield* randomId("req_fake_"), "anthropic-organization-id": "fake-org" };
+        const response: Response =
+          body["stream"] === true
+            ? HttpServerResponse.stream(Stream.fromIterable(renderSse(message, reply, usage)).pipe(Stream.rechunk(1), Stream.encodeText), {
+                contentType: "text/event-stream; charset=utf-8",
+                headers: { ...headers, "cache-control": "no-cache" },
+              })
+            : json(
+                {
+                  ...messageEnvelope(message),
+                  content: reply.content.map(wireBlock),
+                  stop_reason: reply.stopReason,
+                  stop_sequence: null,
+                  stop_details: null,
+                  usage,
+                },
+                200,
+                headers,
+              );
+        return { kind: reply.kind, response };
       });
-    }
-    return json(
-      {
-        ...messageEnvelope(message),
-        content: reply.content.map(wireBlock),
-        stop_reason: reply.stopReason,
-        stop_sequence: null,
-        stop_details: null,
-        usage,
-      },
-      200,
-      headers,
+
+    const handle = (asked: Asked) =>
+      Effect.gen(function* () {
+        const { request, url } = asked;
+        const path = url.pathname;
+        const apiKey = credential(request);
+        const isMessages = request.method === "POST" && (path === "/v1/messages" || path === "/v1/messages/count_tokens");
+        const rawBody = request.method === "POST" ? yield* request.text : "";
+        const body = Option.getOrElse(parseRecord(rawBody), (): JsonRecord => ({}));
+        const base = {
+          at: new Date(yield* Clock.currentTimeMillis).toISOString(),
+          method: request.method,
+          path,
+          ...(apiKey ? { apiKey } : {}),
+          ...(typeof body["model"] === "string" ? { model: body["model"] } : {}),
+          stream: body["stream"] === true,
+          toolNames: toolNamesOf(body["tools"]),
+          lastUserHasToolResult: lastUserHasToolResult(body["messages"]),
+          body,
+        };
+        if (!isMessages) {
+          if (mode === "passthrough" && path.startsWith("/v1/")) {
+            yield* record({ ...base, reply: "passthrough" });
+            return yield* passthrough(asked, rawBody);
+          }
+          yield* record({ ...base, reply: "not_found" });
+          return yield* errorResponse(404, "not_found_error", `fake-anthropic: no route for ${request.method} ${path}`);
+        }
+        if (!apiKey) {
+          yield* record({ ...base, reply: "unauthorized" });
+          return yield* errorResponse(401, "authentication_error", "x-api-key header is required");
+        }
+        if (mode === "passthrough") {
+          yield* record({ ...base, reply: "passthrough" });
+          return yield* passthrough(asked, rawBody);
+        }
+        if (rawBody && Object.keys(body).length === 0) {
+          yield* record({ ...base, reply: "bad_request" });
+          return yield* errorResponse(400, "invalid_request_error", "request body is not valid JSON");
+        }
+        if (path === "/v1/messages/count_tokens") {
+          yield* record({ ...base, reply: "count_tokens" });
+          return json({ input_tokens: approxTokens([body["system"], body["messages"], body["tools"]]) });
+        }
+        const { kind, response } = yield* scripted(body);
+        yield* record({ ...base, reply: kind });
+        return response;
+      });
+
+    const app = yield* makeApp(
+      [
+        route("GET", "/__fake/requests", () => Effect.map(Ref.get(state), ({ requests }) => json(requests))),
+        route("POST", "/__fake/reset", () =>
+          Ref.update(state, (current) => ({ ...current, requests: [] })).pipe(Effect.as(json({ ok: true }))),
+        ),
+      ],
+      handle,
     );
+    return { app, state };
   });
-};
+
+export class AnthropicFake extends Context.Service<AnthropicFake, Fake<FakeAnthropicState>>()("@sortie/fakes/AnthropicFake") {}
+
+/** The client is only used to pass requests through. */
+export const layerAnthropicFake = (options: FakeAnthropicOptions = {}): Layer.Layer<AnthropicFake, never, HttpClient.HttpClient> =>
+  Layer.effect(AnthropicFake, makeFakeAnthropic(options));
+
+export const startFakeAnthropic = (options: FakeAnthropicOptions & ListenOptions = {}): FakeAnthropic =>
+  startFake(makeFakeAnthropic(options).pipe(Effect.provide(FetchHttpClient.layer)), options, DEFAULT_ANTHROPIC_PORT).server;

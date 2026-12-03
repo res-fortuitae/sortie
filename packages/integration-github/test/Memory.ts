@@ -1,4 +1,4 @@
-import { COMMENTS_PER_PAGE, GitHubApi, GitHubApiError, type CheckRunInput, type GitHubComment, type ReactionTarget } from "@sortie/github";
+import { COMMENTS_PER_PAGE, GitHubApi, GitHubError, type CheckRunInput, type GitHubComment, type ReactionTarget } from "@sortie/github";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,10 +17,10 @@ export const memoryGitHub = () => {
     checks: new Array<MemoryCheck>(),
     pull: { headSha: "f".repeat(40), headRef: "feature", headRepositoryId: 100001 as number | null },
     calls: new Array<string>(),
-    fail: (_operation: string): Effect.Effect<void, GitHubApiError> => Effect.void,
+    fail: (_operation: string): Effect.Effect<void, GitHubError> => Effect.void,
     nextId: 1,
   };
-  const op = <A>(name: string, effect: Effect.Effect<A, GitHubApiError>) =>
+  const op = <A>(name: string, effect: Effect.Effect<A, GitHubError>) =>
     Effect.suspend(() => {
       state.calls.push(name);
       return state.fail(name);
@@ -45,7 +45,7 @@ export const memoryGitHub = () => {
         Effect.gen(function* () {
           const i = state.comments.findIndex((comment) => comment.id === id);
           const found = state.comments[i];
-          if (!found) return yield* new GitHubApiError({ operation: "updateComment", kind: "not_found", message: "gone" });
+          if (!found) return yield* new GitHubError({ operation: "updateComment", kind: "not_found", message: "gone" });
           const next = { ...found, body, updatedAt: yield* Clock.currentTimeMillis };
           state.comments[i] = next;
           return next;

@@ -1,34 +1,37 @@
 /**
- * `/llm/<sessionKey>/v1/*` — Anthropic-compatible proxy.
+ * `/llm/<sessionKey>/v1/messages` (and `/count_tokens`): Anthropic, for
+ * `api_key` agents only.
  *
  * The Claude Agent SDK in the VM runs with `ANTHROPIC_BASE_URL=<this>` and
  * `ANTHROPIC_API_KEY=<session bearer>`. The proxy swaps the bearer for the
  * real model key (requester's own, else the workspace's), refuses once the
- * session's recorded spend reaches its budget, and streams the upstream
- * response (SSE included) back unchanged.
+ * session spent its budget, meters the answer and streams it back unchanged.
  */
 import { SessionKey } from "@sortie/core";
 import * as Effect from "effect/Effect";
-import type * as HttpClient from "effect/http/HttpClient";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import type { ProxyGrant, SessionLookup } from "./Rpc.ts";
-import type { TenantLookup } from "./Tokens.ts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { AnthropicApi } from "./Config.ts";
+import { costOf, LlmUsage, metered } from "./LlmUsage.ts";
+import { type ProxyGrant, Sessions, Tenants } from "./Rpc.ts";
 import { forward, readBody, requestHeaders, requestUrl } from "./Upstream.ts";
 
 /** Largest request body the proxy buffers (prompt + context). */
 export const MAX_LLM_REQUEST_BYTES = 32 * 1024 * 1024;
 
 export interface LlmRoute {
-  readonly sessionKey: string;
-  /** Upstream path, always starting with `/v1/`. */
-  readonly path: string;
+  readonly sessionKey: SessionKey;
+  readonly path: "/v1/messages" | "/v1/messages/count_tokens";
 }
 
+/** Nothing else: files and batches belong to the whole workspace of the key. */
 export const parseLlmRoute = (pathname: string): LlmRoute | undefined => {
-  const match = /^\/llm\/([A-Za-z0-9_-]+)(\/v1\/[A-Za-z0-9_\-/.]*)$/.exec(pathname);
-  if (!match || !match[1] || !match[2] || match[2].includes("..")) return undefined;
-  return { sessionKey: match[1], path: match[2] };
+  const [, key, path] = /^\/llm\/([A-Za-z0-9_-]+)(\/v1\/messages(?:\/count_tokens)?)$/.exec(pathname) ?? [];
+  return key !== undefined && (path === "/v1/messages" || path === "/v1/messages/count_tokens")
+    ? { sessionKey: SessionKey.make(key), path }
+    : undefined;
 };
 
 /** The session bearer from `x-api-key` or `Authorization: Bearer`. */
@@ -69,8 +72,9 @@ export const upstreamLlmHeaders = (incoming: Headers, realKey: string): Headers 
   return out;
 };
 
-export const budgetExceeded = (grant: Pick<ProxyGrant, "costUsd" | "maxBudgetUsd">): boolean =>
-  grant.costUsd >= grant.maxBudgetUsd;
+/** `metered`: what the proxy itself saw this session spend. */
+export const budgetExceeded = (grant: Pick<ProxyGrant, "costUsd" | "maxBudgetUsd">, metered: number): boolean =>
+  Math.max(grant.costUsd, metered) >= grant.maxBudgetUsd;
 
 /** Anthropic-shaped error body (a 4xx the SDK does not retry). */
 export const anthropicError = (status: number, type: string, message: string) =>
@@ -79,48 +83,61 @@ export const anthropicError = (status: number, type: string, message: string) =>
     contentType: "application/json",
   });
 
-export interface LlmProxyDeps {
-  readonly sessions: SessionLookup;
-  readonly tenants: TenantLookup;
-  readonly http: HttpClient.HttpClient;
-  readonly apiUrl: string;
-}
+const decodeModel = Schema.decodeOption(Schema.fromJsonString(Schema.Struct({ model: Schema.String })));
 
 export const isLlmPath = (pathname: string): boolean => pathname.startsWith("/llm/");
 
-export const handleLlm = (deps: LlmProxyDeps, request: HttpServerRequest) =>
+const unavailable = anthropicError(502, "api_error", "upstream unavailable");
+
+export const handleLlm = (request: HttpServerRequest) =>
   Effect.gen(function* () {
+    const sessions = yield* Sessions;
+    const tenants = yield* Tenants;
+    const usage = yield* LlmUsage;
+    const { url: apiUrl } = yield* AnthropicApi;
     const url = requestUrl(request);
     const route = parseLlmRoute(url.pathname);
     if (!route) return anthropicError(404, "not_found_error", "unknown LLM proxy route");
+    if (request.method !== "POST") return anthropicError(405, "invalid_request_error", "method not allowed");
     const headers = requestHeaders(request);
     const token = sessionTokenFrom(headers);
     if (!token) return anthropicError(401, "authentication_error", "missing session token");
-    const grant = yield* deps.sessions(SessionKey.make(route.sessionKey)).authorize(token);
+    const grant = yield* sessions.get(route.sessionKey).authorize(token);
     if (!grant) return anthropicError(401, "authentication_error", "invalid or expired session token");
-    if (budgetExceeded(grant)) {
+    if (grant.auth !== "api_key") return anthropicError(403, "permission_error", "this session does not use an API key");
+    const spent = yield* usage.spent(route.sessionKey);
+    if (budgetExceeded(grant, spent)) {
       return anthropicError(
         400,
         "invalid_request_error",
-        `session budget of $${grant.maxBudgetUsd.toFixed(2)} is exhausted ($${grant.costUsd.toFixed(2)} spent)`,
+        `session budget of $${grant.maxBudgetUsd.toFixed(2)} is exhausted ($${Math.max(spent, grant.costUsd).toFixed(2)} spent)`,
       );
     }
-    const modelKey = yield* deps.tenants(grant.source, grant.tenantId).resolveModelKey(grant.requesterId);
+    const modelKey = yield* tenants.get(grant.source, grant.tenantId).resolveModelKey(grant.requesterId);
     if (!modelKey) return anthropicError(401, "authentication_error", "no Anthropic API key is configured");
 
-    const { method } = request;
-    if (method !== "GET" && method !== "POST") return anthropicError(405, "invalid_request_error", "method not allowed");
-    const body = method === "POST" ? yield* readBody(request, MAX_LLM_REQUEST_BYTES) : undefined;
-    return yield* forward(deps.http, {
-      method,
-      url: `${deps.apiUrl.replace(/\/+$/, "")}${route.path}${url.search}`,
-      headers: upstreamLlmHeaders(headers, modelKey.key),
-      body,
-    });
+    const body = yield* readBody(request, MAX_LLM_REQUEST_BYTES);
+    const model = Option.match(decodeModel(new TextDecoder().decode(body)), { onNone: () => "", onSome: (b) => b.model });
+    return yield* forward(
+      {
+        method: "POST",
+        url: `${apiUrl.replace(/\/+$/, "")}${route.path}${url.search}`,
+        headers: upstreamLlmHeaders(headers, modelKey.key),
+        body,
+      },
+      route.path === "/v1/messages"
+        ? (answer) =>
+            metered(answer, (tokens) =>
+              usage
+                .add(route.sessionKey, costOf(model, tokens))
+                .pipe(Effect.catch((error) => Effect.logError(`llm usage of ${route.sessionKey} was not recorded`, error))),
+            )
+        : undefined,
+    );
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logError("LLM proxy failed", cause).pipe(
-        Effect.as(anthropicError(502, "api_error", "upstream unavailable")),
-      ),
-    ),
+    Effect.catchTags({
+      BodyTooLarge: () => Effect.succeed(anthropicError(413, "request_too_large", "request body too large")),
+      BodyUnreadable: () => Effect.succeed(anthropicError(400, "invalid_request_error", "the request body broke off")),
+    }),
+    Effect.catch((error) => Effect.logError("LLM proxy failed", error).pipe(Effect.as(unavailable))),
   );

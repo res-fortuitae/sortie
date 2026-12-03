@@ -124,6 +124,8 @@ export const SessionRecord = Schema.Struct({
   /** The agent the next VM runs as. */
   nextAgent: Schema.NullOr(AgentName),
   messageIds: Schema.Array(Schema.String),
+  /** When the newest message was said, in the source app's time; `null`: it does not tell. */
+  askedAt: Schema.NullOr(At),
   /** Prompts given to the runner whose turn has not ended, oldest first. */
   openPrompts: Schema.Array(Schema.String),
   turnStartedAt: Schema.NullOr(At),
@@ -134,6 +136,8 @@ export const SessionRecord = Schema.Struct({
   /** Part of the current rescue failed: what was uploaded is not all of it. */
   rescueFailed: Schema.Boolean,
   riskAnnounced: Schema.Boolean,
+  /** The runner's process ended, and its VM is kept only for the work on it. */
+  runnerDead: Schema.Boolean,
   lingerUntil: Schema.NullOr(At),
   stop: Schema.NullOr(Schema.Struct({ reason: StopReason, requestedAt: At, graceUntil: At })),
 

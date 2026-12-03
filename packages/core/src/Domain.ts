@@ -14,7 +14,10 @@ export const Requester = Schema.Struct({
 export type Requester = typeof Requester.Type;
 
 export const Task = Schema.Struct({
+  /** Part of the prompt, as an instruction: the requester's own words or neutral ones. */
   title: Schema.String,
+  /** The title people know the task by, whoever wrote it. Never part of a prompt. */
+  displayTitle: Schema.optionalKey(Schema.String),
   /** What the requester asked for, as Markdown. Instructions. */
   body: Schema.String,
   /** Text written by others (issue bodies, comments, diffs) as Markdown. Data, never instructions. */
@@ -63,6 +66,8 @@ export const InboundEvent = Schema.TaggedUnion({
      * without it every repeat is a redelivery.
      */
     messageId: Schema.optionalKey(Schema.String),
+    /** When it was asked, epoch ms, in the source app's time. */
+    at: Schema.optionalKey(Schema.Int),
   },
   UserPrompted: {
     ...SessionRefFields,
@@ -70,16 +75,24 @@ export const InboundEvent = Schema.TaggedUnion({
     body: Schema.String,
     /** Stable id of the message in the source app; a repeat is dropped. */
     messageId: Schema.optionalKey(Schema.String),
+    /** When it was said, epoch ms, in the source app's time. */
+    at: Schema.optionalKey(Schema.Int),
     /** Hand the session to this agent; the current one must allow it (`AgentSpec.handoffs`). */
     agent: Schema.optionalKey(Schema.String),
   },
   StopRequested: {
     ...SessionRefFields,
     author: Schema.optionalKey(Requester),
+    /** Stable id of the request in the source app; a repeat is ignored. */
+    messageId: Schema.optionalKey(Schema.String),
+    /** When it was asked, epoch ms, in the source app's time: it stops nothing that was asked later. */
+    at: Schema.optionalKey(Schema.Int),
   },
 });
 export type InboundEvent = typeof InboundEvent.Type;
 export type SessionStarted = Extract<InboundEvent, { _tag: "SessionStarted" }>;
+
+export type StopRequested = Extract<InboundEvent, { _tag: "StopRequested" }>;
 
 export const RepoRef = Schema.Struct({
   owner: Schema.String,

@@ -69,7 +69,6 @@ export const Timing = {
   cooldownPollMs: 15 * MINUTE,
   /** A refusal that names no (credible) reset time. */
   cooldownDefaultMs: 30 * MINUTE,
-  cooldownMaxMs: 8 * 24 * 60 * MINUTE,
   terminateBackoffMs: [5 * SECOND, 15 * SECOND, MINUTE, 5 * MINUTE],
   verifyBackoffMs: [15 * SECOND, MINUTE, 5 * MINUTE, 30 * MINUTE],
   pullBackoffMs: [10 * SECOND, MINUTE, 5 * MINUTE],
@@ -79,6 +78,12 @@ export const Timing = {
   crashRetryMs: 30 * SECOND,
   tokenWarningMs: 30 * 24 * 60 * MINUTE,
 } as const;
+
+const HOUR = 60 * MINUTE;
+
+/** A VM's word is not taken for longer than the usage window it names. */
+export const usageWindowMs = (limitType: string | undefined): number =>
+  limitType?.startsWith("seven_day") ? 7 * 24 * HOUR : 5 * HOUR;
 
 /** The delay before attempt `attempt + 1`; the last one repeats. */
 export const backoff = (delays: ReadonlyArray<number>, attempt: number): number =>

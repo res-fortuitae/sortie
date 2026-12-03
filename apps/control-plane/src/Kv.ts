@@ -10,14 +10,14 @@ import type { KvRpc, KvWrite } from "./Rpc.ts";
 const { StoreError } = DurableStore;
 type StoreError = DurableStore.StoreError;
 
-const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
-
-/** Platform failures are defects of the storage API; here they are errors. */
-const guard = <A, E, R>(operation: string, key: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, StoreError, R> =>
+const guard = <A, E extends { readonly _tag: string }>(
+  operation: string,
+  key: string,
+  effect: Effect.Effect<A, E>,
+): Effect.Effect<A, StoreError> =>
   effect.pipe(
-    Effect.catchDefect((defect) => Effect.fail(new StoreError({ operation, key, message: message(defect) }))),
     Effect.mapError((error) =>
-      error instanceof StoreError ? error : new StoreError({ operation, key, message: message(error) }),
+      error instanceof StoreError ? error : new StoreError({ operation, key, message: error._tag }),
     ),
   );
 
@@ -39,8 +39,8 @@ const encodeWrites = (writes: ReadonlyArray<DurableStore.StoreWrite>): Effect.Ef
 /** Attempts of one optimistic update before giving up. */
 const MAX_SWAPS = 20;
 
-/** A `DurableStore` over any key-value access (the calls may fail or die). */
-export const storeOver = (kv: KvRpc): DurableStore.DurableStore => {
+/** A `DurableStore` over any key-value access. */
+export const storeOver = <E extends { readonly _tag: string }>(kv: KvRpc<E>): DurableStore.DurableStore => {
   const get: DurableStore.DurableStore["get"] = (key) =>
     guard("get", key.name, kv.kvGet(key.name)).pipe(
       Effect.flatMap((entry) => (entry === null ? Effect.succeedNone : Effect.asSome(decode(key, entry.value)))),
@@ -98,45 +98,66 @@ export const storeOver = (kv: KvRpc): DurableStore.DurableStore => {
   };
 };
 
-type Storage = Cloudflare.DurableObjectState["Service"]["storage"];
+type Storage = Pick<Cloudflare.DurableObjectState["Service"]["storage"], "get" | "list" | "transaction">;
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Key-value access to a Durable Object's own storage. */
-export const kvOver = (storage: Storage): KvRpc => {
-  const run = <A, E>(effect: Effect.Effect<A, E, RuntimeContext>): Effect.Effect<A> =>
-    effect.pipe(Effect.orDie, Effect.provide(RuntimeContext.phantom));
-  return {
-    kvGet: (name) =>
-      run(storage.get<unknown>(name)).pipe(Effect.map((value) => (value === undefined ? null : { name, value }))),
-    kvList: (prefix, after, limit) =>
-      run(
-        storage.list<unknown>({
-          prefix,
-          ...(after === null ? {} : { startAfter: after }),
-          ...(limit === null ? {} : { limit }),
-        }),
-      ).pipe(Effect.map((entries) => Array.from(entries, ([name, value]) => ({ name, value })))),
-    kvWrite: (writes) =>
-      run(
-        storage.transaction((txn) =>
-          Effect.forEach(
-            writes,
-            (entry) => (entry._tag === "Put" ? txn.put(entry.name, entry.value) : txn.delete(entry.name)),
-            { discard: true },
-          ),
-        ),
-      ),
-    kvSwap: (name, current, next) =>
-      run(
-        storage.transaction((txn) =>
-          Effect.gen(function* () {
-            const stored = yield* txn.get<unknown>(name);
-            if (!sameJson(stored, current?.value)) return false;
-            yield* txn.put(name, next);
-            return true;
-          }),
-        ),
-      ),
-  };
+/**
+ * A call to Durable Object storage. Alchemy turns a rejection of the platform
+ * into a defect; this is the one place that makes it the error it is.
+ */
+export const storageCall = <A, E extends { readonly message: string }>(
+  operation: string,
+  key: string,
+  effect: Effect.Effect<A, E, RuntimeContext>,
+): Effect.Effect<A, StoreError> => {
+  const failure = (message: string) => new StoreError({ operation, key, message });
+  return effect.pipe(
+    Effect.mapError((error) => failure(error.message)),
+    Effect.catchDefect((defect) => Effect.fail(failure(defect instanceof Error ? defect.message : String(defect)))),
+    Effect.provide(RuntimeContext.phantom),
+  );
 };
+
+/** Key-value access to a Durable Object's own storage. */
+export const kvOver = (storage: Storage): KvRpc<StoreError> => ({
+  kvGet: (name) =>
+    storageCall("get", name, storage.get<unknown>(name)).pipe(
+      Effect.map((value) => (value === undefined ? null : { name, value })),
+    ),
+  kvList: (prefix, after, limit) =>
+    storageCall(
+      "list",
+      prefix,
+      storage.list<unknown>({
+        prefix,
+        ...(after === null ? {} : { startAfter: after }),
+        ...(limit === null ? {} : { limit }),
+      }),
+    ).pipe(Effect.map((entries) => Array.from(entries, ([name, value]) => ({ name, value })))),
+  kvWrite: (writes) =>
+    storageCall(
+      "write",
+      writes.map((entry) => entry.name).join(","),
+      storage.transaction((txn) =>
+        Effect.forEach(
+          writes,
+          (entry) => (entry._tag === "Put" ? txn.put(entry.name, entry.value) : txn.delete(entry.name)),
+          { discard: true },
+        ),
+      ),
+    ),
+  kvSwap: (name, current, next) =>
+    storageCall(
+      "swap",
+      name,
+      storage.transaction((txn) =>
+        Effect.gen(function* () {
+          const stored = yield* txn.get<unknown>(name);
+          if (!sameJson(stored, current?.value)) return false;
+          yield* txn.put(name, next);
+          return true;
+        }),
+      ),
+    ),
+});

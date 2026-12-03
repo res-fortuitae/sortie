@@ -1,25 +1,33 @@
 /** Queue consumer: one accepted event to its session. A failure is retried by the queue. */
 import {
   type DurableStore,
+  type InboundEvent,
   type Integration,
   Integrations,
   type QueueMessage,
+  type SessionKey,
   sessionKey,
-  type SessionStarted,
 } from "@sortie/core";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { PendingStarts } from "./PendingStarts.ts";
-import type { SessionLookup } from "./Rpc.ts";
+import { type CallError, Sessions } from "./Rpc.ts";
 
 const REPORT_TIMEOUT = "10 seconds";
 
 /** A message overtook its session's start. */
-export class SessionNotStarted extends Data.TaggedError("SessionNotStarted")<{ readonly sessionKey: string }> {}
+export class SessionNotStarted extends Data.TaggedError("SessionNotStarted")<{ readonly sessionKey: SessionKey }> {}
+
+export type DispatchError = SessionNotStarted | DurableStore.StoreError | CallError;
 
 /** Tell the requester why nothing happened. Best effort: there is no session to keep it. */
-const report = (integration: Integration | undefined, event: SessionStarted, message: string) =>
+export const report = (
+  integration: Integration | undefined,
+  event: InboundEvent,
+  meta: Readonly<Record<string, string>>,
+  message: string,
+) =>
   Effect.suspend(() =>
     integration === undefined
       ? Effect.void
@@ -28,21 +36,25 @@ const report = (integration: Integration | undefined, event: SessionStarted, mes
             source: event.source,
             tenantId: event.tenantId,
             externalSessionId: event.externalSessionId,
-            meta: event.meta,
+            meta,
           })
           .error(message),
   ).pipe(
     Effect.timeout(REPORT_TIMEOUT),
-    Effect.catchCause((cause) => Effect.logWarning(`could not report to ${sessionKey(event)}: ${message}`, cause)),
+    Effect.catch((error) => Effect.logWarning(`could not report to ${sessionKey(event)}: ${message}`, error)),
   );
 
-export const dispatch = (
-  sessions: SessionLookup,
-  { event, origin }: QueueMessage,
-): Effect.Effect<void, SessionNotStarted | DurableStore.StoreError, Integrations | PendingStarts> =>
+/** How to name an agent belongs to the refusal of one nobody knows. */
+const withUsage = (integration: Integration | undefined, code: string, message: string) =>
+  code === "unknown_agent" && integration?.usage !== undefined ? `${message}\n\n${integration.usage}` : message;
+
+export const dispatch = ({
+  event,
+  origin,
+}: QueueMessage): Effect.Effect<void, DispatchError, Integrations | PendingStarts | Sessions> =>
   Effect.gen(function* () {
     const key = sessionKey(event);
-    const session = sessions(key);
+    const session = (yield* Sessions).get(key);
     const pending = yield* PendingStarts;
     /** Retried while its session may still come to exist; nobody's otherwise. */
     const orphaned = Effect.gen(function* () {
@@ -58,7 +70,9 @@ export const dispatch = (
         const enriched = yield* integration?.enrich?.({ ...event, meta: { ...meta, ...event.meta } }) ?? Effect.succeed(event);
         const result = yield* session.start(enriched, origin);
         yield* pending.clear(key);
-        if (result._tag === "Rejected") yield* report(integration, enriched, result.message);
+        if (result._tag === "Rejected") {
+          yield* report(integration, enriched, enriched.meta, withUsage(integration, result.code, result.message));
+        }
         return;
       }
       case "UserPrompted": {
@@ -67,6 +81,6 @@ export const dispatch = (
         return result._tag === "UnknownSession" ? yield* orphaned : undefined;
       }
       case "StopRequested":
-        return (yield* session.stop()) === null ? yield* orphaned : undefined;
+        return (yield* session.stop(event)) === null ? yield* orphaned : undefined;
     }
   });

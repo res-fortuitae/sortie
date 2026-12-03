@@ -1,9 +1,9 @@
 /**
  * Minimal server-rendered pages (no frameworks, every value escaped):
  *
- *   GET  /integrations/<id>/install       → redirect to the app's OAuth consent
- *   GET  /integrations/<id>/callback      → store the install grant; workspace-key form
- *   POST /integrations/<id>/workspace-key → set / clear the workspace Anthropic key
+ *   GET  /integrations/<id>/install       → redirect to the app's OAuth consent (owner only)
+ *   GET  /integrations/<id>/callback      → store the install grant; workspace-key form (owner only)
+ *   POST /integrations/<id>/workspace-key → set / clear the workspace Anthropic key (owner only)
  *   GET  /settings?t=<signed>             → personal Anthropic key + "Link GitHub"
  *   POST /settings                        → set / clear the personal key, unlink GitHub
  *   GET  /github/callback                 → store the user's GitHub grant + identity
@@ -11,42 +11,31 @@
  * Saving a credential for a session that waits on one (`sessionKey` claim)
  * resumes it.
  */
-import { type Integrations, SessionKey, type Settings } from "@sortie/core";
-import type { GitHub } from "@sortie/github";
+import { Integrations, SessionKey } from "@sortie/core";
+import { GitHub } from "@sortie/github";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { adminAccess, CHALLENGE } from "./AdminAuth.ts";
+import { type AdminPassword, EncryptionKey, InstallPolicy, PublicOrigin } from "./Config.ts";
 import { html, page, raw, type SafeHtml } from "./Html.ts";
+import { InstallFlows } from "./InstallFlows.ts";
 import * as Links from "./Links.ts";
-import type { SessionLookup, TenantRpc } from "./Rpc.ts";
-import type { TenantLookup } from "./Tokens.ts";
-import { requestUrl } from "./Upstream.ts";
+import { Sessions, type TenantRpc, Tenants } from "./Rpc.ts";
+import { readForm, requestUrl } from "./Upstream.ts";
 
-export interface PagesDeps {
-  readonly settings: Settings;
-  readonly integrations: Integrations["Service"];
-  readonly tenants: TenantLookup;
-  readonly sessions: SessionLookup;
-  readonly github: GitHub["Service"];
-}
-
-const respond = (title: string, body: SafeHtml, status = 200) =>
+const respond = (title: string, body: SafeHtml, status = 200, headers: Record<string, string> = {}) =>
   HttpServerResponse.text(page(title, body), {
     status,
     contentType: "text/html; charset=utf-8",
-    headers: { "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer" },
+    headers: { "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer", ...headers },
   });
 
 const problem = (message: string, status = 400) => respond("Something went wrong", html`<p class="err">${message}</p>`, status);
-
-const formFields = (request: HttpServerRequest) =>
-  request.text.pipe(
-    Effect.map((body) => new URLSearchParams(body)),
-    Effect.orElseSucceed(() => new URLSearchParams()),
-  );
 
 /** API keys (`api_key` agents only); the subscription token belongs on `/admin`. */
 export const validateAnthropicKey = (key: string): string | undefined => {
@@ -62,18 +51,39 @@ export const validateAnthropicKey = (key: string): string | undefined => {
 export const isPagePath = (pathname: string): boolean =>
   pathname === "/settings" || pathname === "/github/callback" || /^\/integrations\/[^/]+\/[^/]+$/.test(pathname);
 
-export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
-  const secret = Redacted.value(deps.settings.encryptionKey);
+export type PageServices =
+  | AdminPassword
+  | EncryptionKey
+  | GitHub
+  | InstallFlows
+  | InstallPolicy
+  | Integrations
+  | PublicOrigin
+  | Sessions
+  | Tenants;
+
+const decodeSessionKey = Schema.decodeOption(SessionKey);
+
+const pages = Effect.fnUntraced(function* (request: HttpServerRequest) {
+  const integrations = yield* Integrations;
+  const installs = yield* InstallFlows;
+  const policy = yield* InstallPolicy;
+  const github = yield* GitHub;
+  const sessions = yield* Sessions;
+  const tenants = yield* Tenants;
+  const secret = Redacted.value((yield* EncryptionKey).key);
   const url = requestUrl(request);
-  const base = Links.trimOrigin(Option.getOrElse(deps.settings.publicUrl, () => url.origin));
+  const base = (yield* PublicOrigin).resolve(url.origin);
 
   const resumeIfWaiting = (sessionKey: string | undefined) =>
-    sessionKey
-      ? deps
-          .sessions(SessionKey.make(sessionKey))
+    Option.match(decodeSessionKey(sessionKey ?? ""), {
+      onNone: () => Effect.void,
+      onSome: (key) =>
+        sessions
+          .get(key)
           .resume()
-          .pipe(Effect.catchCause((cause) => Effect.logWarning("resume failed", cause)))
-      : Effect.void;
+          .pipe(Effect.catch((error) => Effect.logWarning("resume failed", error))),
+    });
 
   // ── /integrations/<id>/… ──
 
@@ -90,9 +100,14 @@ export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
 
   const integrationRoute = (id: string, action: string) =>
     Effect.gen(function* () {
-      const integration = deps.integrations.get(id);
-      if (!integration) return problem(`Unknown integration "${id}".`, 404);
-      const install = integration.install;
+      if (!integrations.get(id)) return problem(`Unknown integration "${id}".`, 404);
+      switch (yield* adminAccess(request)) {
+        case "disabled":
+          return problem("Apps are installed by the owner: set ADMIN_PASSWORD first.", 403);
+        case "refused":
+          return respond("Sign in", html`<p class="err">Sign in with the admin password.</p>`, 401, CHALLENGE);
+      }
+      const install = installs.get(id);
       const redirectUri = `${base}/integrations/${id}/callback`;
 
       if (action === "install" && request.method === "GET") {
@@ -112,7 +127,14 @@ export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
         const result = yield* install.complete({ redirectUri, code }).pipe(Effect.result);
         if (result._tag === "Failure") return problem(`Could not complete the install: ${result.failure.message}`, 502);
         const { tenantId, tenantName, grant } = result.success;
-        const tenant = deps.tenants(id, tenantId);
+        if (!policy.allows(id, tenantId)) {
+          yield* Effect.logWarning(`install of ${id} in ${tenantId} refused`);
+          return problem(
+            `Workspace "${tenantName}" (${tenantId}) is not one of the owner's. Add its id to OWNER_LINEAR_ORGANIZATION_IDS, deploy, and install again.`,
+            403,
+          );
+        }
+        const tenant = tenants.get(id, tenantId);
         yield* tenant.saveInstall({ grant, tenantName });
         const status = yield* tenant.status();
         const adminToken = yield* Links.sign(secret, "admin", { source: id, tenantId, exp: (yield* Clock.currentTimeMillis) + Links.ADMIN_LINK_TTL_MS });
@@ -124,11 +146,11 @@ ${workspaceKeyForm(adminToken, id, status)}`,
       }
 
       if (action === "workspace-key" && request.method === "POST") {
-        const form = yield* formFields(request);
+        const form = yield* readForm(request);
         const adminToken = form.get("t") ?? "";
         const claims = yield* Links.verifyAdmin(secret, adminToken);
-        if (!claims || claims.source !== id) return problem("This admin link expired. Reinstall the app to get a new one.", 403);
-        const tenant = deps.tenants(claims.source, claims.tenantId);
+        if (!claims || claims.source !== id || !policy.allows(id, claims.tenantId)) return problem("This admin link expired. Reinstall the app to get a new one.", 403);
+        const tenant = tenants.get(claims.source, claims.tenantId);
         let notice: SafeHtml;
         if (form.get("action") === "clear") {
           yield* tenant.setWorkspaceModelKey(null);
@@ -155,7 +177,7 @@ ${workspaceKeyForm(adminToken, id, status)}`,
   const githubLinkUrl = (claims: Links.UserClaims) =>
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((now) => Links.sign(secret, "github", { ...claims, exp: now + Links.OAUTH_STATE_TTL_MS })),
-      Effect.map((state) => deps.github.userAuthorizeUrl({ redirectUri: `${base}/github/callback`, state })),
+      Effect.map((state) => github.userAuthorizeUrl({ redirectUri: `${base}/github/callback`, state })),
     );
 
   const settingsPage = (token: string, claims: Links.UserClaims, tenant: TenantRpc, notice?: SafeHtml) =>
@@ -194,14 +216,14 @@ ${workspaceKeyForm(adminToken, id, status)}`,
       const token = url.searchParams.get("t") ?? "";
       const claims = yield* Links.verifyUser(secret, token, "settings");
       if (!claims) return problem("This settings link is invalid or expired. Ask the agent for a new one.", 403);
-      return yield* settingsPage(token, claims, deps.tenants(claims.source, claims.tenantId));
+      return yield* settingsPage(token, claims, tenants.get(claims.source, claims.tenantId));
     }
     if (request.method !== "POST") return problem("Method not allowed.", 405);
-    const form = yield* formFields(request);
+    const form = yield* readForm(request);
     const token = form.get("t") ?? "";
     const claims = yield* Links.verifyUser(secret, token, "settings");
     if (!claims) return problem("This settings link is invalid or expired. Ask the agent for a new one.", 403);
-    const tenant = deps.tenants(claims.source, claims.tenantId);
+    const tenant = tenants.get(claims.source, claims.tenantId);
     const action = form.get("action");
     let notice: SafeHtml;
     if (action === "clear") {
@@ -234,13 +256,13 @@ ${workspaceKeyForm(adminToken, id, status)}`,
     const code = url.searchParams.get("code");
     if (!code) return problem("Missing OAuth code.");
     const linked = yield* Effect.gen(function* () {
-      const grant = yield* deps.github.exchangeUserCode({ code, redirectUri: `${base}/github/callback` });
-      const user = yield* deps.github.getAuthenticatedUser(grant.accessToken);
+      const grant = yield* github.exchangeUserCode({ code, redirectUri: `${base}/github/callback` });
+      const user = yield* github.getAuthenticatedUser(grant.accessToken);
       return { grant, user };
     }).pipe(Effect.result);
     if (linked._tag === "Failure") return problem(`Could not link GitHub: ${linked.failure.message}`, 502);
     const { grant, user } = linked.success;
-    const tenant = deps.tenants(claims.source, claims.tenantId);
+    const tenant = tenants.get(claims.source, claims.tenantId);
     yield* tenant.saveGitHub(claims.userId, {
       grant,
       identity: {
@@ -263,15 +285,21 @@ ${workspaceKeyForm(adminToken, id, status)}`,
     );
   });
 
-  const route = (): Effect.Effect<HttpServerResponse.HttpServerResponse> => {
-    if (url.pathname === "/settings") return settingsRoute;
-    if (url.pathname === "/github/callback") return githubCallback;
-    const match = /^\/integrations\/([^/]+)\/([^/]+)$/.exec(url.pathname);
-    if (match?.[1] && match[2]) return integrationRoute(decodeURIComponent(match[1]), match[2]);
-    return Effect.succeed(problem("Not found.", 404));
-  };
+  if (url.pathname === "/settings") return yield* settingsRoute;
+  if (url.pathname === "/github/callback") return yield* githubCallback;
+  const [, id, action] = /^\/integrations\/([A-Za-z0-9_-]+)\/([^/]+)$/.exec(url.pathname) ?? [];
+  return id !== undefined && action !== undefined ? yield* integrationRoute(id, action) : problem("Not found.", 404);
+});
 
-  return route().pipe(
-    Effect.catchCause((cause) => Effect.logError("page failed", cause).pipe(Effect.as(problem("Internal error.", 500)))),
+export const handlePages = (
+  request: HttpServerRequest,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, PageServices> =>
+  pages(request).pipe(
+    Effect.catchTags({
+      BodyTooLarge: () => Effect.succeed(problem("The form is too large.", 413)),
+      BodyUnreadable: () => Effect.succeed(problem("The form broke off. Try again.")),
+    }),
+    Effect.catch((error) =>
+      Effect.logError("page failed", error).pipe(Effect.as(problem("Storage is unavailable. Try again.", 503))),
+    ),
   );
-};

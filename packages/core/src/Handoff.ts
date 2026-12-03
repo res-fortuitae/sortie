@@ -12,19 +12,28 @@ export const SessionOutcome = Schema.Literals([
   "timed_out",
   "budget_exhausted",
   "rate_limited",
+  /** Ended, and the agent asks for a decision (see `outcomeOfResult`). */
   "needs_input",
   "vm_lost",
 ]);
 export type SessionOutcome = typeof SessionOutcome.Type;
 
+const AsksForInput = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["blocked", "needs_input"]) }),
+  Schema.Struct({ openQuestions: Schema.NonEmptyArray(Schema.String) }),
+]);
+const asksForInput = Schema.is(AsksForInput);
+
+/** What a successful turn's structured result says about its outcome, whatever else the agent's schema holds. */
+export const outcomeOfResult = (structured: unknown): SessionOutcome =>
+  asksForInput(structured) ? "needs_input" : "completed";
+
 export const SessionErrorCode = Schema.Literals([
   "unknown_agent",
-  "requester_not_allowed",
   "repository_not_allowed",
   "needs_credentials",
   "claude_auth_expired",
   "claude_auth_mismatch",
-  "concurrency_limit",
   "provision_failed",
   "provision_timeout",
   "no_capacity",
@@ -33,7 +42,6 @@ export const SessionErrorCode = Schema.Literals([
   "turn_timeout",
   "session_timeout",
   "vm_lost",
-  "push_failed",
   "work_at_risk",
   "runner_failed",
   "internal",

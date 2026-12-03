@@ -22,7 +22,6 @@ import {
   AgentRegistry,
   CredentialVault,
   Crypto,
-  type HttpSettings,
   IdempotencyStore,
   Ids,
   McpServerRegistry,
@@ -44,6 +43,7 @@ import type * as HttpRouter from "effect/http/HttpRouter";
 import type * as Path from "effect/Path";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
+import type { HttpSettings } from "./Config.ts";
 import { layerAuthorization, layerRequestValidation, storeUnavailable } from "./Authorization.ts";
 import { encodeCallback } from "./Callback.ts";
 import { SessionGateway } from "./Gateway.ts";
@@ -248,7 +248,6 @@ export const layerSessionHandlers = HttpApiBuilder.group(
             // Refused: there is no session to end. `Unavailable` may still have started one.
             Effect.tapErrorTag("unknown_agent", () => forget),
             Effect.tapErrorTag("repository_not_allowed", () => forget),
-            Effect.tapErrorTag("concurrency_limit", () => forget),
           );
         return { sessionId, status, agent: bundle.spec.name, url: `/v1/sessions/${sessionId}` };
       });

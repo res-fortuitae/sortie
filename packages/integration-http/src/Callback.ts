@@ -1,7 +1,6 @@
 /** Callback delivery: one signed, unredirected POST per event. */
 import { CallbackEventFilter, type CreateSession, PublicEventJson, Signature, toPublicEvent } from "@sortie/client";
 import {
-  type HttpSettings,
   Ids,
   IntegrationError,
   isTerminalEvent,
@@ -18,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type { HttpSettings } from "./Config.ts";
 import { checkOutboundUrl } from "./OutboundUrl.ts";
 
 export const CALLBACK_TIMEOUT = Duration.seconds(10);

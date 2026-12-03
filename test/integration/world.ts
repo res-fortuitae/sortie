@@ -6,21 +6,22 @@
  *
  * Time is a `TestClock`: it moves only when a test says so.
  */
-import { handleRequest, Edge, layerEdge, type EdgeServices } from "@sortie/control-plane/routes/index";
-import { dispatch } from "@sortie/control-plane/Dispatch";
+import { handleRequest, layerEdge, type EdgeServices } from "@sortie/control-plane/routes/index";
+import { BoatKey } from "@sortie/control-plane/BoatKey";
+import { abandon, consume, MAX_RETRIES, retryDelaySeconds } from "@sortie/control-plane/Consumer";
+import { QueuedEvent } from "@sortie/control-plane/EventSpool";
+import * as Rpc from "@sortie/control-plane/Rpc";
+import { type Settings, SettingsConfig } from "@sortie/control-plane/Settings";
 import { layerControlPlane } from "@sortie/control-plane/Services";
 import { layerSlackThreads } from "@sortie/control-plane/Threads";
 import { outbound } from "@sortie/control-plane/Upstream";
 import { QueueUnavailable, WebhookSink } from "@sortie/control-plane/Webhooks";
 import { layerSortieClient, SortieClient } from "@sortie/client";
+import { DEFAULT_HTTP_KEY_ID } from "@sortie/integration-http";
 import {
   AgentName,
-  DEFAULT_HTTP_KEY_ID,
   layerMcpServers,
   McpServerName,
-  QueueMessage,
-  type Settings,
-  SettingsConfig,
 } from "@sortie/core";
 import type { SessionEnvironment } from "@sortie/session";
 import { layerAgentRegistryTest, layerRescueMemory, makeAgentBundle } from "@sortie/testing";
@@ -272,9 +273,9 @@ const make = (options: Servers, settings: Settings, logs: ReadonlyArray<string>)
       const run = Effect.runPromiseWith(context);
       options.serve((request) => run(edge(request)));
 
-      const consume = ({ body }: Queued) =>
-        Schema.decodeEffect(Schema.fromJsonString(QueueMessage))(body).pipe(
-          Effect.flatMap((message) => dispatch(sessions.lookup, message)),
+      const handle = ({ body, attempt }: Queued) =>
+        Schema.decodeEffect(Schema.fromJsonString(Schema.Json))(body).pipe(
+          Effect.flatMap(attempt > MAX_RETRIES + 1 ? abandon : consume),
           Effect.provide(context),
           Effect.exit,
         );
@@ -287,9 +288,11 @@ const make = (options: Servers, settings: Settings, logs: ReadonlyArray<string>)
           all.filter(({ at }) => at > now),
         ]);
         for (const message of messages) {
-          const exit = yield* consume(message);
-          if (exit._tag === "Failure" && message.attempt < 4) {
-            yield* Ref.update(queue.messages, (all) => [...all, { ...message, at: now + 5_000, attempt: message.attempt + 1 }]);
+          const exit = yield* handle(message);
+          if (exit._tag === "Failure") {
+            // After the last one, to the dead-letter queue.
+            const at = now + retryDelaySeconds(message.attempt) * 1000;
+            yield* Ref.update(queue.messages, (all) => [...all, { ...message, at, attempt: message.attempt + 1 }]);
           }
         }
         const alarmed = yield* sessions.alarms;
@@ -393,7 +396,7 @@ const layerSink = Layer.effect(
         Effect.gen(function* () {
           const failing = yield* Ref.modify(failures, (n) => [n > 0, Math.max(0, n - 1)]);
           if (failing) return yield* new QueueUnavailable({ message: "down" });
-          const body = yield* Effect.orDie(Schema.encodeEffect(Schema.fromJsonString(QueueMessage))(message));
+          const body = yield* Effect.orDie(Schema.encodeEffect(Schema.fromJsonString(QueuedEvent))(message));
           const entry = { body, at: yield* Clock.currentTimeMillis, attempt: 1 };
           yield* Ref.update(messages, (all) => [...all, entry]);
           yield* Ref.update(taken, (all) => [...all, entry]);
@@ -448,13 +451,18 @@ const layerWorld = (overrides: Readonly<Record<string, string>>, logs: ReadonlyA
         Effect.gen(function* () {
           const { lookup: sessions } = yield* Sessions;
           const { lookup: tenants } = yield* Tenants;
+          const stubs = Layer.mergeAll(
+            Layer.succeed(Rpc.Sessions, { get: sessions }),
+            Layer.succeed(Rpc.Tenants, { get: tenants }),
+          );
           // As the Linear install flow leaves it.
           yield* tenants("linear", ORG).saveInstall({ grant: { accessToken: SECRETS.linearToken }, tenantName: "Acme" });
           return layerEdge.pipe(
             Layer.provideMerge(
-              Layer.mergeAll(Layer.succeed(Edge, { settings, sessions, tenants }), layerRescueMemory(), layerSink),
+              Layer.mergeAll(layerRescueMemory(), layerSink, Layer.succeed(BoatKey, { expiresAt: Option.none() })),
             ),
-            Layer.provideMerge(layerControlPlane(settings, tenants, layerSlackThreads(sessions))),
+            Layer.provideMerge(layerControlPlane(settings, layerSlackThreads.pipe(Layer.provide(stubs)))),
+            Layer.provideMerge(stubs),
           );
         }),
       );

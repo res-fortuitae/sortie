@@ -1,10 +1,9 @@
 import {
-  ConcurrencyLimit,
+  type HttpKey,
   isTerminalStatus,
   layerSortieClient,
   MessageAccepted,
   RepositoryNotAllowed,
-  SessionClosed,
   SessionId,
   SessionNotFound,
   type SessionStatus,
@@ -15,7 +14,6 @@ import {
 import {
   AgentName,
   type CredentialVault,
-  type HttpKey,
   type IdempotencyStore,
   layerMcpServers,
   layerTriggerAllowlist,
@@ -85,7 +83,7 @@ export const SERVERS: ReadonlyArray<McpServerSpec> = [
   server("other", {}),
 ];
 
-type CreateFailure = RepositoryNotAllowed | ConcurrencyLimit | Unavailable;
+type CreateFailure = RepositoryNotAllowed | Unavailable;
 
 /** Sessions in a map; `failNext` makes the next create fail, `onCreate` runs inside it. */
 export class TestGateway extends Context.Service<
@@ -159,9 +157,6 @@ const layerGateway: Layer.Layer<SessionGateway | TestGateway> = Layer.effectCont
       message: (request) =>
         Effect.gen(function* () {
           const { status } = yield* find(request.sessionId);
-          if (status === "stopped") {
-            return yield* new SessionClosed({ sessionId: request.sessionId, message: "The session ended." });
-          }
           yield* Ref.update(messages, (all) => [...all, request]);
           return MessageAccepted.make({ status });
         }),
@@ -292,7 +287,12 @@ export const raw = (path: string, options: RawOptions = {}) =>
     const method = options.method ?? (options.body === undefined ? "GET" : "POST");
     const body =
       options.body === undefined ? "" : typeof options.body === "string" ? options.body : JSON.stringify(options.body);
-    const signature = yield* Signature.sign(options.key ?? K1, { method, target: path, body });
+    const signature = yield* Signature.sign(options.key ?? K1, {
+      method,
+      target: path,
+      body,
+      ...(options.headers?.["idempotency-key"] === undefined ? {} : { idempotencyKey: options.headers["idempotency-key"] }),
+    });
     const headers: Record<string, string> = {
       "content-type": "application/json",
       ...signature,

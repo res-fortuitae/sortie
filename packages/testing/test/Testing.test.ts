@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   layerRescueMemory,
   layerSandboxProviderTest,
@@ -121,16 +122,16 @@ describe("memory store", () => {
     ));
 });
 
-test("rescue uploads are capped, repeatable and separated by session", () =>
+test("rescue uploads are capped, whole and separated by session", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const store = yield* RescueStore;
-      const put = { sessionKey: testSessionKey, kind: "git-bundle", headSha: null, data: new Uint8Array([1, 2]) } as const;
+      const put = { sessionKey: testSessionKey, kind: "git-bundle", headSha: null, id: "a", bytes: 2, data: Stream.make(new Uint8Array([1, 2])) } as const;
       const first = yield* store.put(put);
-      expect(yield* store.put(put)).toEqual(first);
+      expect((yield* Effect.flip(store.put({ ...put, id: "b", bytes: 3 })))._tag).toBe("RescueInterrupted");
       expect(yield* store.list(testSessionKey)).toEqual([first.key]);
       expect(yield* store.list(sessionKey({ source: "http", tenantId: "board", externalSessionId: "ses" }))).toEqual([]);
-      const big = yield* Effect.flip(store.put({ ...put, data: new Uint8Array(5) }));
+      const big = yield* Effect.flip(store.put({ ...put, bytes: 5 }));
       expect(big._tag).toBe("RescueTooLarge");
       yield* store.removeSession(testSessionKey);
       expect((yield* Effect.flip(store.get(first.key)))._tag).toBe("RescueNotFound");

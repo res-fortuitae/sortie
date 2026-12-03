@@ -1,7 +1,6 @@
 import type { OAuthGrant } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import type { TenantRpc } from "../src/Rpc.ts";
 import { freshAccessToken, isUsable, needsRefresh, REFRESH_MARGIN_MS } from "../src/Tokens.ts";
 
 const now = Date.now();
@@ -27,7 +26,7 @@ const fakeTenant = () => {
         return true;
       }),
     endRefresh: (subject: string) => Effect.sync(() => void leases.delete(subject)),
-  } as unknown as TenantRpc;
+  };
   return { tenant, leases };
 };
 

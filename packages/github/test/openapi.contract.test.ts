@@ -18,6 +18,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -81,9 +82,9 @@ beforeAll(async () => {
 const settings = (): GitHubSettings => ({
   appId: "12345",
   appSlug: "octo-app",
-  privateKey,
+  privateKey: Redacted.make(privateKey),
   clientId: "Iv1.8a61f9b3a7aba766",
-  clientSecret: "secret",
+  clientSecret: Redacted.make("secret"),
   apiUrl: "https://api.github.com",
   webUrl: "https://github.com",
   gitUrl: "https://github.com",

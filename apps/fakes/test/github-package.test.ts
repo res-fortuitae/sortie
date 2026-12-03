@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { GitHub, layerGitHub } from "@sortie/github";
@@ -35,9 +36,9 @@ test("@sortie/github works end to end against the fake", async () => {
   const layer = layerGitHub({
     appId: "1",
     appSlug: "sortie-agent",
-    privateKey,
+    privateKey: Redacted.make(privateKey),
     clientId: "client",
-    clientSecret: "secret",
+    clientSecret: Redacted.make("secret"),
     apiUrl: github.url,
     webUrl: github.url,
     gitUrl: github.url,

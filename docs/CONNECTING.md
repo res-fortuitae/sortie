@@ -47,7 +47,7 @@ Who may trigger, as platform ids (comma-separated, never names):
 | Variable | Empty means |
 |---|---|
 | `OWNER_GITHUB_USER_IDS`, `OWNER_LINEAR_USER_IDS`, `OWNER_SLACK_USER_IDS`, `OWNER_SLACK_TEAM_IDS` | nobody |
-| `OWNER_GITHUB_REPOSITORY_IDS`, `OWNER_GITHUB_INSTALLATION_IDS`, `OWNER_LINEAR_ORGANIZATION_IDS` | any (the user list still applies) |
+| `OWNER_GITHUB_REPOSITORY_IDS`, `OWNER_GITHUB_INSTALLATION_IDS`, `OWNER_LINEAR_ORGANIZATION_IDS` | any (the user list still applies); but the Linear app installs only in a listed organization |
 | `OWNER_HTTP_USER_IDS` | any requester id: the signing key is the authentication. When set, the first id is the default requester |
 
 ### Point it at your repository

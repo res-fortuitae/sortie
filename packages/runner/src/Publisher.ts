@@ -15,7 +15,7 @@ import { isTransientPushFailure } from "./PushFailure.ts";
 import { RescueUploader } from "./Rescue.ts";
 import { StartedSession } from "./StartedSession.ts";
 import { truncate } from "./Text.ts";
-import { Workspace, type GitError, type PushError, type WorkspaceState } from "./Workspace.ts";
+import { Workspace, GitError, type PushError, type WorkspaceState } from "./Workspace.ts";
 
 export class Publisher extends Context.Service<
   Publisher,
@@ -30,6 +30,7 @@ export class Publisher extends Context.Service<
 export const PUSH_RETRIES = 3;
 const retryDelay = (attempt: number) => Duration.seconds(2 ** attempt);
 const CHECKPOINT_MESSAGE = "wip: checkpoint";
+const LEFT_BEHIND = "what was done is on another branch, in the stash or in a repository of its own, or git will not commit it";
 const MAX_MESSAGE = 2000;
 
 export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Control | Workspace | RescueUploader> =
@@ -96,23 +97,24 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           Effect.andThen(rescue),
         );
 
-      const pushed = (state: WorkspaceState, commits: number) =>
+      const pushed = (state: WorkspaceState, commits: number, left: boolean) =>
         Ref.set(checkpointed, 0).pipe(
           Effect.andThen(Ref.set(refused, false)),
           Effect.andThen(
-            control.send({ _tag: "Pushed", branch, headSha: state.headSha, commits, dirty: state.dirty }),
+            control.send({ _tag: "Pushed", branch, headSha: state.headSha, commits, dirty: left }),
           ),
+          Effect.andThen(left ? rescue : Effect.void),
         );
 
-      const pushRetrying = (state: WorkspaceState, commits: number, attempt = 1): Effect.Effect<void> =>
+      const pushRetrying = (state: WorkspaceState, commits: number, left: boolean, attempt = 1): Effect.Effect<void> =>
         pushOnce(state, attempt).pipe(
           Effect.matchEffect({
-            onSuccess: () => pushed(state, commits),
+            onSuccess: () => pushed(state, commits, left),
             onFailure: (error) =>
               isTransientPushFailure(error.reason) && attempt <= PUSH_RETRIES
                 ? control.send(pushFailed(error, attempt, false)).pipe(
                     Effect.andThen(Effect.sleep(retryDelay(attempt))),
-                    Effect.andThen(pushRetrying(state, commits, attempt + 1)),
+                    Effect.andThen(pushRetrying(state, commits, left, attempt + 1)),
                   )
                 : giveUp(error, attempt),
           }),
@@ -123,11 +125,12 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           yield* workspace.commitAll(message, coAuthors);
           const state = yield* workspace.state;
           const commits = state.ahead + (yield* Ref.get(checkpointed));
-          if (state.ahead > 0) return yield* pushRetrying(state, commits);
-          if (commits > 0) return yield* pushed(state, commits);
-          if (state.dirty) {
-            // Changes git would not commit (e.g. inside a nested repository).
-            yield* Effect.logWarning("uncommitted changes remain that git does not track");
+          const left = state.dirty || (yield* workspace.stranded);
+          if (state.ahead > 0) return yield* pushRetrying(state, commits, left);
+          if (commits > 0) return yield* pushed(state, commits, left);
+          if (left) {
+            yield* control.send(pushFailed(new GitError({ operation: "push", message: LEFT_BEHIND }), 1, true));
+            return yield* rescue;
           }
           return yield* control.send({ _tag: "NothingToPush" });
         }).pipe(

@@ -1,7 +1,7 @@
 import type { ControlCommand, RunnerEvent, StartRequest } from "@sortie/core";
 import { makeStartRequest } from "@sortie/testing";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { Done } from "effect/Cause";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -59,6 +59,8 @@ export class TestWorkspace extends Context.Service<
     readonly edit: Effect.Effect<void>;
     readonly setBusy: (busy: boolean) => Effect.Effect<void>;
     readonly failPushes: (...errors: ReadonlyArray<PushError>) => Effect.Effect<void>;
+    /** Work on another branch, say. */
+    readonly strand: Effect.Effect<void>;
     readonly failCommits: Effect.Effect<void>;
     readonly setPrepare: (effect: Effect.Effect<void, GitError>) => Effect.Effect<void>;
     readonly commits: Effect.Effect<ReadonlyArray<string>>;
@@ -71,6 +73,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
     const state = yield* Ref.make<WorkspaceState>({ headSha: "sha0", ahead: 0, dirty: false, busy: false });
     const failures = yield* Ref.make<ReadonlyArray<PushError>>([]);
     const commits = yield* Ref.make<ReadonlyArray<string>>([]);
+    const stranded = yield* Ref.make(false);
     const commitFails = yield* Ref.make(false);
     const pushes = yield* Ref.make(0);
     const prepare = yield* Ref.make<Effect.Effect<void, GitError>>(Effect.void);
@@ -80,6 +83,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
       notes: Effect.succeed("repo notes"),
       summary: Effect.succeed({ log: "abc one", status: "" }),
       state: Ref.get(state),
+      stranded: Ref.get(stranded),
       commitAll: (message) =>
         Effect.gen(function* () {
           if (yield* Ref.get(commitFails)) return yield* new GitError({ operation: "commit", message: "no commit" });
@@ -95,9 +99,10 @@ export const layerWorkspaceMemory = Layer.effectContext(
           yield* Ref.update(state, (s) => ({ ...s, ahead: 0 }));
         }),
       rescue: Ref.get(state).pipe(
-        Effect.map(({ ahead, dirty, headSha }): ReadonlyArray<RescueArtifact> => [
+        Effect.zip(Ref.get(stranded)),
+        Effect.map(([{ ahead, dirty, headSha }, left]): ReadonlyArray<RescueArtifact> => [
           ...(ahead > 0 ? [{ kind: "git-bundle" as const, headSha, data: new Uint8Array(3) }] : []),
-          ...(dirty ? [{ kind: "patch" as const, headSha, data: new Uint8Array(2) }] : []),
+          ...(dirty || left ? [{ kind: "patch" as const, headSha, data: new Uint8Array(2) }] : []),
         ]),
       ),
     }).pipe(
@@ -105,6 +110,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
         edit: Ref.update(state, (s) => ({ ...s, dirty: true })),
         setBusy: (busy) => Ref.update(state, (s) => ({ ...s, busy })),
         failPushes: (...errors) => Ref.set(failures, errors),
+        strand: Ref.set(stranded, true),
         failCommits: Ref.set(commitFails, true),
         setPrepare: (effect) => Ref.set(prepare, effect),
         commits: Ref.get(commits),
@@ -145,6 +151,8 @@ export class TestAgent extends Context.Service<
     readonly emit: (...events: ReadonlyArray<AgentEvent>) => Effect.Effect<void>;
     readonly exit: Effect.Effect<void>;
     readonly fail: (error: AgentError) => Effect.Effect<void>;
+    /** Defects when told this. */
+    readonly dieOn: (prompt: string) => Effect.Effect<void>;
     readonly started: Effect.Effect<ReadonlyArray<AgentStartOptions>>;
     readonly prompts: Effect.Effect<ReadonlyArray<string>>;
     readonly interrupts: Effect.Effect<number>;
@@ -155,17 +163,22 @@ export class TestAgent extends Context.Service<
 
 export const layerAgentMemory = Layer.effectContext(
   Effect.gen(function* () {
-    const events = yield* Queue.unbounded<AgentEvent, AgentError | Done>();
+    const events = yield* Queue.unbounded<AgentEvent, AgentError | Cause.Done>();
     const started = yield* Ref.make<ReadonlyArray<AgentStartOptions>>([]);
     const prompts = yield* Ref.make<ReadonlyArray<string>>([]);
     const interrupts = yield* Ref.make(0);
+    const fatal = yield* Ref.make<string | undefined>(undefined);
     const reaction = yield* Ref.make<ReadonlyArray<AgentEvent>>([]);
     return Context.make(AgentRunner, {
       start: (options) =>
         Ref.update(started, (all) => [...all, options]).pipe(
           Effect.as({
             events: Stream.fromQueue(events),
-            prompt: (text: string) => Ref.update(prompts, (all) => [...all, text]),
+            prompt: (text: string) =>
+              Ref.update(prompts, (all) => [...all, text]).pipe(
+                Effect.andThen(Ref.get(fatal)),
+                Effect.flatMap((prompt) => (prompt === text ? Effect.die(new Error("bug")) : Effect.void)),
+              ),
             interrupt: Ref.update(interrupts, (n) => n + 1).pipe(
               Effect.andThen(Ref.get(reaction)),
               Effect.flatMap((all) => Queue.offerAll(events, all)),
@@ -177,6 +190,7 @@ export const layerAgentMemory = Layer.effectContext(
       Context.add(TestAgent, {
         emit: (...all) => Queue.offerAll(events, all).pipe(Effect.asVoid),
         exit: Queue.end(events).pipe(Effect.asVoid),
+        dieOn: (prompt) => Ref.set(fatal, prompt),
         fail: (error) => Queue.fail(events, error).pipe(Effect.asVoid),
         started: Ref.get(started),
         prompts: Ref.get(prompts),

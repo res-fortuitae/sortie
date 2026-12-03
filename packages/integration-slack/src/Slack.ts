@@ -1,4 +1,5 @@
 import { AgentRegistry, IntegrationError, InvalidWebhook, reportEvent, TriggerAllowlist } from "@sortie/core";
+import { clampEvent } from "@sortie/core/EventLimits";
 import type {
   InboundEvent,
   InboundResponse,
@@ -8,7 +9,6 @@ import type {
   ReporterContext,
   SessionEvent,
   SessionStarted,
-  SlackSettings,
 } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -19,10 +19,11 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { layerSlackApi, SlackApi, toIntegrationError, within } from "./Api.ts";
 import type { Block, Reply, SessionStatus, SlackError } from "./Api.ts";
+import type { SlackSettings } from "./Config.ts";
 import { isStop, parseCommand } from "./Command.ts";
 import { code, escape, oneLine, plainText, split, toMrkdwn } from "./Mrkdwn.ts";
 import { SlackThreads } from "./Threads.ts";
-import { deliveryId, externalSessionId, LINK_ACTION, parseThread, receive, SOURCE, STOP_ACTION } from "./Webhook.ts";
+import { deliveryId, epochMs, externalSessionId, LINK_ACTION, parseThread, receive, SOURCE, STOP_ACTION } from "./Webhook.ts";
 import type { Actor, Incoming, Thread } from "./Webhook.ts";
 
 export class SlackIntegration extends Context.Service<SlackIntegration, Integration>()("SlackIntegration") {}
@@ -65,6 +66,11 @@ const refOf = (actor: Pick<Actor, "teamId">, thread: Thread) => ({
   tenantId: actor.teamId,
   externalSessionId: externalSessionId(thread),
 });
+
+const asked = (messageId: string, ts: string | undefined) => {
+  const at = epochMs(ts);
+  return { messageId, ...(at === undefined ? {} : { at }) };
+};
 
 const section = (mrkdwn: string): Block => ({ type: "section", text: { type: "mrkdwn", text: mrkdwn, verbatim: true } });
 
@@ -182,7 +188,7 @@ export const layerSlackIntegration = (
           ...(command.repository === undefined ? {} : { repository: command.repository }),
         },
         meta: { channel: thread.channel, threadTs: thread.threadTs, messageTs, userId: actor.userId },
-        messageId: messageTs,
+        ...asked(messageTs, messageTs),
       });
 
       const said = (message: Extract<Incoming, { _tag: "Said" }>): Effect.Effect<ReadonlyArray<InboundEvent>, InvalidWebhook> =>
@@ -195,8 +201,8 @@ export const layerSlackIntegration = (
             const author = { id: actor.userId };
             if (body === "") return [];
             return isStop(body)
-              ? [{ _tag: "StopRequested", ...refOf(actor, thread), author }]
-              : [{ _tag: "UserPrompted", ...refOf(actor, thread), author, body, messageId: message.ts }];
+              ? [{ _tag: "StopRequested", ...refOf(actor, thread), author, ...asked(message.ts, message.ts) }]
+              : [{ _tag: "UserPrompted", ...refOf(actor, thread), author, body, ...asked(message.ts, message.ts) }];
           }
           if (!message.addressed) return [];
           const command = isStop(message.text)
@@ -212,11 +218,11 @@ export const layerSlackIntegration = (
           return [];
         });
 
-      const stop = ({ actor, thread }: Extract<Incoming, { _tag: "Stop" }>) =>
+      const stop = ({ actor, thread, id, ts }: Extract<Incoming, { _tag: "Stop" }>) =>
         Effect.gen(function* () {
           if (!(yield* mayTrigger(actor))) return [];
           if (Option.isSome(yield* findThread(actor, thread))) {
-            return [{ _tag: "StopRequested", ...refOf(actor, thread), author: { id: actor.userId } } satisfies InboundEvent];
+            return [{ _tag: "StopRequested", ...refOf(actor, thread), author: { id: actor.userId }, ...asked(id, ts) } satisfies InboundEvent];
           }
           // Nobody else will: Slack leaves the status to the app.
           yield* api
@@ -264,7 +270,7 @@ export const layerSlackIntegration = (
             case "Slash":
               return yield* slash(incoming);
           }
-        });
+        }).pipe(Effect.map((events) => events.map(clampEvent)));
 
       const respond: NonNullable<Integration["respond"]> = (request) =>
         Effect.gen(function* () {

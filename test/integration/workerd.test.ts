@@ -28,6 +28,7 @@ setDefaultTimeout(60_000);
 
 const COMPATIBILITY = { date: "2026-11-01", flags: ["nodejs_compat"] };
 const QUEUE = "session-events";
+const DEAD = "dead-events";
 const STACK = { name: "Sortie", stage: "smoke" };
 const storage = mkdtempSync(join(tmpdir(), "sortie-workerd-"));
 const scope = Scope.makeUnsafe();
@@ -127,6 +128,7 @@ const start = Effect.gen(function* () {
     BOAT_ORG: "",
     // As Alchemy binds the attributes of resources.
     SessionEvents_queueName: QUEUE,
+    DeadEvents_queueName: DEAD,
     SampleRunner_name: "sample-runner",
     BOAT_OWNER_LABELS: "{}",
   };
@@ -146,7 +148,10 @@ const start = Effect.gen(function* () {
       { className: "SessionDO", sql: true },
       { className: "TenantDO", sql: true },
     ],
-    queueConsumers: [{ queueName: QUEUE, maxBatchSize: 1 }],
+    queueConsumers: [
+      { queueName: QUEUE, maxBatchSize: 1 },
+      { queueName: DEAD, maxBatchSize: 1 },
+    ],
     logging: { verbose: true, onOutput: (chunk) => void output.push(String(chunk)) },
   });
 });
@@ -189,6 +194,19 @@ const client = <A, E>(use: (client: SortieClient["Service"]) => Effect.Effect<A,
     ),
   );
 
+/** Dials as the runner does; `opened` once it is known. */
+const connect = async (url: string, token: string) => {
+  // Bun's WebSocket takes headers; the DOM types do not know.
+  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } } as never);
+  const closed = new Promise<CloseEvent>((resolve) => socket.addEventListener("close", resolve));
+  const opened = await new Promise<boolean>((resolve) => {
+    socket.addEventListener("open", () => resolve(true));
+    socket.addEventListener("error", () => resolve(false));
+    void closed.then(() => resolve(false));
+  });
+  return { socket, opened, closed };
+};
+
 describe("in workerd", () => {
   test("it constructs and answers", async () => {
     const health = await fetch(`${origin}/health`);
@@ -214,19 +232,20 @@ describe("in workerd", () => {
     const url = `${origin.replace("http", "ws")}/vm/${request!.sessionKey}/ws`;
     const refused = await fetch(url.replace("ws", "http"), { headers: { authorization: `Bearer ${token}` } });
     expect(refused.status).toBe(426);
+    expect((await connect(url, "wrong")).opened).toBe(false);
     const acks: Array<number> = [];
     const commands: Array<string> = [];
-    // Bun's WebSocket takes headers; the DOM types do not know.
-    const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } } as never);
-    socket.addEventListener("message", ({ data }) => {
+    const hear = ({ data }: MessageEvent) => {
       const frame: { _tag: string; ack?: number } = JSON.parse(String(data));
       if (frame._tag === "Ack") acks.push(frame.ack ?? 0);
       else commands.push(frame._tag);
-    });
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", resolve);
-      socket.addEventListener("error", reject);
-    });
+    };
+    // A runner that dials again replaces the connection it lost.
+    const first = await connect(url, token);
+    expect(first.opened).toBe(true);
+    const { socket } = await connect(url, token);
+    expect((await first.closed).code).toBe(4000);
+    socket.addEventListener("message", hear);
     socket.send(JSON.stringify({ _tag: "Hello", runnerVersion: "smoke", seq: 1 }));
     socket.send(JSON.stringify({ _tag: "Thought", text: "hello from a VM", ephemeral: false, seq: 2 }));
     await eventually("the acknowledgement", () => acks.includes(2));

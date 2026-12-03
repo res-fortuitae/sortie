@@ -1,17 +1,24 @@
 import { StartRequestJson } from "@sortie/core";
 import { makeStartRequest } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
+import { NodeServices } from "@effect/platform-node";
+import type { Done } from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { handleRequest } from "../src/Server.ts";
-import { layerSessionHost, SessionLauncher } from "../src/SessionHost.ts";
-import { SessionProgress } from "../src/Session.ts";
-import { settle } from "./support.ts";
+import { layerSessionHost, layerSessionLauncher, SessionLauncher } from "../src/SessionHost.ts";
+import { SessionError } from "../src/Session.ts";
+import { ControlConnector } from "../src/ControlConnector.ts";
+import { layerAgentMemory, layerHostTest, layerProcessesFake, settle } from "./support.ts";
 
 const body = Schema.encodeSync(StartRequestJson)(makeStartRequest());
 
@@ -47,10 +54,10 @@ describe("server", () => {
     const gate = Effect.runSync(Deferred.make<void>());
     const launched: Array<string> = [];
     await scenario(
-      (request) =>
+      (request, progress) =>
         Effect.gen(function* () {
           launched.push(request.sessionKey);
-          yield* (yield* SessionProgress).set("agent");
+          yield* progress.set("agent");
           yield* Deferred.await(gate);
         }),
       Effect.gen(function* () {
@@ -84,13 +91,87 @@ describe("server", () => {
 
   test("a failed session is failed; its error is not exposed", () =>
     scenario(
-      () => Effect.fail("secret detail"),
+      () => Effect.fail(new SessionError({ code: "runner_failed", message: "secret detail" })),
       Effect.gen(function* () {
         yield* call("POST", "/start", body);
         yield* settle;
         const status = yield* call("GET", "/status");
         expect(JSON.parse(status.text)).toMatchObject({ state: "failed" });
         expect(status.text).not.toContain("secret detail");
+      }),
+    ));
+
+  const logs = (launch: SessionLauncher["Service"]["launch"]) =>
+    Effect.gen(function* () {
+      const lines: Array<string> = [];
+      const logger = Logger.make(({ message }) => void lines.push(String(message)));
+      yield* Effect.gen(function* () {
+        yield* call("POST", "/start", body);
+        yield* settle;
+      }).pipe(
+        Effect.provide(layerSessionHost.pipe(Layer.provide(Layer.succeed(SessionLauncher, { launch })))),
+        Effect.provide(Layer.mergeAll(Logger.layer([logger]), TestClock.layer())),
+      );
+      return lines.join("\n");
+    });
+
+  test("why a session died is logged, without its credentials", async () => {
+    const died = await Effect.runPromise(logs(() => Effect.die(new Error("boom with oauth-token"))));
+    expect(died).toContain("boom with ***");
+    const failed = await Effect.runPromise(
+      logs(() => Effect.fail(new SessionError({ code: "runner_failed", message: "no agent" }))),
+    );
+    expect(failed).toContain("no agent");
+  });
+});
+
+describe("the launcher", () => {
+  test("a defect while a session's layers are built is reported as Failed", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const sent: Array<string> = [];
+        const connector = Layer.succeed(ControlConnector, {
+          connect: () =>
+            Effect.gen(function* () {
+              const frames = yield* Queue.unbounded<string, Done>();
+              return {
+                send: (text) =>
+                  Effect.gen(function* () {
+                    sent.push(text);
+                    const seq = /"seq":(\d+)/.exec(text)?.[1];
+                    if (seq !== undefined) yield* Queue.offer(frames, `{"_tag":"Ack","ack":${seq}}`);
+                    return true;
+                  }),
+                frames: Stream.fromQueue(frames),
+              };
+            }),
+        });
+        const broken = Object.defineProperty(makeStartRequest(), "repo", {
+          get: () => {
+            throw new Error("no repository");
+          },
+        });
+        const exit = yield* SessionLauncher.pipe(
+          Effect.flatMap(({ launch }) => launch(broken, { set: () => Effect.void })),
+          Effect.exit,
+          Effect.provide(
+            layerSessionLauncher.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  connector,
+                  layerAgentMemory,
+                  layerProcessesFake,
+                  layerHostTest("/tmp"),
+                  NodeServices.layer,
+                  FetchHttpClient.layer,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(exit).toMatchObject({ _tag: "Failure" });
+        expect(sent.join()).toContain('"_tag":"Failed"');
+        expect(sent.join()).toContain('"code":"internal"');
       }),
     ));
 });

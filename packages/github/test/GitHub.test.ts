@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -58,9 +59,9 @@ beforeAll(async () => {
 const settings = (overrides: Partial<GitHubSettings> = {}): GitHubSettings => ({
   appId: "12345",
   appSlug: "sortie-agent",
-  privateKey: pkcs8Pem,
+  privateKey: Redacted.make(pkcs8Pem),
   clientId: "Iv1.client",
-  clientSecret: "client-secret",
+  clientSecret: Redacted.make("client-secret"),
   apiUrl: "https://api.example.test",
   webUrl: "https://web.example.test",
   gitUrl: "https://git.example.test",
@@ -200,7 +201,7 @@ describe("installation tokens", () => {
     const { mem, promise } = run(
       GitHub.use((gh) => gh.installationToken({ owner: "acme", name: "sample" })),
       () => undefined,
-      { privateKey: "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n" },
+      { privateKey: Redacted.make("-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n") },
     );
     const error = failure(await promise);
     expect(error._tag).toBe("GitHubError");
@@ -212,7 +213,7 @@ describe("installation tokens", () => {
     const { promise } = run(
       GitHub.use((gh) => gh.installationToken({ owner: "acme", name: "sample" })),
       installationRoutes(60 * 60 * 1000, { issued: 0 }),
-      { privateKey: pkcs8Pem.replace(/\n/g, "\\n") },
+      { privateKey: Redacted.make(pkcs8Pem.replace(/\n/g, "\\n")) },
     );
     expect((await promise)._tag).toBe("Success");
   });

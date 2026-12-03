@@ -129,10 +129,10 @@ describe("the HTTP API, as Board's listener uses it", () => {
         const client = yield* SortieClient;
         const claude = yield* Claude;
         const listener = yield* Board;
-        const statuses: Array<number> = [];
+        const statuses: Array<number | "no server"> = [];
         yield* claude.script((turn) =>
           Effect.gen(function* () {
-            statuses.push((yield* callTool(turn, "note")).status);
+            statuses.push(turn.options.mcpServers?.["board"] === undefined ? "no server" : (yield* callTool(turn, "note")).status);
             return yield* addsALine(turn);
           }),
         );
@@ -141,11 +141,11 @@ describe("the HTTP API, as Board's listener uses it", () => {
         expect(yield* client.message(sessionId, { text: "more", messageId: "m1", mcp })).toMatchObject({ replayed: false });
         expect(yield* client.message(sessionId, { text: "more", messageId: "m1", mcp })).toMatchObject({ replayed: true });
         yield* finished(sessionId, 2);
-        // Without one, the first credential is not there any more.
+        // Without one, the first credential is not there any more: nor is the server.
         yield* client.message(sessionId, { text: "and more", messageId: "m2" });
         yield* finished(sessionId, 3);
         yield* ended(3);
-        expect(statuses).toEqual([200, 200, 502]);
+        expect(statuses).toEqual([200, 200, "no server"]);
         expect(yield* listener.calls).toHaveLength(2);
         expect(yield* handoffOf(sessionId)).toMatchObject({ vms: 3, pullRequest: { number: 1 } });
       }),

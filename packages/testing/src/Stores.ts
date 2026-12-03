@@ -3,27 +3,26 @@ import {
   type AgentBundle,
   CredentialCooldowns,
   CredentialVault,
-  Crypto,
   IdempotencyStore,
   Ids,
   Limits,
   makeCredentialCooldowns,
   makeCredentialVault,
   makeIdempotencyStore,
-  NoSessionSlot,
+  makeSandboxLedger,
+  makeSessionSlots,
   PullRequests,
   type EnsurePullRequest,
-  type LedgerEntry,
   type PullRequestRef,
   type RescueRef,
   rescueKey,
+  RescueInterrupted,
   RescueNotFound,
   RescueStore,
   RescueTooLarge,
   RunnerChannel,
   type CommandFrame,
   SandboxLedger,
-  type SandboxDeletion,
   SessionSlots,
   UnknownAgent,
   type VaultOptions,
@@ -34,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import { makeMemoryStore } from "./Memory.ts";
 
 /** `ses_00000001`, `dlv_00000002`, `tok_00000003`: one counter, so order is visible. */
@@ -81,21 +81,24 @@ export const layerRescueMemory = (maxBytes: number = Limits.maxRescueBytes): Lay
       const objects = yield* Ref.make<ReadonlyMap<string, Uint8Array>>(new Map());
       const ofSession = (sessionKey: string) => (key: string) => key.startsWith(`rescue/${sessionKey}/`);
       return RescueStore.of({
-        put: ({ sessionKey, kind, headSha, data }) =>
+        put: ({ sessionKey, kind, headSha, id, bytes, data }) =>
           Effect.gen(function* () {
-            if (data.byteLength > maxBytes) {
-              return yield* new RescueTooLarge({ bytes: data.byteLength, maxBytes });
-            }
-            const key = rescueKey(sessionKey, kind, yield* Crypto.sha256HexBytes(data));
-            const ref: RescueRef = { kind, key, bytes: data.byteLength, headSha };
-            yield* Ref.update(objects, (map) => new Map(map).set(key, data.slice()));
+            if (bytes > maxBytes) return yield* new RescueTooLarge({ bytes, maxBytes });
+            const parts = yield* Stream.runCollect(data);
+            const stored = new Uint8Array(parts.flatMap((part) => [...part]));
+            if (stored.byteLength !== bytes) return yield* new RescueInterrupted({ reason: "length" });
+            const key = rescueKey(sessionKey, kind, id);
+            const ref: RescueRef = { kind, key, bytes, headSha };
+            yield* Ref.update(objects, (map) => new Map(map).set(key, stored));
             return ref;
           }),
         get: (key) =>
           Ref.get(objects).pipe(
             Effect.flatMap((map) => {
               const data = map.get(key);
-              return data ? Effect.succeed(data.slice()) : Effect.fail(new RescueNotFound({ key }));
+              return data
+                ? Effect.succeed({ bytes: data.byteLength, data: Stream.make(data.slice()) })
+                : Effect.fail(new RescueNotFound({ key }));
             }),
           ),
         list: (sessionKey) =>
@@ -109,42 +112,12 @@ export const layerRescueMemory = (maxBytes: number = Limits.maxRescueBytes): Lay
 export const layerSessionSlotsMemory = (max: number = Limits.maxConcurrentSessionsPerTenant): Layer.Layer<SessionSlots> =>
   Layer.effect(
     SessionSlots,
-    Effect.gen(function* () {
-      const held = yield* Ref.make<ReadonlySet<string>>(new Set());
-      return SessionSlots.of({
-        acquire: (sessionKey) =>
-          Ref.modify(held, (set): readonly [boolean, ReadonlySet<string>] =>
-            set.has(sessionKey) || set.size < max ? [true, new Set(set).add(sessionKey)] : [false, set],
-          ).pipe(Effect.flatMap((granted) => (granted ? Effect.void : Effect.fail(new NoSessionSlot({ max }))))),
-        release: (sessionKey) =>
-          Ref.update(held, (set) => new Set(Array.from(set).filter((held) => held !== sessionKey))),
-      });
-    }),
+    Effect.map(makeMemoryStore, (store) => makeSessionSlots(store, max)),
   );
 
 export const layerSandboxLedgerMemory: Layer.Layer<SandboxLedger> = Layer.effect(
   SandboxLedger,
-  Effect.gen(function* () {
-    const entries = yield* Ref.make<ReadonlyArray<LedgerEntry>>([]);
-    const deletions = yield* Ref.make<ReadonlyArray<SandboxDeletion>>([]);
-    return SandboxLedger.of({
-      register: (entry) =>
-        Ref.update(entries, (all) => [...all.filter((other) => other.sessionKey !== entry.sessionKey), entry]),
-      deleting: (sessionKey, deletion) =>
-        Effect.andThen(
-          Ref.update(entries, (all) =>
-            all.filter((entry) => entry.sessionKey !== sessionKey || entry.sandboxId !== deletion.sandboxId),
-          ),
-          Ref.update(deletions, (all) => [
-            ...all.filter((other) => other.sandboxId !== deletion.sandboxId),
-            deletion,
-          ]),
-        ),
-      confirmed: (sandboxId) => Ref.update(deletions, (all) => all.filter((other) => other.sandboxId !== sandboxId)),
-      entries: Ref.get(entries),
-      deletions: Ref.get(deletions),
-    });
-  }),
+  Effect.map(makeMemoryStore, makeSandboxLedger),
 );
 
 /** Controls the fake runner connection and records what the engine sent. */

@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { CallbackReceiver, type CallbackRequest, layerCallbackLogMemory, layerCallbackReceiver, Signature } from "@sortie/client";
+import { CallbackReceiver, type CallbackRequest, type HttpKey, layerCallbackLogMemory, layerCallbackReceiver, Signature } from "@sortie/client";
 import {
-  type HttpKey,
-  type HttpSettings,
   IntegrationError,
   layerEventOutbox,
   EventOutbox,
@@ -24,7 +22,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpIntegration, isWanted, layerHttp, parseRetryAfter } from "../src/index.ts";
+import { HttpIntegration, type HttpSettings, isWanted, layerHttp, parseRetryAfter } from "../src/index.ts";
 import { K1, K2, NOW } from "./Harness.ts";
 
 const ref = { source: "http", tenantId: "owner", externalSessionId: "ses_1" };

@@ -10,8 +10,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-/** Longer than the queue retries a start. */
-export const PENDING_TTL_MS = 10 * 60 * 1000;
+/** Longer than the queue retries a start (`Consumer.ts`). */
+export const PENDING_TTL_MS = 20 * 60 * 1000;
 
 const Pending = Schema.Struct({
   /** The message that asked for it. */

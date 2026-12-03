@@ -121,6 +121,29 @@ describe("Publisher", () => {
       }),
     ));
 
+  test("work no push would hold is rescued, with and without a push", () =>
+    run(
+      Effect.gen(function* () {
+        yield* (yield* TestWorkspace).strand;
+        const control = yield* TestControl;
+        yield* (yield* Publisher).publish("msg");
+        expect(yield* control.sent).toMatchObject([
+          { _tag: "PushFailed", final: true, message: expect.stringContaining("stash") },
+          { _tag: "RescueUploaded", kind: "patch" },
+        ]);
+        yield* publishEdit;
+        expect((yield* control.sent).slice(2)).toMatchObject([
+          { _tag: "Pushing" },
+          { _tag: "Pushed", dirty: true },
+          { _tag: "RescueUploaded", kind: "patch" },
+        ]);
+        // Not a refusal: checkpoints go on.
+        yield* (yield* TestWorkspace).edit;
+        yield* (yield* Publisher).checkpoint;
+        expect((yield* control.tags).at(-1)).toBe("Checkpoint");
+      }),
+    ));
+
   test("an agent without push leaves the repository alone", () =>
     run(
       Effect.gen(function* () {

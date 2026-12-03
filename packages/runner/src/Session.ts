@@ -4,7 +4,6 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -14,7 +13,8 @@ import { Control } from "./Control.ts";
 import { converse, type Mail } from "./Conversation.ts";
 import { type ProcessError, shell } from "./Processes.ts";
 import { firstPrompt } from "./Prompt.ts";
-import { StartedSession } from "./StartedSession.ts";
+import { Publisher } from "./Publisher.ts";
+import { redactText, sessionSecrets, StartedSession } from "./StartedSession.ts";
 import { tail } from "./Text.ts";
 import { type GitError, Workspace } from "./Workspace.ts";
 
@@ -32,10 +32,6 @@ export class SessionProgress extends Context.Service<
   SessionProgress,
   { readonly set: (phase: SessionPhase) => Effect.Effect<void> }
 >()("@sortie/runner/SessionProgress") {}
-
-export const layerSessionProgressNone: Layer.Layer<SessionProgress> = Layer.succeed(SessionProgress, {
-  set: () => Effect.void,
-});
 
 const SETUP_TIMEOUT = "20 minutes";
 const FINAL_DRAIN = "10 seconds";
@@ -99,9 +95,11 @@ const startAgent = Effect.gen(function* () {
   return { agent, prompt };
 });
 
-const session = Effect.gen(function* () {
+/** Ends when the session was stopped. */
+export const session = Effect.gen(function* () {
   const control = yield* Control;
   const checkpointer = yield* Checkpointer;
+  const publisher = yield* Publisher;
   const mailbox = yield* Queue.unbounded<Mail>();
   const stopped = yield* Deferred.make<void>();
   yield* control.send({ _tag: "Hello", runnerVersion: RUNNER_VERSION });
@@ -127,8 +125,11 @@ const session = Effect.gen(function* () {
     });
   }
   yield* Effect.forkScoped(checkpointer.run);
-  yield* converse({ agent: started.agent, mailbox, firstPrompt: started.prompt });
-});
+  yield* converse({ agent: started.agent, mailbox, firstPrompt: started.prompt }).pipe(
+    // A bug must not cost the agent's work: what there is leaves the VM before it is reported.
+    Effect.onError((cause) => (Cause.hasDies(cause) ? Effect.ignoreCause(publisher.publish("Interrupted work")) : Effect.void)),
+  );
+}).pipe(Effect.scoped);
 
 const toSessionError = (error: AgentError | GitError | ProcessError): SessionError => {
   switch (error._tag) {
@@ -142,18 +143,21 @@ const toSessionError = (error: AgentError | GitError | ProcessError): SessionErr
   }
 };
 
-/** Ends when the session was stopped; a failure has been reported as `Failed`. */
-export const runSession = Effect.gen(function* () {
-  const control = yield* Control;
-  yield* session.pipe(
-    Effect.scoped,
-    Effect.mapError(toSessionError),
-    Effect.catchDefect((defect) =>
-      Effect.logError("session defect", Cause.die(defect)).pipe(
-        Effect.andThen(Effect.fail(new SessionError({ code: "internal", message: "The runner crashed." }))),
+/** A failure of `effect`, building its layers included, is reported as `Failed`. */
+export const reported = <R>(
+  effect: Effect.Effect<void, AgentError | GitError | ProcessError, R>,
+): Effect.Effect<void, SessionError, R | Control | StartedSession> =>
+  Effect.gen(function* () {
+    const control = yield* Control;
+    const redact = redactText(sessionSecrets(yield* StartedSession));
+    yield* effect.pipe(
+      Effect.mapError(toSessionError),
+      Effect.catchDefect((defect) =>
+        Effect.logError(`session defect: ${redact(Cause.pretty(Cause.die(defect)))}`).pipe(
+          Effect.andThen(Effect.fail(new SessionError({ code: "internal", message: "The runner crashed." }))),
+        ),
       ),
-    ),
-    Effect.tapError(({ code, message }) => control.send({ _tag: "Failed", message, code })),
-    Effect.ensuring(control.drain(FINAL_DRAIN)),
-  );
-});
+      Effect.tapError(({ code, message }) => control.send({ _tag: "Failed", message, code })),
+      Effect.ensuring(control.drain(FINAL_DRAIN)),
+    );
+  });

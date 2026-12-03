@@ -430,10 +430,11 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
   });
 
   test("install: Linear OAuth through the fake", async () => {
-    const install = await fetch(`${worker}/integrations/linear/install`, { redirect: "manual" });
+    const admin = { authorization: `Basic ${btoa(`owner:${SECRETS.admin}`)}` };
+    const install = await fetch(`${worker}/integrations/linear/install`, { redirect: "manual", headers: admin });
     expect(install.status).toBe(302);
     const consent = await fetch(install.headers.get("location")!, { redirect: "manual" });
-    const installed = await (await fetch(consent.headers.get("location")!)).text();
+    const installed = await (await fetch(consent.headers.get("location")!, { headers: admin })).text();
     expect(installed).toContain("The agent is installed in");
   });
 

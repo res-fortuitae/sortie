@@ -19,10 +19,12 @@
 Both directions: `x-sortie-timestamp` (epoch **milliseconds**, 5 minutes of skew), `x-sortie-key-id`, and
 
 ```
-x-sortie-signature: sha256=<hex HMAC-SHA256(secret, "<timestamp>.<METHOD>.<path and query>.<body>")>
+x-sortie-signature: sha256=<hex HMAC-SHA256(secret, 
+  "<timestamp>\n<METHOD>\n<path and query>\n<idempotency-key>\n<body>")>
 ```
 
-`body` is the exact bytes sent, empty for none. `sortie-api.sh` (checked against the server's own verifier; the secret is
+`\n` is one newline. `idempotency-key` is the header's value, empty without the header (messages, callbacks); `body` is
+the exact bytes sent, empty for none. So a captured create can only repeat itself. `sortie-api.sh` (checked against the server's own verifier; the secret is
 briefly in `openssl`'s arguments, so use it on your own machine):
 
 ```bash
@@ -32,7 +34,7 @@ briefly in `openssl`'s arguments, so use it on your own machine):
 set -euo pipefail
 method=$1 path=$2 body=${3-}
 timestamp="$(date +%s)000"
-signature=$(printf '%s.%s.%s.%s' "$timestamp" "$method" "$path" "$body" |
+signature=$(printf '%s\n%s\n%s\n%s\n%s' "$timestamp" "$method" "$path" "${IDEMPOTENCY_KEY-}" "$body" |
   openssl dgst -sha256 -hmac "$SORTIE_KEY_SECRET" | sed 's/^.* //')
 args=(-sS -X "$method" -H "x-sortie-timestamp: $timestamp" -H "x-sortie-key-id: $SORTIE_KEY_ID"
   -H "x-sortie-signature: sha256=$signature")

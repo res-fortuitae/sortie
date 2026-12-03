@@ -2,33 +2,42 @@ import { CLAUDE_CREDENTIAL, CredentialCooldowns, CredentialVault } from "@sortie
 import { layerCredentialCooldownsMemory, layerCredentialVaultMemory } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as HttpServerRequest from "effect/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import { handleAdmin, parseTokenForm } from "../src/Admin.ts";
+import { BoatKey } from "../src/BoatKey.ts";
+import { AdminPassword } from "../src/Config.ts";
+import { answer, layerKey, webRequest } from "./Harness.ts";
 
 const DAY = 86_400_000;
 const token = `sk-ant-oat01-${"a".repeat(40)}`;
 
-const call = (method: string, options: { readonly password?: string; readonly form?: Record<string, string>; readonly configured?: boolean } = {}) =>
+interface CallOptions {
+  readonly password?: string;
+  readonly form?: Record<string, string>;
+  readonly configured?: boolean;
+  readonly boatKeyExpiresAt?: number;
+}
+
+const call = (method: string, options: CallOptions = {}) =>
   handleAdmin(
-    {
-      password: options.configured === false ? Option.none() : Option.some(Redacted.make("pw:with:colons")),
-      encryptionKey: Redacted.make("k"),
-    },
-    HttpServerRequest.fromWeb(
-      new Request("https://sortie.test/admin", {
-        method,
-        headers: options.password === undefined ? {} : { authorization: `Basic ${btoa(`owner:${options.password}`)}` },
-        ...(options.form === undefined ? {} : { body: new URLSearchParams(options.form).toString() }),
-      }),
-    ),
+    webRequest(method, "https://sortie.test/admin", {
+      headers: options.password === undefined ? {} : { authorization: `Basic ${btoa(`owner:${options.password}`)}` },
+      ...(options.form === undefined ? {} : { body: new URLSearchParams(options.form).toString() }),
+    }),
   ).pipe(
-    Effect.map(HttpServerResponse.toWeb),
-    Effect.flatMap((response) => Effect.promise(async () => ({ status: response.status, text: await response.text() }))),
+    Effect.provide(
+      Layer.mergeAll(
+        layerKey,
+        Layer.succeed(AdminPassword, {
+          password: options.configured === false ? Option.none() : Option.some(Redacted.make("pw:with:colons")),
+        }),
+        Layer.succeed(BoatKey, { expiresAt: Option.fromNullishOr(options.boatKeyExpiresAt) }),
+      ),
+    ),
+    answer,
   );
 
 const run = <A, E>(effect: Effect.Effect<A, E, CredentialVault | CredentialCooldowns>) =>
@@ -71,6 +80,41 @@ describe("/admin", () => {
         expect((yield* call("GET", { password })).text).toContain("The token expired on 1970-03-01");
         const again = csrfOf((yield* call("GET", { password })).text);
         expect((yield* call("POST", { password, form: { csrf: again, action: "clear" } })).text).toContain("Token removed");
+      }),
+    ));
+
+  test("the owner may end a cooldown, and only with the form", () =>
+    run(
+      Effect.gen(function* () {
+        const cooldowns = yield* CredentialCooldowns;
+        expect((yield* call("GET", { password })).text).not.toContain("clear-cooldown");
+        yield* cooldowns.extend(CLAUDE_CREDENTIAL, { until: 10 * DAY, reason: "five_hour" });
+        const shown = yield* call("GET", { password });
+        expect(shown.text).toContain("until 1970-01-11T00:00:00.000Z (five_hour)");
+        const form = { csrf: csrfOf(shown.text), action: "clear-cooldown" };
+        expect((yield* call("POST", { password, form: { ...form, csrf: "" } })).status).toBe(403);
+        expect(Option.isSome(yield* cooldowns.get(CLAUDE_CREDENTIAL))).toBe(true);
+        expect((yield* call("POST", { password, form })).text).toContain("no longer wait");
+        expect(yield* cooldowns.get(CLAUDE_CREDENTIAL)).toEqual(Option.none());
+      }),
+    ));
+
+  test("a form is read up to its limit", () =>
+    run(
+      Effect.gen(function* () {
+        expect((yield* call("POST", { password, form: { token: "x".repeat(20_000) } })).status).toBe(413);
+        expect((yield* call("POST", { form: { token: "x".repeat(20_000) } })).status).toBe(401);
+      }),
+    ));
+
+  test("warns before the Boat key expires", () =>
+    run(
+      Effect.gen(function* () {
+        const at = (days: number) => call("GET", { password, boatKeyExpiresAt: days * DAY }).pipe(Effect.map(({ text }) => text));
+        expect(yield* at(15)).not.toContain("Boat key");
+        expect(yield* at(14)).toContain("Boat key expires on 1970-01-15");
+        yield* TestClock.adjust("20 days");
+        expect(yield* at(15)).toContain("Boat key expired on 1970-01-16");
       }),
     ));
 

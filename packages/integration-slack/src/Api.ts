@@ -1,6 +1,5 @@
 /** The Slack Web API methods the integration uses, for one workspace (the bot token of the settings). */
 import { IntegrationError } from "@sortie/core";
-import type { SlackSettings } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -8,6 +7,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import type { SlackSettings } from "./Config.ts";
 import { SOURCE } from "./Webhook.ts";
 
 /** Every method called, with the bot scopes it needs. `manifest.json` is tested against this. */

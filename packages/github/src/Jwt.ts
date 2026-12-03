@@ -4,7 +4,7 @@
  */
 import * as Effect from "effect/Effect";
 import { Crypto } from "@sortie/core";
-import { GitHubError } from "./GitHub.ts";
+import { GitHubError } from "./Errors.ts";
 
 const encoder = new TextEncoder();
 
@@ -18,19 +18,19 @@ export const pemToPkcs8Der = (pem: string): Effect.Effect<Uint8Array, GitHubErro
     // Env vars often carry literal "\n" sequences instead of newlines.
     const text = pem.replace(/\\n/g, "\n").trim();
     if (text.includes("BEGIN RSA PRIVATE KEY")) {
-      return yield* new GitHubError({ operation: "appJwt", message: PKCS1_HINT });
+      return yield* new GitHubError({ operation: "appJwt", kind: "configuration", message: PKCS1_HINT });
     }
     const match = /-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/.exec(text);
     if (!match || match[1] === undefined) {
       return yield* new GitHubError({
-        operation: "appJwt",
+        operation: "appJwt", kind: "configuration",
         message: "GITHUB_APP_PRIVATE_KEY is not a PKCS#8 PEM (expected -----BEGIN PRIVATE KEY-----)",
       });
     }
     const base64 = match[1].replace(/\s+/g, "");
     return yield* Effect.try({
       try: () => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)),
-      catch: () => new GitHubError({ operation: "appJwt", message: "GITHUB_APP_PRIVATE_KEY has invalid base64" }),
+      catch: () => new GitHubError({ operation: "appJwt", kind: "configuration", message: "GITHUB_APP_PRIVATE_KEY has invalid base64" }),
     });
   });
 
@@ -47,7 +47,7 @@ export const importAppKey = (pem: string): Effect.Effect<CryptoKey, GitHubError>
             ["sign"],
           ),
         catch: (cause) =>
-          new GitHubError({ operation: "appJwt", message: `cannot import GitHub App private key: ${String(cause)}` }),
+          new GitHubError({ operation: "appJwt", kind: "configuration", message: `cannot import GitHub App private key: ${String(cause)}` }),
       }),
     ),
   );
@@ -68,6 +68,6 @@ export const signAppJwt = (
   })}`;
   return Effect.tryPromise({
     try: () => crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, encoder.encode(signingInput)),
-    catch: (cause) => new GitHubError({ operation: "appJwt", message: `cannot sign App JWT: ${String(cause)}` }),
+    catch: (cause) => new GitHubError({ operation: "appJwt", kind: "configuration", message: `cannot sign App JWT: ${String(cause)}` }),
   }).pipe(Effect.map((sig) => `${signingInput}.${Crypto.toBase64Url(new Uint8Array(sig))}`));
 };

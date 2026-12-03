@@ -20,7 +20,7 @@
  */
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { GITHUB_API_VERSION } from "../src/GitHubLive.ts";
+import { GITHUB_API_VERSION } from "../src/Transport.ts";
 
 export const OPERATIONS: ReadonlyArray<readonly [path: string, method: string]> = [
   ["/repos/{owner}/{repo}/installation", "get"],

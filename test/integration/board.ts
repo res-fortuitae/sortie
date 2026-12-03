@@ -6,7 +6,7 @@ import {
   type PublicEvent,
   type SessionId,
 } from "@sortie/client";
-import type { HttpKey } from "@sortie/core";
+import type { HttpKey } from "@sortie/client";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

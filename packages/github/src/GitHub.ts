@@ -1,18 +1,9 @@
-/**
- * CONTRACT — implemented by the `github` package agent. The control plane
- * codes against this service only.
- */
+/** Repository access for the git proxy, user authorization and pull requests. */
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import type { OAuthGrant } from "@sortie/core";
-
-export class GitHubError extends Data.TaggedError("GitHubError")<{
-  readonly operation: string;
-  readonly status?: number;
-  readonly message: string;
-}> {}
+import type { GitHubError } from "./Errors.ts";
 
 export interface RepoCoordinates {
   readonly owner: string;
@@ -32,25 +23,10 @@ export interface PullRequest {
   readonly url: string;
 }
 
-export interface GitHubSettings {
-  readonly appId: string;
-  readonly appSlug: string;
-  /** PKCS#8 PEM. */
-  readonly privateKey: string;
-  readonly clientId: string;
-  readonly clientSecret: string;
-  /** REST base, e.g. https://api.github.com */
-  readonly apiUrl: string;
-  /** Web base for OAuth, e.g. https://github.com */
-  readonly webUrl: string;
-  /** Git smart-HTTP base, e.g. https://github.com */
-  readonly gitUrl: string;
-}
-
 export class GitHub extends Context.Service<
   GitHub,
   {
-    /** Repo-scoped installation token (contents+pull_requests write), cached ~55 min. */
+    /** Repo-scoped installation token (contents+pull_requests write), cached until shortly before it expires. */
     readonly installationToken: (
       repo: RepoCoordinates,
     ) => Effect.Effect<{ readonly token: string; readonly expiresAt: number }, GitHubError>;

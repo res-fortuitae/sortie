@@ -86,6 +86,8 @@ export class IdempotencyStore extends Context.Service<
     readonly complete: (claim: ClaimRef, result: Schema.Json) => Effect.Effect<boolean, StoreError>;
     /** The work failed: let a retry claim it at once. */
     readonly release: (claim: ClaimRef) => Effect.Effect<void, StoreError>;
+    /** Let the key be claimed again at once, even after `complete`. */
+    readonly forget: (key: Pick<ClaimRef, "scope" | "key">) => Effect.Effect<void, StoreError>;
     /** Drop expired entries; returns how many. */
     readonly expire: Effect.Effect<number, StoreError>;
   }
@@ -124,6 +126,11 @@ export const makeIdempotencyStore = (store: DurableStore): IdempotencyStore["Ser
           // Kept with its lease over, so its claimId stays used.
           (entry) => ({ ...entry, claimedAt: 0 }),
         ),
+      ]),
+    forget: (key) =>
+      store.modify(entryKey(key), (current) => [
+        undefined,
+        Option.map(current, (entry) => ({ ...entry, claimedAt: -CLAIM_LEASE_MS, result: null, done: false })),
       ]),
     expire: Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;

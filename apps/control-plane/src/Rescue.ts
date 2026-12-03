@@ -7,12 +7,14 @@
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import {
-  Crypto,
   Limits,
+  Ids,
   type RescueKind,
   RescueKind as RescueKindSchema,
+  RescueInterrupted,
   rescueKey,
   RescueNotFound,
+  type RescueObject,
   type RescueRef,
   RescueRef as RescueRefSchema,
   RescueStore,
@@ -30,9 +32,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Links from "./Links.ts";
-import type { SessionLookup } from "./Rpc.ts";
-import { readBody, requestUrl } from "./Upstream.ts";
+import { EncryptionKey, PublicOrigin } from "./Config.ts";
+import { Sessions } from "./Rpc.ts";
+import { bodyStream, declaredLength, requestUrl } from "./Upstream.ts";
 
 /** Uploads one session may keep. */
 export const MAX_RESCUES_PER_SESSION = 50;
@@ -57,19 +61,33 @@ export const layerRescueR2 = (bucket: Cloudflare.R2.ReadWriteBucketClient): Laye
       Effect.map(({ objects }) => objects.map((object) => object.key)),
     );
   return Layer.succeed(RescueStore, {
-    put: ({ sessionKey, kind, headSha, data }) =>
+    put: ({ sessionKey, kind, headSha, id, bytes, data }) =>
       Effect.gen(function* () {
-        if (data.byteLength > Limits.maxRescueBytes) {
-          return yield* new RescueTooLarge({ bytes: data.byteLength, maxBytes: Limits.maxRescueBytes });
+        if (bytes > Limits.maxRescueBytes) {
+          return yield* new RescueTooLarge({ bytes, maxBytes: Limits.maxRescueBytes });
         }
-        const key = rescueKey(sessionKey, kind, yield* Crypto.sha256HexBytes(data));
-        yield* call("put", bucket.put(key, data));
-        return { kind, key, bytes: data.byteLength, headSha };
+        const key = rescueKey(sessionKey, kind, id);
+        // R2 takes a stream of known length, and nothing of one that is shorter.
+        yield* bucket.put(key, data, { contentLength: bytes }).pipe(
+          Effect.mapError((error) =>
+            error._tag === "RescueInterrupted" ? error : new RescueUnavailable({ operation: "put", message: error.message }),
+          ),
+          Effect.provide(RuntimeContext.phantom),
+        );
+        return { kind, key, bytes, headSha };
       }),
     get: (key) =>
       call("get", bucket.get(key)).pipe(
-        Effect.flatMap((object): Effect.Effect<Uint8Array, RescueNotFound | RescueUnavailable> =>
-          object === null ? Effect.fail(new RescueNotFound({ key })) : call("get", object.bytes()),
+        Effect.flatMap((object): Effect.Effect<RescueObject, RescueNotFound> =>
+          object === null
+            ? Effect.fail(new RescueNotFound({ key }))
+            : Effect.succeed({
+                bytes: object.size,
+                data: Stream.mapError(
+                  object.body,
+                  (error) => new RescueUnavailable({ operation: "get", message: error.message }),
+                ),
+              }),
         ),
       ),
     list,
@@ -80,18 +98,21 @@ export const layerRescueR2 = (bucket: Cloudflare.R2.ReadWriteBucketClient): Laye
   });
 };
 
-export const layerRescueLinks = (
-  encryptionKey: Redacted.Redacted<string>,
-  publicUrl: Option.Option<string>,
-): Layer.Layer<RescueLinks> =>
-  Layer.succeed(RescueLinks, {
-    sign: (key, origin) =>
-      Effect.gen(function* () {
-        const exp = (yield* Clock.currentTimeMillis) + Links.RESCUE_LINK_TTL_MS;
-        const token = yield* Links.sign(Redacted.value(encryptionKey), "rescue", { key, exp });
-        return `${Links.trimOrigin(Option.getOrElse(publicUrl, () => origin))}/rescue?t=${encodeURIComponent(token)}`;
-      }),
-  });
+export const layerRescueLinks: Layer.Layer<RescueLinks, never, EncryptionKey | PublicOrigin> = Layer.effect(
+  RescueLinks,
+  Effect.gen(function* () {
+    const { key: encryptionKey } = yield* EncryptionKey;
+    const origin = yield* PublicOrigin;
+    return RescueLinks.of({
+      sign: (key, arrivedOn) =>
+        Effect.gen(function* () {
+          const exp = (yield* Clock.currentTimeMillis) + Links.RESCUE_LINK_TTL_MS;
+          const token = yield* Links.sign(Redacted.value(encryptionKey), "rescue", { key, exp });
+          return `${origin.resolve(arrivedOn)}/rescue?t=${encodeURIComponent(token)}`;
+        }),
+    });
+  }),
+);
 
 // ── routes ─────────────────────────────────────────────────────────────────
 
@@ -119,12 +140,7 @@ export const parseRescueUpload = (url: URL): RescueRequest | undefined => {
 const answer = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: { "cache-control": "no-store" } });
 
-export interface RescueDeps {
-  readonly sessions: SessionLookup;
-  readonly encryptionKey: Redacted.Redacted<string>;
-}
-
-const upload = (deps: RescueDeps, request: HttpServerRequest) =>
+const upload = (request: HttpServerRequest) =>
   Effect.gen(function* () {
     const store = yield* RescueStore;
     const target = parseRescueUpload(requestUrl(request));
@@ -133,27 +149,35 @@ const upload = (deps: RescueDeps, request: HttpServerRequest) =>
     if (contentType !== "application/octet-stream") return answer(415, "expected application/octet-stream");
     const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers["authorization"] ?? "")?.[1];
     if (bearer === undefined) return answer(401, "missing session token");
-    const grant = yield* deps.sessions(target.sessionKey).authorize(bearer);
+    const grant = yield* (yield* Sessions).get(target.sessionKey).authorize(bearer);
     if (grant === null) return answer(401, "invalid session token");
-    const body = yield* readBody(request, Limits.maxRescueBytes).pipe(Effect.result);
-    if (body._tag === "Failure") return answer(413, `at most ${Limits.maxRescueBytes} bytes`);
-    if (body.success.byteLength === 0) return answer(400, "empty body");
+    const bytes = declaredLength(request);
+    if (bytes === undefined) return answer(411, "the upload must declare its length");
+    if (bytes === 0) return answer(400, "empty body");
+    if (bytes > Limits.maxRescueBytes) return answer(413, `at most ${Limits.maxRescueBytes} bytes`);
     if ((yield* store.list(target.sessionKey)).length >= MAX_RESCUES_PER_SESSION) return answer(429, "too many uploads");
-    const ref: RescueRef = yield* store.put({ ...target, data: body.success });
+    const ref: RescueRef = yield* store.put({
+      ...target,
+      id: yield* (yield* Ids).deliveryId,
+      bytes,
+      data: bodyStream(request, bytes).pipe(Stream.mapError((error) => new RescueInterrupted({ reason: error._tag }))),
+    });
     const json = yield* Effect.orDie(encodeRef(ref));
     return HttpServerResponse.text(json, { status: 201, contentType: "application/json" });
   });
 
-const download = (deps: RescueDeps, request: HttpServerRequest) =>
+const download = (request: HttpServerRequest) =>
   Effect.gen(function* () {
     const store = yield* RescueStore;
+    const { key: encryptionKey } = yield* EncryptionKey;
     const token = requestUrl(request).searchParams.get("t") ?? "";
-    const claims = yield* Links.verifyRescue(Redacted.value(deps.encryptionKey), token);
+    const claims = yield* Links.verifyRescue(Redacted.value(encryptionKey), token);
     if (claims === undefined) return answer(403, "this link is invalid or expired");
-    const data = yield* store.get(claims.key);
+    const { bytes, data } = yield* store.get(claims.key);
     const name = claims.key.split("/").at(-1) ?? "rescue";
-    return HttpServerResponse.uint8Array(data, {
+    return HttpServerResponse.stream(data, {
       contentType: "application/octet-stream",
+      contentLength: bytes,
       headers: {
         "content-disposition": `attachment; filename="${name}"`,
         "cache-control": "private, no-store",
@@ -163,20 +187,20 @@ const download = (deps: RescueDeps, request: HttpServerRequest) =>
     });
   });
 
+const unavailable = answer(503, "rescue store unavailable");
+
 export const handleRescue = (
-  deps: RescueDeps,
   request: HttpServerRequest,
-): Effect.Effect<HttpServerResponse.HttpServerResponse, never, RescueStore> =>
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, EncryptionKey | Ids | RescueStore | Sessions> =>
   Effect.gen(function* () {
     const { pathname } = requestUrl(request);
-    if (pathname === "/rescue") return request.method === "GET" ? yield* download(deps, request) : answer(405, "GET only");
-    return request.method === "PUT" ? yield* upload(deps, request) : answer(405, "PUT only");
+    if (pathname === "/rescue") return request.method === "GET" ? yield* download(request) : answer(405, "GET only");
+    return request.method === "PUT" ? yield* upload(request) : answer(405, "PUT only");
   }).pipe(
     Effect.catchTags({
       RescueNotFound: () => Effect.succeed(answer(404, "no such object (kept for 30 days)")),
       RescueTooLarge: (error) => Effect.succeed(answer(413, `at most ${error.maxBytes} bytes`)),
-      RescueUnavailable: (error) =>
-        Effect.logError("rescue store failed", error).pipe(Effect.as(answer(503, "rescue store unavailable"))),
+      RescueInterrupted: () => Effect.succeed(answer(400, "the upload is not as long as it declared")),
     }),
-    Effect.catchCause((cause) => Effect.logError("rescue failed", cause).pipe(Effect.as(answer(500, "internal error")))),
+    Effect.catch((error) => Effect.logError("rescue failed", error).pipe(Effect.as(unavailable))),
   );

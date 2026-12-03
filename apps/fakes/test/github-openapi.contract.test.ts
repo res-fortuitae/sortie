@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { GitHubApi, layerGitHubApi } from "@sortie/github";
 import { loadGitHubOpenApiSubset, validateResponse } from "@sortie/github/testing/OpenApi";
@@ -220,7 +221,7 @@ describe("fake GitHub REST vs official description", () => {
       fetch(`${github.url}/repos/${path}`, { method: "POST", headers: headers(bearerToken), body: JSON.stringify({ body: "x" }) });
     expect((await raw("acme/sample/issues/12/comments", readOnly)).status).toBe(403);
     expect((await raw("acme/other/issues/12/comments", token)).status).toBe(404);
-    github.state.rateLimited = 1;
+    await fetch(`${github.url}/__fake/rate-limit`, { method: "POST", body: JSON.stringify({ requests: 1 }) });
     const limited = await raw("acme/sample/issues/12/comments", token);
     expect([limited.status, limited.headers.get("retry-after")]).toEqual([403, "1"]);
   });
@@ -237,9 +238,9 @@ describe("fake GitHub REST vs official description", () => {
     const api = layerGitHubApi({
       appId: "424242",
       appSlug: "fake-app",
-      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`,
+      privateKey: Redacted.make(`-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`),
       clientId: "c",
-      clientSecret: "s",
+      clientSecret: Redacted.make("s"),
       apiUrl: github.url,
       webUrl: github.url,
       gitUrl: github.url,

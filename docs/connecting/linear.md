@@ -19,7 +19,8 @@
    ```
 
    `viewer.id` → `OWNER_LINEAR_USER_IDS`, `organization.id` → `OWNER_LINEAR_ORGANIZATION_IDS`. Delete the key afterwards.
-3. Deploy, then open `<url>/integrations/linear/install` and approve. It asks for `read`, `write`,
+3. Deploy, then open `<url>/integrations/linear/install`, sign in with `ADMIN_PASSWORD` and approve. The workspace must be in
+   `OWNER_LINEAR_ORGANIZATION_IDS`. It asks for `read`, `write`,
    `app:assignable`, `app:mentionable` with `actor=app`. Choose the teams it may see. Tokens are refreshed by sortie. The page shown next can
    store a workspace API key; subscription agents do not need it.
 

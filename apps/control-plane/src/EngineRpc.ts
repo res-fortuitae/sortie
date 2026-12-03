@@ -3,23 +3,29 @@ import { SessionMcpCredential } from "@sortie/core";
 import type { SessionEngine } from "@sortie/session";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { SessionRpc } from "./Rpc.ts";
+import { MalformedCall, type ObjectError, type SessionRpc } from "./Rpc.ts";
 
 const decodeCredentials = Schema.decodeEffect(Schema.Record(Schema.String, SessionMcpCredential));
 
-/** A store that fails is a failed call: the caller, or the queue, tries again. */
-export const engineRpc = (engine: SessionEngine["Service"]): SessionRpc => ({
-  start: (event, origin) => Effect.orDie(engine.start(event, origin)),
+/** A bug is logged here: the caller only learns that the call failed. */
+const logged = <A, E>(method: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  effect.pipe(Effect.tapDefect((defect) => Effect.logError(`session ${method} broke`, defect)));
+
+export const engineRpc = (engine: SessionEngine["Service"]): SessionRpc<ObjectError> => ({
+  start: (event, origin) => logged("start", engine.start(event, origin)),
   prompt: (event, credentials) =>
-    decodeCredentials(credentials ?? {}).pipe(
-      Effect.flatMap((given) => engine.prompt(event, given)),
-      Effect.orDie,
+    logged(
+      "prompt",
+      decodeCredentials(credentials ?? {}).pipe(
+        Effect.mapError(() => new MalformedCall({ method: "prompt" })),
+        Effect.flatMap((given) => engine.prompt(event, given)),
+      ),
     ),
-  stop: () => Effect.orDie(engine.stop),
-  resume: () => Effect.orDie(engine.resume),
-  status: () => Effect.orDie(engine.view),
-  events: (after, limit) => Effect.orDie(engine.events(after, limit)),
-  authorize: (token) => Effect.orDie(engine.authorize(token)),
-  audit: (calls) => Effect.orDie(engine.audit(calls)),
-  sweep: () => engine.alarm,
+  stop: (event) => logged("stop", event === undefined ? engine.stop : engine.requestStop(event)),
+  resume: () => logged("resume", engine.resume),
+  status: () => logged("status", engine.view),
+  events: (after, limit) => logged("events", engine.events(after, limit)),
+  authorize: (token) => logged("authorize", engine.authorize(token)),
+  audit: (calls) => logged("audit", engine.audit(calls)),
+  sweep: () => logged("sweep", engine.alarm),
 });

@@ -34,6 +34,7 @@ export class SessionSettings extends Context.Service<
 export interface Actor {
   readonly source: string;
   readonly tenantId: string;
+  readonly externalSessionId: string;
   readonly requester: Requester;
 }
 

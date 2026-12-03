@@ -80,9 +80,9 @@ export interface Integration {
   /** Verify + decode a webhook. Unknown/irrelevant events decode to `[]`. */
   readonly decode: (request: InboundRequest) => Effect.Effect<ReadonlyArray<InboundEvent>, InvalidWebhook>;
   /**
-   * Called at the edge before the event is queued, so slow app deadlines
-   * (Linear: first activity within 10s) are met before any VM boots. Repeated
-   * when queueing failed; its own failure is only logged.
+   * Called at the edge once the event is queued, so slow app deadlines
+   * (Linear: first activity within 10s) are met before any VM boots. Its own
+   * failure is only logged.
    */
   readonly acknowledge: (event: SessionStarted) => Effect.Effect<void, IntegrationError>;
   /**
@@ -107,8 +107,8 @@ export interface Integration {
    * {@link reportEvent} over `reporter`.
    */
   readonly deliver?: (event: SessionEvent, context: ReporterContext) => Effect.Effect<void, IntegrationError>;
-  /** Optional app install flow (OAuth) mounted at `/integrations/<id>/…`. */
-  readonly install?: InstallFlow;
+  /** How to name an agent here, added to the refusal of an unknown one. Markdown. */
+  readonly usage?: string;
 }
 
 /** An OAuth2 token grant as stored by the control plane (times in epoch ms). */
@@ -121,6 +121,7 @@ export const OAuthGrant = Schema.Struct({
 });
 export type OAuthGrant = typeof OAuthGrant.Type;
 
+/** An app's install flow (OAuth), mounted at `/integrations/<id>/…`. */
 export interface InstallFlow {
   /** URL to send an admin to in order to install the app. */
   readonly authorizeUrl: (options: { readonly redirectUri: string; readonly state: string }) => string;

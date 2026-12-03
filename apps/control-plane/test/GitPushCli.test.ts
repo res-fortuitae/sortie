@@ -5,35 +5,24 @@
  * what `git push` actually prints for refused pushes.
  */
 import { SessionKey } from "@sortie/core";
-import type { GitHub } from "@sortie/github";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Ref from "effect/Ref";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { layerHttpClient } from "../src/Upstream.ts";
 import { handleGit } from "../src/GitProxy.ts";
-import type { ProxyGrant, SessionRpc, TenantRpc } from "../src/Rpc.ts";
+import { type ProxyGrant, Sessions } from "../src/Rpc.ts";
+import { grant, layerGitHubAppOf, layerGitHubOf, layerTenantsMemory, sessionRpc } from "./Harness.ts";
 
 const TOKEN = "session-token";
 const BRANCH = "agent/eng-1";
-const grant: ProxyGrant = {
-  sessionKey: SessionKey.make("sess_1"),
-  agent: "coder",
-  push: true,
-  source: "linear",
-  tenantId: "t1",
-  requesterId: "u1",
-  repo: { owner: "acme", name: "app" },
-  branch: BRANCH,
-  costUsd: 0,
-  maxBudgetUsd: 1,
-  mcp: {},
-  depth: 0,
-};
+const granted: { current: ProxyGrant } = { current: { ...grant, sessionKey: SessionKey.make("sess_1"), branch: BRANCH } };
 
 let dir: string;
 let bare: string;
@@ -121,24 +110,21 @@ beforeAll(async () => {
     },
   });
 
-  const deps = {
-    sessions: () => ({ authorize: (token: string) => Effect.succeed(token === TOKEN ? grant : null) }) as unknown as SessionRpc,
-    tenants: () => ({ getGitHub: () => Effect.succeed(null) }) as unknown as TenantRpc,
-    github: {
-      installationToken: () => Effect.succeed({ token: "ghs_real" }),
-      gitRemote: (repo: { owner: string; name: string }) =>
-        `http://127.0.0.1:${upstream.port}/${repo.owner}/${repo.name}.git`,
-    } as unknown as GitHub["Service"],
-  };
+  const services = Layer.mergeAll(
+    Layer.succeed(Sessions, { get: () => sessionRpc({ authorize: (token) => Effect.succeed(token === TOKEN ? granted.current : null) }) }),
+    layerTenantsMemory,
+    layerGitHubOf({
+      installationToken: () => Effect.succeed({ token: "ghs_real", expiresAt: 0 }),
+      gitRemote: (repo) => `http://127.0.0.1:${upstream.port}/${repo.owner}/${repo.name}.git`,
+    }),
+    layerGitHubAppOf(Ref.makeUnsafe<ReadonlyArray<string>>([])),
+    layerHttpClient,
+  );
+  const handle = ManagedRuntime.make(services);
   proxy = Bun.serve({
     port: 0,
     fetch: (request) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          const http = yield* HttpClient.HttpClient;
-          return HttpServerResponse.toWeb(yield* handleGit({ ...deps, http }, HttpServerRequest.fromWeb(request)));
-        }).pipe(Effect.provide(layerHttpClient)),
-      ),
+      handle.runPromise(Effect.map(handleGit(HttpServerRequest.fromWeb(request)), (response) => HttpServerResponse.toWeb(response))),
   });
 });
 
@@ -242,5 +228,17 @@ describe("git push through the proxy (real git CLI)", () => {
     const result = await git(["push", remote("acme", "app", "wrong"), "HEAD:refs/heads/main"], { cwd: work });
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain("Authentication failed");
+  });
+
+  test("an agent that may not push cannot", async () => {
+    granted.current = { ...granted.current, push: false };
+    try {
+      const before = await git(["--git-dir", bare, "rev-parse", `refs/heads/${BRANCH}`]);
+      expect((await git(["commit", "--allow-empty", "-m", "more"], { cwd: work })).exitCode).toBe(0);
+      expect((await pushHuman(`HEAD:refs/heads/${BRANCH}`)).exitCode).not.toBe(0);
+      expect((await git(["--git-dir", bare, "rev-parse", `refs/heads/${BRANCH}`])).stdout).toEqual(before.stdout);
+    } finally {
+      granted.current = { ...granted.current, push: true };
+    }
   });
 });

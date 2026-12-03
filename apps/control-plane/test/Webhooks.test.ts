@@ -1,27 +1,35 @@
 import {
+  Ids,
   type InboundEvent,
   type InboundRequest,
   type Integration,
   Integrations,
   InvalidWebhook,
+  layerIds,
   makeIntegrations,
   type QueueMessage,
   type Reporter,
-  SessionKey,
+  type SessionKey,
+  sessionKey,
   type SessionStarted,
 } from "@sortie/core";
 import { layerIdempotencyMemory, makeMemoryStore } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { abandon, consume, DEAD_LETTER_RETRIES, MAX_RETRIES, retryDelaySeconds } from "../src/Consumer.ts";
 import { dispatch } from "../src/Dispatch.ts";
-import { makePendingStarts, PendingStarts } from "../src/PendingStarts.ts";
+import { EventSpool, makeEventSpool, MAX_INLINE_BYTES, QueuedEvent, SPOOL_TTL_MS } from "../src/EventSpool.ts";
+import { makePendingStarts, PENDING_TTL_MS, PendingStarts } from "../src/PendingStarts.ts";
 import { handleWebhook, QueueUnavailable, type WebhookServices, WebhookSink } from "../src/Webhooks.ts";
-import { sessionRpc } from "./Harness.ts";
+import { ObjectUnreachable, type SessionRpc } from "../src/Rpc.ts";
+import { layerSessionsOf } from "./Harness.ts";
 
 const started: SessionStarted = {
   _tag: "SessionStarted",
@@ -33,6 +41,8 @@ const started: SessionStarted = {
   hints: {},
   meta: { thread: "1" },
 };
+const key: SessionKey = sessionKey(started);
+const encodeQueued = Schema.encodeEffect(QueuedEvent);
 const prompted: InboundEvent = { _tag: "UserPrompted", source: "app", tenantId: "t", externalSessionId: "s", author: { id: "u" }, body: "more" };
 
 const makeReporter = (said: Ref.Ref<ReadonlyArray<string>>): Reporter => {
@@ -41,7 +51,7 @@ const makeReporter = (said: Ref.Ref<ReadonlyArray<string>>): Reporter => {
 };
 
 const world = (overrides: Partial<Integration> = {}) => {
-  const queued = Ref.makeUnsafe<ReadonlyArray<QueueMessage>>([]);
+  const queued = Ref.makeUnsafe<ReadonlyArray<QueuedEvent>>([]);
   const queueDown = Ref.makeUnsafe(false);
   const said = Ref.makeUnsafe<ReadonlyArray<string>>([]);
   const integration: Integration = {
@@ -66,6 +76,12 @@ const world = (overrides: Partial<Integration> = {}) => {
         ),
     }),
     Layer.effect(PendingStarts, Effect.map(makeMemoryStore, makePendingStarts)),
+    Layer.effect(
+      EventSpool,
+      Effect.gen(function* () {
+        return makeEventSpool(yield* makeMemoryStore, yield* Ids);
+      }),
+    ).pipe(Layer.provide(layerIds.pipe(Layer.provide(SecureRandom.layerWebCrypto)))),
   );
   return {
     queued: Ref.get(queued),
@@ -121,19 +137,64 @@ describe("webhook edge", () => {
     );
   });
 
-  test("acknowledged before it is queued, and known as pending by then", async () => {
+  test("acknowledged once it is queued, and known as pending by then", async () => {
     const order: Array<string> = [];
-    const { run, queued } = world({
-      acknowledge: () => Effect.sync(() => void order.push("ack")),
+    const { run, queued, queueDown } = world({
+      acknowledge: () => queued.pipe(Effect.map((all) => void order.push(`ack after ${all.length}`))),
     });
     await run(
       Effect.gen(function* () {
+        yield* TestClock.adjust("1 hour");
+        yield* Ref.set(queueDown, true);
         yield* post("d1");
-        expect(order).toEqual(["ack"]);
-        expect((yield* queued).length).toBe(1);
-        expect(Option.isSome(yield* (yield* PendingStarts).find(SessionKey.make("app_-t_-s")))).toBe(true);
-        yield* TestClock.adjust("11 minutes");
-        expect(Option.isSome(yield* (yield* PendingStarts).find(SessionKey.make("app_-t_-s")))).toBe(false);
+        expect(order).toEqual([]);
+        yield* Ref.set(queueDown, false);
+        yield* post("d1");
+        expect(order).toEqual(["ack after 1"]);
+        const { find } = yield* PendingStarts;
+        expect(Option.isSome(yield* find(key))).toBe(true);
+        yield* TestClock.adjust(PENDING_TTL_MS);
+        expect(Option.isSome(yield* find(key))).toBe(false);
+      }),
+    );
+  });
+
+  test("an event too large for the queue travels by reference, and arrives whole", async () => {
+    const large: SessionStarted = { ...started, task: { title: "T", body: "語".repeat(60_000) } };
+    const { run, queued } = world({ decode: () => Effect.succeed([large]) });
+    await run(
+      Effect.gen(function* () {
+        expect((yield* post("d1")).status).toBe(200);
+        const [sent] = yield* queued;
+        const body = yield* encodeQueued(sent!);
+        expect(new TextEncoder().encode(JSON.stringify(body)).byteLength).toBeLessThan(MAX_INLINE_BYTES);
+        const got = yield* Ref.make<ReadonlyArray<SessionStarted>>([]);
+        const sessions = layerSessionsOf(() => ({
+          status: () => Effect.succeed(null),
+          start: (event) =>
+            Ref.update(got, (all) => [...all, event]).pipe(Effect.as({ _tag: "Rejected", code: "internal", message: "" } as const)),
+        }));
+        yield* consume(body).pipe(Effect.provide(sessions));
+        expect(yield* Ref.get(got)).toEqual([large]);
+        // A second copy finds that it was dealt with.
+        yield* consume(body).pipe(Effect.provide(sessions));
+        expect((yield* Ref.get(got)).length).toBe(1);
+      }),
+    );
+  });
+
+  test("a reference nobody came for is forgotten", async () => {
+    const { run } = world();
+    await run(
+      Effect.gen(function* () {
+        const spool = yield* EventSpool;
+        const queued = yield* spool.pack({ event: { ...started, task: { title: "", body: "x".repeat(MAX_INLINE_BYTES) } }, origin: "" }, []);
+        yield* TestClock.adjust(SPOOL_TTL_MS - 1);
+        yield* spool.expire;
+        expect(Option.isSome(yield* spool.open(queued))).toBe(true);
+        yield* TestClock.adjust(1);
+        yield* spool.expire;
+        expect(Option.isSome(yield* spool.open(queued))).toBe(false);
       }),
     );
   });
@@ -192,35 +253,48 @@ describe("webhook edge", () => {
 });
 
 describe("dispatch", () => {
-  const key = SessionKey.make("app_-t_-s");
   const message = (event: InboundEvent): QueueMessage => ({ event, origin: "https://sortie.test" });
+  const to = (rpc: Partial<SessionRpc>) => Effect.provide(layerSessionsOf(() => rpc));
 
   test("enriches a start; a refused one is explained to the requester and not retried", async () => {
-    const { run, said } = world({ enrich: (event) => Effect.succeed({ ...event, hints: { agent: "nope" } }) });
+    const { run, said } = world({
+      usage: "Write `agent:coder`.",
+      enrich: (event) => Effect.succeed({ ...event, hints: { agent: "nope" } }),
+    });
     const keys: string[] = [];
     await run(
-      Effect.gen(function* () {
-        yield* dispatch((name) => {
-          keys.push(name);
-          return sessionRpc({
-            status: () => Effect.succeed(null),
-            start: (event) =>
-              Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: `No agent named "${event.hints.agent}".` }),
-          });
-        }, message(started));
-        expect(yield* said).toEqual(['No agent named "nope".']);
-        expect(keys).toEqual([key]);
-      }),
+      dispatch(message(started)).pipe(
+        Effect.provide(
+          layerSessionsOf((name) => {
+            keys.push(name);
+            return {
+              status: () => Effect.succeed(null),
+              start: (event) =>
+                Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: `No agent named "${event.hints.agent}".` }),
+            };
+          }),
+        ),
+      ),
     );
+    expect(await run(said)).toEqual(['No agent named "nope".\n\nWrite `agent:coder`.']);
+    expect(keys).toEqual([key]);
   });
 
-  const none = () => sessionRpc({ prompt: () => Effect.succeed({ _tag: "UnknownSession" }), stop: () => Effect.succeed(null) });
+  const none: Partial<SessionRpc> = { prompt: () => Effect.succeed({ _tag: "UnknownSession" }), stop: () => Effect.succeed(null) };
+  const stop: InboundEvent = { _tag: "StopRequested", source: "app", tenantId: "t", externalSessionId: "s" };
 
   test("a message to no session is dropped, and nothing is said", async () => {
     const { run, said } = world();
-    await run(dispatch(none, message(prompted)));
-    await run(dispatch(none, message({ _tag: "StopRequested", source: "app", tenantId: "t", externalSessionId: "s" })));
+    await run(dispatch(message(prompted)).pipe(to(none)));
+    await run(dispatch(message(stop)).pipe(to(none)));
     expect(await run(said)).toEqual([]);
+  });
+
+  test("a stop reaches its session with the event that asked", async () => {
+    const { run } = world();
+    const seen: Array<InboundEvent | undefined> = [];
+    await run(dispatch(message(stop)).pipe(to({ stop: (event) => Effect.sync(() => (seen.push(event), null)) })));
+    expect(seen).toEqual([stop]);
   });
 
   test("one that overtook its start is retried by the queue, until the start is refused", async () => {
@@ -228,17 +302,81 @@ describe("dispatch", () => {
     await run(
       Effect.gen(function* () {
         yield* (yield* PendingStarts).note(key, "m1");
-        expect((yield* Effect.flip(dispatch(none, message(prompted))))._tag).toBe("SessionNotStarted");
-        yield* dispatch(
-          () =>
-            sessionRpc({
-              status: () => Effect.succeed(null),
-              start: () => Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: "no" }),
-            }),
-          message(started),
+        expect((yield* Effect.flip(dispatch(message(prompted)).pipe(to(none))))._tag).toBe("SessionNotStarted");
+        expect((yield* Effect.flip(dispatch(message(stop)).pipe(to(none))))._tag).toBe("SessionNotStarted");
+        yield* dispatch(message(started)).pipe(
+          to({
+            status: () => Effect.succeed(null),
+            start: () => Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: "no" }),
+          }),
         );
-        yield* dispatch(none, message(prompted));
+        yield* dispatch(message(prompted)).pipe(to(none));
       }),
     );
+  });
+});
+
+describe("the queue's retries", () => {
+  test("back off, for longer than a short outage and a start that takes its time", () => {
+    const delays = Array.from({ length: MAX_RETRIES }, (_, i) => retryDelaySeconds(i + 1));
+    expect(delays.slice(0, 7)).toEqual([5, 10, 20, 40, 80, 120, 120]);
+    const total = delays.reduce((sum, delay) => sum + delay, 0);
+    expect(total).toBeGreaterThan(10 * 60);
+    // A start is known as pending for as long as it is retried.
+    expect(total * 1000).toBeLessThan(PENDING_TTL_MS);
+    expect(DEAD_LETTER_RETRIES).toBeGreaterThan(10);
+  });
+
+  const down = layerSessionsOf(() => {
+    const unreachable = Effect.fail(new ObjectUnreachable({ object: "session", method: "x" }));
+    return { status: () => unreachable, start: () => unreachable, prompt: () => unreachable, stop: () => unreachable };
+  });
+
+  test("an unreachable session is tried again, and given up is told and may be sent again", async () => {
+    const { run, queued, said } = world({ acknowledge: () => Effect.void });
+    await run(
+      Effect.gen(function* () {
+        yield* post("d1");
+        const body = yield* encodeQueued((yield* queued)[0]!);
+        expect((yield* Effect.flip(consume(body).pipe(Effect.provide(down))))._tag).toBe("ObjectUnreachable");
+        // Accepted once: a redelivery is a repeat.
+        yield* post("d1");
+        expect((yield* queued).length).toBe(1);
+        expect(yield* said).toEqual([]);
+
+        yield* abandon(body).pipe(Effect.provide(down));
+        expect(yield* said).toEqual([expect.stringContaining("could not start this session")]);
+        expect(Option.isNone(yield* (yield* PendingStarts).find(key))).toBe(true);
+        yield* post("d1");
+        expect((yield* queued).length).toBe(2);
+      }),
+    );
+  });
+
+  test("giving one start up forgets no newer one; a lost stop is told, too", async () => {
+    const { run, said } = world();
+    await run(
+      Effect.gen(function* () {
+        const pending = yield* PendingStarts;
+        const spool = yield* EventSpool;
+        const give = (event: InboundEvent) =>
+          spool.pack({ event, origin: "" }, []).pipe(
+            Effect.flatMap(encodeQueued),
+            Effect.flatMap(abandon),
+            Effect.provide(down),
+          );
+        yield* pending.note(key, "m2");
+        yield* give({ ...started, messageId: "m1" });
+        expect(Option.isSome(yield* pending.find(key))).toBe(true);
+        yield* give({ _tag: "StopRequested", source: "app", tenantId: "t", externalSessionId: "s" });
+        expect((yield* said)[1]).toContain("could not stop");
+      }),
+    );
+  });
+
+  test("what is not ours is dropped", async () => {
+    const { run } = world();
+    await run(consume({ nope: true }).pipe(Effect.provide(down)));
+    await run(abandon("x").pipe(Effect.provide(down)));
   });
 });

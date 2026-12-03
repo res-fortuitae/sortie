@@ -5,6 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import {
   GITHUB_API_PERMISSIONS,
@@ -43,9 +44,9 @@ beforeAll(async () => {
 const settings = (): GitHubSettings => ({
   appId: "12345",
   appSlug: "octo-app",
-  privateKey,
+  privateKey: Redacted.make(privateKey),
   clientId: "c",
-  clientSecret: "s",
+  clientSecret: Redacted.make("s"),
   apiUrl: "https://api.github.com",
   webUrl: "https://github.com",
   gitUrl: "https://github.com",
@@ -57,7 +58,9 @@ const example = (sent: Sent): Response => {
   if (!op) return Response.json({ message: "Not Found" }, { status: 404 });
   const status = Object.keys(op.operation.responses).find((s) => s.startsWith("2"))!;
   const value = Object.values(op.operation.responses[status]?.content?.["application/json"]?.examples ?? {})[0]?.value;
-  return Response.json(value, { status: Number(status) });
+  // The description's token expired in 2016.
+  const live = sent.url.pathname.endsWith("/access_tokens") ? { token: "ghs_1", expires_at: new Date(Date.now() + 3_600_000).toISOString() } : value;
+  return Response.json(live, { status: Number(status) });
 };
 
 const run = <A, E>(use: (api: GitHubApi["Service"]) => Effect.Effect<A, E>, route: Route = () => undefined) => {
