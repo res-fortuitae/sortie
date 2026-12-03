@@ -19,20 +19,41 @@
         "typescript": "^7.0.2",
       },
     },
+    "agents": {
+      "name": "@sortie/agents",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@alchemy.run/cloudflare": "2.0.0-beta.87",
+        "@effect/platform-node": "^4.1.4",
+        "@sortie/environments": "workspace:*",
+      },
+    },
     "apps/control-plane": {
       "name": "@sortie/control-plane",
       "version": "0.1.0",
       "dependencies": {
         "@alchemy.run/boat": "2.0.0-beta.87",
         "@alchemy.run/cloudflare": "2.0.0-beta.87",
+        "@sortie/agents": "workspace:*",
         "@sortie/core": "workspace:*",
         "@sortie/environments": "workspace:*",
         "@sortie/github": "workspace:*",
+        "@sortie/integration-github": "workspace:*",
         "@sortie/integration-http": "workspace:*",
         "@sortie/integration-linear": "workspace:*",
+        "@sortie/integration-slack": "workspace:*",
+        "@sortie/mcp-proxy": "workspace:*",
         "@sortie/runner": "workspace:*",
+        "@sortie/session": "workspace:*",
         "alchemy": "2.0.0-beta.87",
         "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
       },
     },
     "apps/fakes": {
@@ -74,6 +95,18 @@
         "effect": "^4.1.4",
       },
     },
+    "packages/integration-github": {
+      "name": "@sortie/integration-github",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "@sortie/github": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
+      },
+    },
     "packages/integration-http": {
       "name": "@sortie/integration-http",
       "version": "0.1.0",
@@ -94,6 +127,28 @@
         "graphql": "16",
       },
     },
+    "packages/integration-slack": {
+      "name": "@sortie/integration-slack",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
+      },
+    },
+    "packages/mcp-proxy": {
+      "name": "@sortie/mcp-proxy",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
+      },
+    },
     "packages/runner": {
       "name": "@sortie/runner",
       "version": "0.1.0",
@@ -101,6 +156,28 @@
         "@alchemy.run/boat": "2.0.0-beta.87",
         "@anthropic-ai/claude-agent-sdk": "0.3.326",
         "@effect/platform-node": "^4.1.4",
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
+      },
+    },
+    "packages/session": {
+      "name": "@sortie/session",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
+      },
+    },
+    "packages/testing": {
+      "name": "@sortie/testing",
+      "version": "0.1.0",
+      "dependencies": {
         "@sortie/core": "workspace:*",
         "effect": "^4.1.4",
       },
@@ -297,6 +374,8 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
 
+    "@sortie/agents": ["@sortie/agents@workspace:agents"],
+
     "@sortie/control-plane": ["@sortie/control-plane@workspace:apps/control-plane"],
 
     "@sortie/core": ["@sortie/core@workspace:packages/core"],
@@ -307,11 +386,21 @@
 
     "@sortie/github": ["@sortie/github@workspace:packages/github"],
 
+    "@sortie/integration-github": ["@sortie/integration-github@workspace:packages/integration-github"],
+
     "@sortie/integration-http": ["@sortie/integration-http@workspace:packages/integration-http"],
 
     "@sortie/integration-linear": ["@sortie/integration-linear@workspace:packages/integration-linear"],
 
+    "@sortie/integration-slack": ["@sortie/integration-slack@workspace:packages/integration-slack"],
+
+    "@sortie/mcp-proxy": ["@sortie/mcp-proxy@workspace:packages/mcp-proxy"],
+
     "@sortie/runner": ["@sortie/runner@workspace:packages/runner"],
+
+    "@sortie/session": ["@sortie/session@workspace:packages/session"],
+
+    "@sortie/testing": ["@sortie/testing@workspace:packages/testing"],
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
 

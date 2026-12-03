@@ -1,5 +1,6 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, test } from "bun:test";
+import * as Redacted from "effect/Redacted";
 import {
   AsyncInputQueue,
   claudeOptions,
@@ -138,8 +139,7 @@ describe("helpers", () => {
         cwd: "/workspace/sample",
         model: "claude-sonnet",
         systemPromptAppend: "append",
-        llmBaseUrl: "https://worker/llm/k",
-        apiKey: "session-token",
+        auth: { _tag: "api_key", baseUrl: "https://worker/llm/k", key: Redacted.make("session-token") },
         maxBudgetUsd: 5,
         maxTurns: 10,
       },
@@ -158,6 +158,34 @@ describe("helpers", () => {
     expect(options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "append" });
     expect(options.settingSources).toEqual(["project"]);
     expect(options.pathToClaudeCodeExecutable).toBeUndefined();
+  });
+});
+
+describe("subscription auth", () => {
+  test("only the OAuth token reaches the agent, whatever the runner's own environment holds", () => {
+    const options = claudeOptions(
+      {
+        prompt: "p",
+        cwd: "/w",
+        model: "claude-sonnet",
+        systemPromptAppend: "append",
+        auth: { _tag: "oauth", token: Redacted.make("oauth-token") },
+        maxBudgetUsd: 5,
+        maxTurns: 10,
+        env: { ANTHROPIC_AUTH_TOKEN: "extra" },
+      },
+      new AbortController(),
+      {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "k",
+        ANTHROPIC_BASE_URL: "https://elsewhere",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        CLAUDE_CODE_USE_VERTEX: "1",
+      },
+    );
+    const set = Object.entries(options.env ?? {}).filter(([, value]) => value !== undefined);
+    expect(Object.fromEntries(set)).toMatchObject({ PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth-token" });
+    expect(set.map(([key]) => key).filter((key) => /^ANTHROPIC_|^CLAUDE_CODE_USE_/.test(key))).toEqual([]);
   });
 });
 

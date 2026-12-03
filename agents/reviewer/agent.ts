@@ -1,0 +1,23 @@
+/// <reference path="../raw.d.ts" />
+import { Review } from "../results.ts";
+import { defineAgent } from "../src/Define.ts";
+import instructions from "./instructions.md?raw";
+import reviewDiff from "./skills/review-diff/SKILL.md?raw";
+
+export default defineAgent({
+  name: "reviewer",
+  description: "Reviews the diff on the session branch. Read-only.",
+  environment: "sample",
+  model: "opus",
+  effort: "high",
+  instructions,
+  skills: { "review-diff": reviewDiff },
+  tools: {
+    builtin: ["Read", "Glob", "Grep", "Bash"],
+    allow: ["Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)"],
+  },
+  mcp: { linear: { allow: ["get_issue", "list_comments"] } },
+  handoffs: ["coder"],
+  limits: { maxTurns: 60, maxBudgetUsd: 8 },
+  result: Review,
+});

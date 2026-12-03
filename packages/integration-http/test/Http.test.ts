@@ -16,7 +16,7 @@ const run = <A, E>(f: (http: Integration) => Effect.Effect<A, E>, handler: Handl
   const program = Effect.gen(function* () {
     const http = yield* HttpIntegration;
     return yield* f(http);
-  }).pipe(Effect.provide(layerHttp({ secret: Redacted.make(SECRET) }).pipe(Layer.provide(fake.layer))));
+  }).pipe(Effect.provide(layerHttp({ keys: [{ id: "default", secret: Redacted.make(SECRET) }], callbackHosts: [] }).pipe(Layer.provide(fake.layer))));
   return { requests: fake.requests, result: Effect.runPromise(Effect.result(program)) };
 };
 

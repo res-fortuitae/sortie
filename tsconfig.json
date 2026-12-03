@@ -5,19 +5,37 @@
       "path": "packages/core"
     },
     {
+      "path": "packages/testing"
+    },
+    {
       "path": "packages/integration-linear"
     },
     {
       "path": "packages/integration-http"
     },
     {
+      "path": "packages/integration-slack"
+    },
+    {
+      "path": "packages/integration-github"
+    },
+    {
       "path": "packages/github"
+    },
+    {
+      "path": "packages/mcp-proxy"
+    },
+    {
+      "path": "packages/session"
     },
     {
       "path": "packages/runner"
     },
     {
       "path": "environments"
+    },
+    {
+      "path": "agents"
     },
     {
       "path": "apps/control-plane"

@@ -1,8 +1,9 @@
 /**
  * The runtime services every control-plane host (Worker, SessionDO) builds:
- * the integration registry + `TenantTokens`, the GitHub App client and an
- * `HttpClient` (workerd `fetch`).
+ * the integration registry + `TenantTokens`, the GitHub App client, the agent
+ * registry and an `HttpClient` (workerd `fetch`).
  */
+import { layerAgents } from "@sortie/agents";
 import type { Settings } from "@sortie/core";
 import { layerGitHub, type GitHubSettings } from "@sortie/github";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -23,6 +24,6 @@ export const githubSettings = (settings: Settings): GitHubSettings => ({
 });
 
 export const ControlPlaneServices = (settings: Settings, tenants: TenantLookup) =>
-  Layer.mergeAll(IntegrationsLive(settings, tenants), layerGitHub(githubSettings(settings))).pipe(
+  Layer.mergeAll(IntegrationsLive(settings, tenants), layerGitHub(githubSettings(settings)), Layer.orDie(layerAgents)).pipe(
     Layer.provideMerge(FetchHttpClient.layer),
   );

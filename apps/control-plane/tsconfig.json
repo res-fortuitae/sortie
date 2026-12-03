@@ -29,6 +29,24 @@
     },
     {
       "path": "../../environments"
+    },
+    {
+      "path": "../../agents"
+    },
+    {
+      "path": "../../packages/session"
+    },
+    {
+      "path": "../../packages/mcp-proxy"
+    },
+    {
+      "path": "../../packages/integration-slack"
+    },
+    {
+      "path": "../../packages/integration-github"
+    },
+    {
+      "path": "../../packages/testing"
     }
   ]
 }

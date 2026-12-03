@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Crypto, TenantTokens } from "@sortie/core";
-import type { InboundEvent, Integration, Settings } from "@sortie/core";
+import type { InboundEvent, Integration, LinearSettings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -10,7 +10,7 @@ import type { Captured, Handler } from "./FakeHttp.ts";
 
 const WEBHOOK_SECRET = "whsec_test";
 
-const settings: Settings["linear"] = {
+const settings: LinearSettings = {
   clientId: "client-1",
   clientSecret: Redacted.make("client-secret"),
   webhookSecret: Redacted.make(WEBHOOK_SECRET),

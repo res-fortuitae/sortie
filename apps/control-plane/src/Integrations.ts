@@ -5,7 +5,7 @@
  * and its Layer. Adding Slack means writing a `SlackIntegration` package that
  * implements `@sortie/core`'s `Integration` and appending
  *
- *   integration(SlackIntegration, layerSlack(settings.slack)),
+ *   ...Option.toArray(settings.slack).map((slack) => integration(SlackIntegration, layerSlack(slack))),
  *
  * Nothing else in the control plane names an integration.
  */
@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import { layerTenantTokens, type TenantLookup } from "./Tokens.ts";
 
@@ -29,9 +30,10 @@ const integration = <I>(
 ): Effect.Effect<Integration, never, Deps | Scope.Scope> =>
   Layer.build(layer).pipe(Effect.map((context) => Context.get(context, tag)));
 
+/** An integration without settings is disabled. */
 const enabled = (settings: Settings) => [
-  integration(LinearIntegration, layerLinear(settings.linear)),
-  integration(HttpIntegration, layerHttp(settings.http)),
+  ...Option.toArray(settings.linear).map((linear) => integration(LinearIntegration, layerLinear(linear))),
+  ...Option.toArray(settings.http).map((http) => integration(HttpIntegration, layerHttp(http))),
 ];
 
 /**

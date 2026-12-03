@@ -13,7 +13,8 @@
   "workspaces": [
     "packages/*",
     "apps/*",
-    "environments"
+    "environments",
+    "agents"
   ],
   "dependencies": {
     "alchemy": "2.0.0-beta.87",
