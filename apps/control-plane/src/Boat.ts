@@ -40,8 +40,8 @@ import * as Schema from "effect/Schema";
 import { bindKeyExpiry } from "./BoatKey.ts";
 
 /** Labels of a session sandbox; alchemy adds `alchemy.stack`, `.stage` and `.id`. */
-export const LABEL_ENV = "sortie.env";
-export const LABEL_SESSION = "sortie.session";
+const LABEL_ENV = "sortie.env";
+const LABEL_SESSION = "sortie.session";
 
 export interface BoatPort {
   readonly url: string;
@@ -164,7 +164,7 @@ const toRunnerError = (sandboxId: string) => (error: BoatFailure): StartRunnerEr
   }
 };
 
-export const toDeletionStatus = (operation: BoatApi.DeletionOperation): DeletionStatus =>
+const toDeletionStatus = (operation: BoatApi.DeletionOperation): DeletionStatus =>
   operation.status === "completed" ? "completed" : operation.status === "blocked" ? "blocked" : "pending";
 
 /** Started at most once: a second attempt while the first boots must not fight over the port. */
@@ -181,7 +181,7 @@ export interface BoatProviderOptions {
   readonly boatEnvironment: Option.Option<string>;
 }
 
-export const makeBoatProvider = ({ calls, environments, boatEnvironment }: BoatProviderOptions) =>
+const makeBoatProvider = ({ calls, environments, boatEnvironment }: BoatProviderOptions) =>
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
 

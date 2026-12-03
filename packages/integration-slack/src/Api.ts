@@ -38,9 +38,9 @@ export class SlackUnavailable extends Schema.TaggedError<SlackUnavailable>()("Sl
 
 export type SlackError = SlackRateLimited | SlackRejected | SlackUnavailable;
 
-export const CALL_TIMEOUT = "10 seconds";
+const CALL_TIMEOUT = "10 seconds";
 /** Used when a 429 carries no usable `Retry-After`. */
-export const DEFAULT_RETRY_AFTER_MS = 30_000;
+const DEFAULT_RETRY_AFTER_MS = 30_000;
 
 const GONE: ReadonlySet<string> = new Set([
   "channel_not_found",

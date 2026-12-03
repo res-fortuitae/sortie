@@ -20,7 +20,7 @@ also a public tunnel, for example `cloudflared`.
 
 ### Settings
 
-Every setting is read in `packages/core/src/Settings.ts` when Alchemy plans, and bound onto the Worker:
+Every setting is read in `apps/control-plane/src/Settings.ts` when Alchemy plans, and bound onto the Worker:
 after a change, deploy again.
 
 | Required | Value |
@@ -30,7 +30,7 @@ after a change, deploy again.
 
 | Optional group | Variables | When unset |
 |---|---|---|
-| Admin page | `ADMIN_PASSWORD` (`openssl rand -base64 24`) | `/admin` is 404 |
+| Admin page | `ADMIN_PASSWORD` (`openssl rand -base64 24`) | `/admin` is 404, and no app can be installed |
 | Claude | `CLAUDE_CODE_OAUTH_TOKEN` | A token must be stored on `/admin` |
 | Boat | `BOAT_ENVIRONMENT` | VMs use the account's default Boat environment, with whatever network policy it has |
 | GitHub trigger | `GITHUB_WEBHOOK_SECRET` | `/hooks/github` is 404 |
@@ -38,7 +38,7 @@ after a change, deploy again.
 | Slack | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (both or none) | `/hooks/slack` is 404 |
 | HTTP API | `HTTP_API_KEYS` and/or `HTTP_INTEGRATION_SECRET`; `HTTP_CALLBACK_HOSTS`, `HTTP_MAX_DEPTH` (default 3, at most 10) | `/v1` is 404 |
 | MCP | `MCP_SECRETS` | Servers with `Bearer` auth answer 502 |
-| Origins | `PUBLIC_URL` (links, OAuth redirects), `VM_PUBLIC_URL` (how VMs reach the Worker) | The origin of the request that started the session. Leave the variable out: an empty value counts as set |
+| Origins | `PUBLIC_URL` (links, OAuth redirects), `VM_PUBLIC_URL` (how VMs reach the Worker) | The origin of the request that started the session. An empty value counts as unset |
 | Cap | `SESSION_MAX_SECONDS` | 4 hours |
 | Upstreams | `GITHUB_API_URL`, `GITHUB_WEB_URL`, `GITHUB_GIT_URL`, `LINEAR_API_URL`, `LINEAR_AUTHORIZE_URL`, `SLACK_API_URL`, `ANTHROPIC_API_URL` | The real services. Set only for the local fakes |
 
@@ -66,7 +66,7 @@ bunx alchemy deploy --stage prod --env-file ~/.config/sortie/prod.env --dry-run
 bunx alchemy deploy --stage prod --env-file ~/.config/sortie/prod.env
 ```
 
-1. Write a new env file outside the repository (`.gitignore` covers `.env` only) with mode 600. Do not
+1. Write a new env file outside the repository (`.gitignore` covers only `.env` and `.env.*`) with mode 600. Do not
    copy `.env.example`: its upstream URLs point at local fakes.
 2. The first deploy builds the Boat snapshots, which takes several minutes, and prints `url`. The webhook
    and callback URLs below are all under it, so the GitHub App and the other apps can be finished now.
@@ -157,7 +157,10 @@ is a gray area no source settles. Do not add other people to the allowlists on a
 **API key instead:** set `auth: "api_key"` in an agent. Claude then goes through `/llm` and the real key never
 enters the VM. Add the key (`sk-ant-api…`) on the page shown after installing the Linear app (workspace key;
 the form works for an hour, reinstall to get another) or on the settings link a session sends when no key is
-found (your own key, valid 7 days). Team or product use must use this.
+found (your own key, valid 7 days). Team or product use must use this. The proxy meters every answer against `maxBudgetUsd` itself, at
+[Anthropic's list prices](https://platform.claude.com/docs/en/about-claude/pricing) (`apps/control-plane/src/LlmUsage.ts`); a model it does
+not know is billed as the dearest one, so update the table with a new model. Code execution time is not counted. It refuses the next request
+once the budget is spent, so concurrent requests can overshoot it.
 
 ## 3 to 7. Triggers
 
@@ -170,7 +173,8 @@ a trigger names none: a bare `/sortie`, a Linear delegation, or a Linear mention
 ## 8. MCP servers
 
 Two are registered in `agents/mcp.ts`: `linear` (shared bearer) and `board` (credential per session). An agent
-gets only the servers in its own `mcp`; of the shipped agents, only `reviewer` uses one (`linear`).
+gets only the servers in its own `mcp`; the shipped agents list `board` (there only when a request brings its
+credential), and `reviewer` also `linear`.
 
 1. Register it:
 
@@ -217,8 +221,8 @@ repository. Deploy builds the snapshot.
 1. A package like `packages/integration-linear`: `Integration` from `packages/core/src/Integration.ts` as a `Layer`.
    Required: `id`, `decode` (verify the signature, apply `TriggerAllowlist`, return events), `acknowledge`, `reporter`.
    Optional: `deliver`, `deliveryId`, `respond`, `enrich`, `install`.
-2. Its settings in `packages/core/src/Settings.ts` with `whenConfigured`, its owner ids in `OwnerSettings`, and
-   its actor in `TriggerAllowlist.ts`.
+2. Its settings in the package's own `Config.ts` with `whenConfigured`, named in `apps/control-plane/src/Settings.ts`; its
+   owner ids in `OwnerSettings` (`packages/core/src/Settings.ts`), and its actor in `TriggerAllowlist.ts`.
 3. One line in `enabled` in `apps/control-plane/src/Integrations.ts`, and the package in that
    `package.json` and `tsconfig.json`, and in the root `tsconfig.json`. The webhook is `/hooks/<id>`.
 
@@ -252,5 +256,6 @@ If the other system can sign requests itself, use the HTTP API instead: no code 
 | Waiting, "usage limit" | Plan limit; it resumes by itself |
 | `queued` for long | 3 sessions already run |
 | `provision_failed` / `provision_timeout` | Unknown `BOAT_ENVIRONMENT`; or the VM cannot reach `VM_PUBLIC_URL` (allowlist, dead tunnel); or the minted Boat key expired |
-| `push_failed` | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, kept 30 days |
+| `push_failed` | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, good for a day; `GET /v1/sessions/<id>` gives a new one. Kept 30 days |
+| "Sortie could not start this session; an internal service was unavailable" | The queue retried for a quarter of an hour, then gave the event up to its dead-letter consumer. Ask again, or redeliver the webhook |
 | "Stored token cannot be read" | `ENCRYPTION_KEY` changed. Add it again |

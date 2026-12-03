@@ -18,7 +18,7 @@ import { redactText, sessionSecrets, StartedSession } from "./StartedSession.ts"
 import { tail } from "./Text.ts";
 import { type GitError, Workspace } from "./Workspace.ts";
 
-export const RUNNER_VERSION = "0.2.0";
+const RUNNER_VERSION = "0.2.0";
 
 export class SessionError extends Schema.TaggedError<SessionError>()("SessionError", {
   code: SessionErrorCode,

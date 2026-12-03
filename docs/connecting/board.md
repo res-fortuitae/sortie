@@ -34,7 +34,8 @@ Tailscale, restarts with a live lease, `local()` under load, backups, and every 
 
    Only 4200 is public; each route there authenticates itself. Publish 4100 to your tailnet only
    (`tailscale serve --bg 4100`): the inspector acts as the app for whoever reaches it.
-2. sortie: give an agent `mcp: { board: {} }`, and deploy with
+2. sortie: the shipped agents list `mcp: { board: {} }`; give it to your own agents too, since a create that brings a `board` credential for an
+   agent without it is refused. Deploy with
 
    ```sh
    HTTP_API_KEYS=[{"id":"board","secret":"<openssl rand -hex 32>"}]

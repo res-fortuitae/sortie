@@ -21,13 +21,13 @@
  */
 
 /** Boat's sandbox user's home; Boat's file API reaches only this and /tmp. */
-export const SANDBOX_HOME = "/home/user";
+const SANDBOX_HOME = "/home/user";
 
 /** Everything sortie installs in the sandbox lives here. */
 export const SORTIE_DIR = `${SANDBOX_HOME}/.sortie`;
 
 /** Where the Claude Agent SDK (and its native binary) is installed. */
-export const AGENT_SDK_DIR = `${SORTIE_DIR}/app`;
+const AGENT_SDK_DIR = `${SORTIE_DIR}/app`;
 
 /** The bundled runner program, next to the SDK's `node_modules`. */
 export const RUNNER_ENTRY = `${AGENT_SDK_DIR}/runner.mjs`;
@@ -36,9 +36,9 @@ export const RUNNER_ENTRY = `${AGENT_SDK_DIR}/runner.mjs`;
 export const RUNNER_PORT = 8080;
 
 /** Ubuntu's `tini` package. */
-export const TINI_PATH = "/usr/bin/tini";
+const TINI_PATH = "/usr/bin/tini";
 
-export const CLAUDE_AGENT_SDK_VERSION = "0.3.326";
+const CLAUDE_AGENT_SDK_VERSION = "0.3.326";
 
 /** Boat machine sizes (vCPU / RAM): small 2/4 GB, default 4/8 GB, large 8/16 GB, xlarge 16/32 GB. */
 export type SandboxType = "small" | "default" | "large" | "xlarge";

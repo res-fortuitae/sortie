@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SOURCE } from "./Webhook.ts";
 
-export const API_TIMEOUT = "10 seconds";
+const API_TIMEOUT = "10 seconds";
 /** When Linear says it is limiting us but not for how long. */
 const RATE_LIMIT_WAIT_MS = 60_000;
 
@@ -58,7 +58,7 @@ export const rateLimitWait = (headers: Headers, now: number): number => {
 const REJECTED = new Set(["invalid input", "forbidden", "feature not accessible", "user error", "graphql error", "usage limit exceeded"]);
 
 /** How a call that answered with an error failed. */
-export const graphqlFailure = (
+const graphqlFailure = (
   status: number,
   headers: Headers,
   errors: ReadonlyArray<GraphqlError>,

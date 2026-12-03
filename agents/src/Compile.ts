@@ -17,7 +17,7 @@ export class AgentConfigError extends Schema.TaggedError<AgentConfigError>()("Ag
 const EDITING: ReadonlySet<string> = new Set(["Edit", "Write", "NotebookEdit"]);
 
 /** Cross-field rules. */
-export const specIssues = (spec: AgentSpec): ReadonlyArray<string> => {
+const specIssues = (spec: AgentSpec): ReadonlyArray<string> => {
   const granted: ReadonlySet<string> = new Set(spec.tools.builtin);
   const hasSubagents = Object.keys(spec.subagents).length > 0;
   const issues: string[] = [];

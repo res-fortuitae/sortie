@@ -182,7 +182,7 @@ export const reactionTarget = (meta: Meta): ReactionTarget => {
 };
 
 /** One session per issue or pull request. */
-export const sessionRef = (trigger: Trigger) => ({
+const sessionRef = (trigger: Trigger) => ({
   source: SOURCE,
   tenantId: String(trigger.repo.installationId),
   externalSessionId: `${trigger.repo.repositoryId}#${trigger.thread.number}`,

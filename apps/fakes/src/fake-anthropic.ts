@@ -67,7 +67,7 @@ export const SCRIPTED_LONG_BASH_INPUT = {
  * network mid-turn). Only the latest message counts, so later prompts of the
  * same session are not affected.
  */
-export const SLEEP_TRIGGER = /\[\[fake:sleep:(\d{1,4})\]\]/;
+const SLEEP_TRIGGER = /\[\[fake:sleep:(\d{1,4})\]\]/;
 export const scriptedSleepBashInput = (seconds: number) =>
   ({
     command: `echo "Change made by fake agent at $(date -u +%FT%TZ)" >> AGENT_CHANGES.md && git status --short && sleep ${seconds}`,
@@ -226,7 +226,7 @@ const chunk = (text: string, parts: number): string[] => {
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
 /** Render a reply as the exact Anthropic streaming event sequence. */
-export const renderSse = (message: { id: string; model: string }, reply: Reply, usage: ReturnType<typeof usageFor>): string[] => {
+const renderSse = (message: { id: string; model: string }, reply: Reply, usage: ReturnType<typeof usageFor>): string[] => {
   const events: string[] = [
     sse("message_start", {
       type: "message_start",

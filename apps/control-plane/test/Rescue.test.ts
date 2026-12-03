@@ -1,6 +1,6 @@
 import { Ids, Limits, layerIds, RescueRef, RescueStore, SessionKey } from "@sortie/core";
 import { RescueLinks } from "@sortie/session";
-import { layerRescueMemory } from "@sortie/testing";
+import { answer, layerRescueMemory, webRequest } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -11,7 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { type EncryptionKey, layerPublicOrigin } from "../src/Config.ts";
 import { handleRescue, layerRescueLinks, parseRescueUpload } from "../src/Rescue.ts";
 import type { Sessions } from "../src/Rpc.ts";
-import { answer, layerKey, layerSessionsGranting, webRequest } from "./Harness.ts";
+import { layerKey, layerSessionsGranting } from "./Harness.ts";
 
 const key = SessionKey.make("s1");
 const sha = "a".repeat(40);

@@ -27,7 +27,7 @@ const Holders = Schema.Record(Schema.String, Schema.Int);
 const SLOTS = storeKey("slots", Holders);
 
 /** Pure: grant a slot, dropping stale holders. `null`: none is free. */
-export const takeSlot = (
+const takeSlot = (
   holders: typeof Holders.Type,
   sessionKey: string,
   max: number,

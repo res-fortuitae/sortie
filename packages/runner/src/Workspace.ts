@@ -79,7 +79,7 @@ const NOTE_FILES = ["CLAUDE.md", "AGENTS.md"];
 const IN_PROGRESS = ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
 
 /** `git -c` settings as environment, which no other process's command line shows. */
-export const gitConfigEnv = (settings: ReadonlyArray<readonly [string, string | Redacted.Redacted<string>]>) => ({
+const gitConfigEnv = (settings: ReadonlyArray<readonly [string, string | Redacted.Redacted<string>]>) => ({
   GIT_CONFIG_COUNT: String(settings.length),
   ...Object.fromEntries(
     settings.flatMap(([key, value], index): ReadonlyArray<readonly [string, string | Redacted.Redacted<string>]> => [

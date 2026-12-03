@@ -14,7 +14,7 @@ const jsonBytes = (point: number): number => {
 };
 
 /** At most `maxBytes` of UTF-8 JSON, cut between characters. */
-export const clampText = (text: string, maxBytes: number): string => {
+const clampText = (text: string, maxBytes: number): string => {
   const room = maxBytes - TRUNCATED.length - 2;
   let bytes = 0;
   let end = 0;
@@ -29,9 +29,9 @@ export const clampText = (text: string, maxBytes: number): string => {
 };
 
 /** A queue message holds 128 KB, envelope and ids included. */
-export const MAX_TITLE_BYTES = 1_000;
+const MAX_TITLE_BYTES = 1_000;
 export const MAX_BODY_BYTES = 48_000;
-export const MAX_CONTEXT_BYTES = 48_000;
+const MAX_CONTEXT_BYTES = 48_000;
 
 /** The event with its free text cut to what a queue message can hold. */
 export const clampEvent = <E extends InboundEvent>(event: E): E => {

@@ -42,7 +42,7 @@ export const BuiltinTool = Schema.Literals([
 export type BuiltinTool = typeof BuiltinTool.Type;
 
 /** A permission rule: `Read`, `Bash(git diff *)`. MCP tools are granted through `mcp`, never here. */
-export const ToolRule = pattern(/^[A-Z][A-Za-z]*(\(.+\))?$/);
+const ToolRule = pattern(/^[A-Z][A-Za-z]*(\(.+\))?$/);
 
 export const McpServerName = pattern(/^[a-z][a-z0-9-]{0,31}$/).pipe(Schema.brand("McpServerName"));
 export type McpServerName = typeof McpServerName.Type;

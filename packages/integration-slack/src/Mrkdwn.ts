@@ -1,9 +1,9 @@
 /** Between Markdown and Slack's mrkdwn. Everything an agent wrote passes through here. */
 
 /** Slack's advice is about 4,000 characters per message; some room for closing a fence. */
-export const MAX_MESSAGE_CHARS = 3_900;
+const MAX_MESSAGE_CHARS = 3_900;
 /** More than this is cut off with a note. */
-export const MAX_MESSAGES = 10;
+const MAX_MESSAGES = 10;
 
 /** With these escaped no `<!channel>`, `<@U…>`, `<#C…>` or disguised link can be formed. */
 export const escape = (text: string): string =>

@@ -16,9 +16,9 @@ import { importAppKey, signAppJwt } from "./Jwt.ts";
 import { authorized, makeTransport, repoPath, type Transport, trimSlash } from "./Transport.ts";
 
 /** Installation tokens are minted anew this long before they expire. */
-export const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 /** Tokens (and failed installations) remembered at most. */
-export const TOKEN_CACHE_CAPACITY = 200;
+const TOKEN_CACHE_CAPACITY = 200;
 
 export type TokenPermissions = Readonly<Record<string, "read" | "write">>;
 

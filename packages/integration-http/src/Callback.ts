@@ -20,9 +20,9 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpSettings } from "./Config.ts";
 import { checkOutboundUrl } from "./OutboundUrl.ts";
 
-export const CALLBACK_TIMEOUT = Duration.seconds(10);
+const CALLBACK_TIMEOUT = Duration.seconds(10);
 /** A receiver may ask for a pause, not for silence. */
-export const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
 
 const Filter = Schema.fromJsonString(Schema.Array(CallbackEventFilter));
 const encodeFilter = Schema.encodeSync(Filter);

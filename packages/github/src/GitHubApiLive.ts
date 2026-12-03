@@ -1,12 +1,10 @@
 import * as Effect from "effect/Effect";
-import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import type { GitHubSettings } from "./Config.ts";
 import type { GitHubError } from "./Errors.ts";
 import { GitHubApi, type CheckRun, type CheckRunInput, type GitHubComment, type InstalledRepo, type ReactionTarget } from "./GitHubApi.ts";
-import { GitHubApp, layerGitHubApp, type TokenScope } from "./GitHubApp.ts";
+import { GitHubApp, type TokenScope } from "./GitHubApp.ts";
 import { authorized, repoPath, trimSlash } from "./Transport.ts";
 
 export const COMMENTS_PER_PAGE = 100;
@@ -160,6 +158,3 @@ export const layerGitHubApiOnApp: Layer.Layer<GitHubApi, never, GitHubApp> = Lay
     });
   }),
 );
-
-export const layerGitHubApi = (settings: GitHubSettings): Layer.Layer<GitHubApi, never, HttpClient.HttpClient> =>
-  layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp(settings)));

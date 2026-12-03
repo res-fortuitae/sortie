@@ -12,7 +12,7 @@ import {
 import { SessionId } from "@sortie/client";
 import { SessionGateway } from "@sortie/integration-http";
 import { McpAudit, McpSessionAuthorizer } from "@sortie/mcp-proxy";
-import { layerAgentRegistryTest, layerCredentialVaultMemory, layerIdempotencyMemory, makeAgentBundle, makeMemoryStore } from "@sortie/testing";
+import { answer, layerAgentRegistryTest, layerCredentialVaultMemory, layerIdempotencyMemory, makeAgentBundle, makeMemoryStore, webRequest } from "@sortie/testing";
 import { SlackThreads } from "@sortie/integration-slack";
 import { describe, expect, test } from "bun:test";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,7 +33,7 @@ import { MalformedCall, ObjectUnreachable, type SessionRpc } from "../src/Rpc.ts
 import { hooks, MAX_HOOK_BYTES } from "../src/routes/index.ts";
 import { layerSlackThreads } from "../src/Threads.ts";
 import { WebhookSink } from "../src/Webhooks.ts";
-import { answer, grant, layerSessionsGranting, layerSessionsOf, webRequest } from "./Harness.ts";
+import { grant, layerSessionsGranting, layerSessionsOf } from "./Harness.ts";
 
 const unreachable = new ObjectUnreachable({ object: "session", method: "x" });
 const storeError = new DurableStore.StoreError({ operation: "get", key: "k", message: "m" });

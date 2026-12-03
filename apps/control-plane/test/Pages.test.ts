@@ -1,6 +1,7 @@
 import { type InstallFlow, IntegrationError, Integrations, makeIntegrations, SessionKey } from "@sortie/core";
 import { GitHubError, type GitHub } from "@sortie/github";
 import { describe, expect, test } from "bun:test";
+import { answer, webRequest } from "@sortie/testing";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,7 +14,7 @@ import { InstallFlows } from "../src/InstallFlows.ts";
 import * as Links from "../src/Links.ts";
 import { handlePages, type PageServices } from "../src/Pages.ts";
 import { ObjectUnreachable, Sessions, Tenants } from "../src/Rpc.ts";
-import { answer, ENCRYPTION_KEY, layerGitHubOf, layerKey, layerTenantsMemory, sessionRpc, webRequest } from "./Harness.ts";
+import { ENCRYPTION_KEY, layerGitHubOf, layerKey, layerTenantsMemory, sessionRpc } from "./Harness.ts";
 
 const SECRET = Redacted.value(ENCRYPTION_KEY);
 const ORIGIN = "https://sortie.test";

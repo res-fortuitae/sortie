@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import { AGENT_PLUGINS_DIR, CLAUDE_CONFIG_DIR } from "./Sandbox.ts";
 
 /** The only variables a child process may inherit. */
-export const INHERITED_VARIABLES = ["PATH", "HOME", "USER", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"] as const;
+const INHERITED_VARIABLES = ["PATH", "HOME", "USER", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"] as const;
 
 export class Host extends Context.Service<
   Host,

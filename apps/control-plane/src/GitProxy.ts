@@ -48,7 +48,7 @@ import {
 } from "./Upstream.ts";
 
 /** A fetch names the commits it has and wants. */
-export const MAX_FETCH_BYTES = 8 * 1024 * 1024;
+const MAX_FETCH_BYTES = 8 * 1024 * 1024;
 
 const text = (status: number, body: string, headers: Record<string, string> = {}) =>
   HttpServerResponse.text(body, { status, headers: { "cache-control": "no-store", ...headers } });

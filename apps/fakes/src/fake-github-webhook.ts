@@ -7,7 +7,7 @@
 import * as Effect from "effect/Effect";
 import { Crypto } from "@sortie/core";
 import { randomUuid } from "./http.ts";
-import { sendWith, type SignedWebhook } from "./send.ts";
+import { type SignedWebhook } from "./send.ts";
 import { issueComment, label, pullRequest, repository, reviewComment, simpleUser, webhookIssue, type UserInfo } from "./github-shapes.ts";
 
 export interface GitHubWebhookOptions {
@@ -49,7 +49,7 @@ export interface GitHubEvent {
 
 const API = "https://api.github.com";
 const WEB = "https://github.com";
-export const DEFAULT_SENDER: UserInfo = { id: 1001, login: "octo-fake", type: "User" };
+const DEFAULT_SENDER: UserInfo = { id: 1001, login: "octo-fake", type: "User" };
 const DEFAULT_SHA = "0123456789abcdef0123456789abcdef01234567";
 
 const resolve = (options: GitHubWebhookOptions) => {
@@ -229,9 +229,7 @@ export const pingEvent = (): GitHubEvent => ({
   },
 });
 
-export type SignedGitHubWebhook = SignedWebhook;
-
-export const signGitHubWebhook = (secret: string, { event, payload }: GitHubEvent): Effect.Effect<SignedWebhook> =>
+const signGitHubWebhook = (secret: string, { event, payload }: GitHubEvent): Effect.Effect<SignedWebhook> =>
   Effect.gen(function* () {
     const body = JSON.stringify(payload);
     return {
@@ -247,8 +245,6 @@ export const signGitHubWebhook = (secret: string, { event, payload }: GitHubEven
     };
   });
 
-// For code that is not an effect.
+/** For code that is not an effect. */
 export const signedGitHubWebhook = (secret: string, event: GitHubEvent): Promise<SignedWebhook> =>
   Effect.runPromise(signGitHubWebhook(secret, event));
-export const sendGitHubWebhook = (url: string, secret: string, event: GitHubEvent): Promise<Response> =>
-  sendWith(signGitHubWebhook(secret, event), url);

@@ -24,7 +24,7 @@ import { decodeWebhook, labelAgents, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
 
 export class LinearIntegration extends Context.Service<LinearIntegration, Integration>()("LinearIntegration") {}
 
-export const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
+const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
 export const ACKNOWLEDGE_TIMEOUT = "4 seconds";
 export const OAUTH_SCOPES = "read,write,app:assignable,app:mentionable";
 
@@ -36,7 +36,7 @@ export const AGENT_SESSION_UPDATE = `mutation AgentSessionUpdate($id: String!, $
   agentSessionUpdate(id: $id, input: $input) { success }
 }`;
 
-export const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
+const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
 
 /**
  * Linear's webhook issue payload has no labels, so `created` sessions look them
@@ -45,7 +45,7 @@ export const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
 export const ISSUE_LABELS_QUERY = `query IssueLabels($id: String!) {
   issue(id: $id) { labels { nodes { name } } }
 }`;
-export const ISSUE_LABELS_TIMEOUT = "15 seconds";
+const ISSUE_LABELS_TIMEOUT = "15 seconds";
 /** Linear wants its answer in 5 seconds. */
 export const REFUSAL_TIMEOUT = "2 seconds";
 /** How a comment or an issue names its agent. */
@@ -58,7 +58,7 @@ export const REFUSAL_TEXT = "You are not allowed to start Sortie. Only its owner
  * instead of falling through to the default agent.
  */
 export const UNREADABLE_LABELS = "(the issue's labels could not be read; try again)";
-export const ambiguousLabels = (agents: ReadonlyArray<string>) => `(the issue has several agent labels: ${agents.join(", ")})`;
+const ambiguousLabels = (agents: ReadonlyArray<string>) => `(the issue has several agent labels: ${agents.join(", ")})`;
 
 /** Every GraphQL document the integration sends (checked against Linear's schema in tests). */
 export const GRAPHQL_DOCUMENTS = {
@@ -128,7 +128,7 @@ const handoffLinks = (handoff: HandoffResult) => [
 ];
 
 /** What an outbound event changes on the session itself. */
-export const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpdate | undefined => {
+const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpdate | undefined => {
   const steps = planFor(seq, body);
   const links =
     body._tag === "Link"
@@ -141,7 +141,7 @@ export const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpd
 };
 
 /** The one activity an outbound event posts, if any. */
-export const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSessionId"> | undefined => {
+const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSessionId"> | undefined => {
   const prose = (type: "thought" | "response" | "error", text: string) => ({ content: { type, body: clip(text, MAX_BODY_CHARS) } });
   switch (body._tag) {
     case "Thought":

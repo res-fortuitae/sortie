@@ -1,11 +1,10 @@
 /** `DurableStore` over Durable Object storage, and over another object's RPC. */
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { DurableStore } from "@sortie/core";
+import { DurableStore, type KvRpc, type KvWrite } from "@sortie/core";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { KvRpc, KvWrite } from "./Rpc.ts";
 
 const { StoreError } = DurableStore;
 type StoreError = DurableStore.StoreError;

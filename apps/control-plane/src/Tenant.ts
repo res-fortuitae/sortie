@@ -1,12 +1,12 @@
 /** A tenant's credentials, sealed, over any key-value store. */
-import { Crypto, DurableStore, type OAuthGrant } from "@sortie/core";
+import { Crypto, DurableStore, type KvRpc, type OAuthGrant } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { storeOver } from "./Kv.ts";
-import { type KvRpc, type ModelKey, type ObjectError, TenantGitHubLink, TenantInstall, type TenantRpc } from "./Rpc.ts";
+import { type ModelKey, type ObjectError, TenantGitHubLink, TenantInstall, type TenantRpc } from "./Rpc.ts";
 
 const { put, remove, StoreError, storeFamily, storeKey } = DurableStore;
 type StoreError = DurableStore.StoreError;

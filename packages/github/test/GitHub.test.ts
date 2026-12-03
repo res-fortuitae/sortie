@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { Crypto } from "@sortie/core";
-import { GitHub, GitHubError, layerGitHub, type GitHubSettings } from "../src/index.ts";
+import { GitHub, GitHubError, layerGitHubApp, layerGitHubOnApp, type GitHubSettings } from "../src/index.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -74,7 +74,7 @@ const run = <A, E>(
   overrides: Partial<GitHubSettings> = {},
 ) => {
   const mem = memoryClient(route);
-  const layer = layerGitHub(settings(overrides)).pipe(Layer.provide(mem.layer));
+  const layer = layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp(settings(overrides))), Layer.provide(mem.layer));
   return { mem, promise: Effect.runPromise(Effect.exit(Effect.provide(effect, layer))) };
 };
 

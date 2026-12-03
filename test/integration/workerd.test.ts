@@ -22,11 +22,14 @@ import { join } from "node:path";
 import { Crypto, RescueRef, type StartRequest, StartRequestJson } from "@sortie/core";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import { Timing } from "@sortie/session/Limits";
 import { KEY, SECRETS, throwawayKey } from "./world.ts";
 
 setDefaultTimeout(60_000);
 
 const COMPATIBILITY = { date: "2026-11-01", flags: ["nodejs_compat"] };
+const DAY = 86_400_000;
 const QUEUE = "session-events";
 const DEAD = "dead-events";
 const STACK = { name: "Sortie", stage: "smoke" };
@@ -94,14 +97,32 @@ const build = Effect.gen(function* () {
     stack: STACK,
     extraOptions: undefined,
   });
-  return bundle.files.map(
+  const modules = bundle.files.map(
     ({ path, content }): Module => ({
       name: path,
       type: "ESModule",
       content: typeof content === "string" ? content : new TextDecoder().decode(content),
     }),
   );
+  return [{ name: "entry.js", type: "ESModule" as const, content: skewable(modules[0]?.name ?? "") }, ...modules];
 });
+
+/** The Worker, whose clock the test may set forward: nothing waits 30 days. */
+const skewable = (main: string) => `
+import Main from "./${main}";
+export * from "./${main}";
+const now = Date.now.bind(Date);
+let skew = 0;
+Date.now = () => now() + skew;
+export default class extends Main {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname !== "/skew") return super.fetch(request);
+    skew = Number(url.searchParams.get("ms"));
+    return new Response(null, { status: 204 });
+  }
+}
+`;
 
 const start = Effect.gen(function* () {
   const modules = yield* build;
@@ -186,13 +207,19 @@ const eventually = async <A>(what: string, look: () => A | false | Promise<A | f
   throw new Error(`${what} did not happen\n${boat.calls.join("\n")}\n${output.join("").slice(-4000)}`);
 };
 
-const client = <A, E>(use: (client: SortieClient["Service"]) => Effect.Effect<A, E>) =>
-  Effect.runPromise(
-    SortieClient.pipe(
-      Effect.flatMap(use),
-      Effect.provide(layerSortieClient({ baseUrl: origin, key: KEY }).pipe(Layer.provide(FetchHttpClient.layer))),
-    ),
+const asked = <A, E>(use: (client: SortieClient["Service"]) => Effect.Effect<A, E>) =>
+  SortieClient.pipe(
+    Effect.flatMap(use),
+    Effect.provide(layerSortieClient({ baseUrl: origin, key: KEY }).pipe(Layer.provide(FetchHttpClient.layer))),
   );
+const client = <A, E>(use: (client: SortieClient["Service"]) => Effect.Effect<A, E>) => Effect.runPromise(asked(use));
+
+/** The same, as of `skew` ms from now. */
+const later = <A, E>(skew: number, use: (client: SortieClient["Service"]) => Effect.Effect<A, E>) =>
+  Effect.runPromise(
+    TestClock.setTime(Date.now() + skew).pipe(Effect.andThen(asked(use)), Effect.result, Effect.provide(TestClock.layer())),
+  );
+const skewed = async (ms: number) => expect((await fetch(`${origin}/skew?ms=${ms}`)).status).toBe(204);
 
 /** Dials as the runner does; `opened` once it is known. */
 const connect = async (url: string, token: string) => {
@@ -293,6 +320,26 @@ describe("in workerd", () => {
 
     const { events } = await client((sortie) => sortie.events(sessionId));
     expect(events.map(({ type }) => type)).toEqual(["thought", "session.stopped"]);
+
+    // Its retention: forgotten after it, and not before. What an event leaves due is done at once.
+    const at = async (skew: number) => {
+      await skewed(skew);
+      await later(skew, (sortie) => sortie.stop(sessionId));
+      await Bun.sleep(300);
+      return (await later(skew, (sortie) => sortie.get(sessionId)))._tag;
+    };
+    try {
+      expect(await at(Timing.retentionMs - DAY)).toBe("Success");
+      await eventually("the wipe", async () => (await at(Timing.retentionMs + DAY)) === "Failure");
+    } finally {
+      await skewed(0);
+    }
+    const missing = [
+      await client((sortie) => Effect.flip(sortie.get(sessionId))),
+      await client((sortie) => Effect.flip(sortie.events(sessionId))),
+    ];
+    expect(missing.map(({ _tag }) => _tag)).toEqual(["session_not_found", "session_not_found"]);
+
     expect(output.join("")).not.toContain(token);
     expect(output.join("")).not.toContain(SECRETS.claude);
   });

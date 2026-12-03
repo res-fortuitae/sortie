@@ -39,7 +39,7 @@ import { Sessions } from "./Rpc.ts";
 import { bodyStream, declaredLength, requestUrl } from "./Upstream.ts";
 
 /** Uploads one session may keep. */
-export const MAX_RESCUES_PER_SESSION = 50;
+const MAX_RESCUES_PER_SESSION = 50;
 
 export const RescueBucket = Cloudflare.R2.Bucket("RescueBucket", {
   lifecycleRules: [

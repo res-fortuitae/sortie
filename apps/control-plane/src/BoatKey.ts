@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 /** Enough to notice and deploy again. */
-export const BOAT_KEY_WARNING_MS = 14 * 24 * 60 * 60 * 1000;
+const BOAT_KEY_WARNING_MS = 14 * 24 * 60 * 60 * 1000;
 
 export class BoatKey extends Context.Service<
   BoatKey,

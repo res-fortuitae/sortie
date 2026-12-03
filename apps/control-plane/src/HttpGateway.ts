@@ -30,7 +30,7 @@ const call = <A>(operation: string, effect: Effect.Effect<A, CallError>): Effect
     ),
   );
 
-export const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lingering">): SessionStatus => {
+const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lingering">): SessionStatus => {
   switch (status) {
     case "provisioning":
       return "starting";
@@ -41,7 +41,7 @@ export const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lin
   }
 };
 
-export const toView = (view: EngineView): SessionView => ({
+const toView = (view: EngineView): SessionView => ({
   sessionId: SessionId.make(view.externalSessionId),
   agent: view.agent,
   status: toStatus(view),

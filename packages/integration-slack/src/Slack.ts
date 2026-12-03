@@ -29,16 +29,16 @@ import type { Actor, Incoming, Thread } from "./Webhook.ts";
 export class SlackIntegration extends Context.Service<SlackIntegration, Integration>()("SlackIntegration") {}
 
 /** Slack wants its answer within 3 s; each of these calls happens at most once before it. */
-export const EDGE_TIMEOUT = "1 second";
+const EDGE_TIMEOUT = "1 second";
 /** Lookup of a thread's session, before the answer. */
-export const LOOKUP_TIMEOUT = "1 second";
-export const ENRICH_TIMEOUT = "8 seconds";
+const LOOKUP_TIMEOUT = "1 second";
+const ENRICH_TIMEOUT = "8 seconds";
 /** Pace of edits to the progress message. */
 export const PROGRESS_INTERVAL_MS = 3_000;
 /** `processing` lapses after an hour; it is renewed while the agent works. */
-export const PROCESSING_RENEW_MS = 10 * 60 * 1000;
-export const CONTEXT_MESSAGES = 50;
-export const CONTEXT_CHARS = 8_000;
+const PROCESSING_RENEW_MS = 10 * 60 * 1000;
+const CONTEXT_MESSAGES = 50;
+const CONTEXT_CHARS = 8_000;
 
 const TITLE_CHARS = 80;
 const BUTTON_CHARS = 75;
@@ -109,7 +109,7 @@ const progressBlocks = (mrkdwn: string, context: ReporterContext | SessionStarte
 ];
 
 /** Others' words, as data for the prompt; the trigger itself and what came after it are left out. */
-export const threadContext = (replies: ReadonlyArray<Reply>, triggerTs: string): string =>
+const threadContext = (replies: ReadonlyArray<Reply>, triggerTs: string): string =>
   replies
     .filter((reply) => Number(reply.ts) < Number(triggerTs) && (reply.text ?? "") !== "")
     .map((reply) => `${reply.user ?? reply.bot_id ?? "unknown"}: ${plainText(reply.text ?? "")}`)
@@ -125,7 +125,7 @@ const ephemeral = (text: string): InboundResponse => ({
 const plain = (body: string): InboundResponse => ({ status: 200, contentType: "text/plain", body });
 
 /** The integration over an existing `SlackApi`. */
-export const layerSlackIntegration = (
+const layerSlackIntegration = (
   settings: Pick<SlackSettings, "signingSecret">,
 ): Layer.Layer<SlackIntegration, never, SlackApi | SlackThreads | TriggerAllowlist | AgentRegistry> =>
   Layer.effect(

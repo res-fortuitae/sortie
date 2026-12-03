@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { randomId } from "./http.ts";
 import { sendWith, type SignedWebhook } from "./send.ts";
 
-export const DEFAULT_SLACK_TEAM = "TFAKE";
+const DEFAULT_SLACK_TEAM = "TFAKE";
 export const DEFAULT_SLACK_BOT_USER = "UFAKEBOT";
 
 export interface SlackRequest {
@@ -63,11 +63,8 @@ export const slackCommand = (
     ...fields,
   });
 
-export const slackInteraction = (payload: Readonly<Record<string, unknown>>): SlackRequest =>
-  formRequest({ payload: JSON.stringify({ trigger_id: freshId("trigger."), ...payload }) });
-
 /** `timestamp`: epoch seconds. */
-export const signSlack = (secret: string, request: SlackRequest, timestamp: number): Effect.Effect<SignedWebhook> =>
+const signSlack = (secret: string, request: SlackRequest, timestamp: number): Effect.Effect<SignedWebhook> =>
   Effect.map(Crypto.hmacSha256Hex(secret, `v0:${timestamp}:${request.body}`), (mac) => ({
     body: request.body,
     headers: {

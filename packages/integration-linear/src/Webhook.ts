@@ -45,7 +45,7 @@ export const LinearIssue = Schema.Struct({
 export type LinearIssue = typeof LinearIssue.Type;
 
 /** `CommentChildWebhookPayload`. */
-export const LinearComment = Schema.Struct({
+const LinearComment = Schema.Struct({
   id: opt(Schema.String),
   body: opt(Schema.String),
   userId: opt(Schema.String),

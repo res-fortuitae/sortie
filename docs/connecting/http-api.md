@@ -109,8 +109,8 @@ decodes and processes each `seq` once. Back `CallbackLog` with your database. Ex
 {"mcp":{"board":{"url":"https://board.example.com/mcp","bearer":"<minted for this task>"}}}
 ```
 
-Allowed only for a server registered with `auth: Session` that the **agent itself lists** (`mcp: { board: {} }`;
-no shipped agent does), else 422 `mcp_server_not_allowed`. `url` is required when the registry has none and forbidden when it
+Allowed only for a server registered with `auth: Session` that the **agent itself lists** (`mcp: { board: {} }`,
+as the shipped agents do), else 422 `mcp_server_not_allowed`. `url` is required when the registry has none and forbidden when it
 has one. Credentials are sealed, deleted when the session ends, never echoed; a message to an ended session brings new ones.
 
 The MCP server receives `x-sortie-depth` (one more than the session's). When an agent asks it for another

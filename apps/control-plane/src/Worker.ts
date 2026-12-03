@@ -1,7 +1,7 @@
 /**
  * The control-plane Worker: HTTP (`routes/`), the runners' WebSockets
- * (`/vm/:session/ws` → SessionDO), the queue consumer (`Dispatch.ts`) and the
- * sweeper cron (`@sortie/session`).
+ * (`/vm/:session/ws` → SessionDO) and what the platform calls by itself
+ * (`Subscriptions.ts`).
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { SessionKey } from "@sortie/core";
@@ -15,11 +15,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
 import { bindBoatCalls, layerBoatProvider, SandboxBindings } from "./Boat.ts";
 import { BoatKey } from "./BoatKey.ts";
-import { abandon, consume, DEAD_LETTER_RETRIES, MAX_RETRIES, retryDelaySeconds } from "./Consumer.ts";
-import { everyFewMinutes } from "./Cron.ts";
 import { QueuedEvent } from "./EventSpool.ts";
 import { layerRescueR2, RescueBucket } from "./Rescue.ts";
 import { Sessions } from "./Rpc.ts";
@@ -28,12 +25,11 @@ import { layerControlPlane, layerRegistries } from "./Services.ts";
 import { layerSessionDO, SessionDO } from "./SessionDO.ts";
 import { SettingsConfig } from "./Settings.ts";
 import { layerSessionStubs, layerTenantStubs } from "./Stubs.ts";
+import { subscribe } from "./Subscriptions.ts";
 import { layerTenantDO, TenantDO } from "./TenantDO.ts";
 import { layerSlackThreads } from "./Threads.ts";
 import { layerHttpClient, requestUrl } from "./Upstream.ts";
 import { QueueUnavailable, WebhookSink } from "./Webhooks.ts";
-
-export const SWEEP_CRON = "*/5 * * * *";
 
 /** Webhook edge → session engine. */
 export const SessionEvents = Cloudflare.Queues.Queue("SessionEvents");
@@ -118,35 +114,7 @@ export default Cloudflare.Worker(
       ),
     );
 
-    // ── queue consumers: one message per batch, so a retry never replays others ──
-    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
-      queueResource,
-      { batchSize: 1, maxRetries: MAX_RETRIES, deadLetterQueue },
-      (stream) =>
-        Stream.runForEach(stream, (message) =>
-          Effect.flatMap(context, (services) => Effect.provide(consume(message.body), services)).pipe(
-            // The first answer about a message counts, so this one's delay does.
-            Effect.catchCause((cause) =>
-              Effect.logWarning(`queue: attempt ${message.attempts} failed`, cause).pipe(
-                Effect.andThen(Effect.sync(() => message.retry({ delaySeconds: retryDelaySeconds(message.attempts) }))),
-              ),
-            ),
-          ),
-        ),
-    );
-    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
-      deadLetterQueue,
-      { batchSize: 1, maxRetries: DEAD_LETTER_RETRIES, retryDelay: "2 minutes" },
-      (stream) =>
-        Stream.runForEach(stream, (message) =>
-          Effect.flatMap(context, (services) => Effect.provide(abandon(message.body), services)),
-        ),
-    );
-
-    // ── sweeper ──
-    yield* Cloudflare.Workers.cron(SWEEP_CRON, () =>
-      Effect.flatMap(context, (services) => Effect.provide(everyFewMinutes, services)),
-    );
+    yield* subscribe({ events: queueResource, dead: deadLetterQueue, services: context });
 
     return {
       fetch: Effect.gen(function* () {

@@ -52,7 +52,7 @@ import { checkOutboundUrl } from "./OutboundUrl.ts";
 export const SOURCE = "http";
 /** Every key speaks for the one owner, so rotating keys never moves a session. */
 export const TENANT = "owner";
-export const DEFAULT_EVENT_LIMIT = 100;
+const DEFAULT_EVENT_LIMIT = 100;
 
 /** What a request is answered for besides the signing keys. */
 export interface HttpApiSettings extends HttpSettings {
@@ -218,7 +218,7 @@ const makeChecks = Effect.gen(function* () {
   };
 });
 
-export const layerSessionHandlers = HttpApiBuilder.group(
+const layerSessionHandlers = HttpApiBuilder.group(
   SortieApi,
   "sessions",
   Effect.fnUntraced(function* (handlers) {
@@ -325,7 +325,7 @@ export const layerSessionHandlers = HttpApiBuilder.group(
   }),
 );
 
-export const layerAgentHandlers = HttpApiBuilder.group(
+const layerAgentHandlers = HttpApiBuilder.group(
   SortieApi,
   "agents",
   Effect.fnUntraced(function* (handlers) {

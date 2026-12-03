@@ -98,7 +98,7 @@ export const systemPromptAppend = (record: Pick<SessionRecord, "branch" | "repo"
 
 const toWebSocketOrigin = (origin: string): string => origin.replace(/^http(s?):/i, (_, s: string) => `ws${s}:`);
 
-export const vmUrls = (vmOrigin: string, key: SessionKey, repo: { readonly owner: string; readonly name: string }) => {
+const vmUrls = (vmOrigin: string, key: SessionKey, repo: { readonly owner: string; readonly name: string }) => {
   const base = vmOrigin.replace(/\/+$/, "");
   return {
     controlUrl: `${toWebSocketOrigin(base)}/vm/${key}/ws`,

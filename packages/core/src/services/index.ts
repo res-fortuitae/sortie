@@ -5,6 +5,7 @@ export * as DurableStore from "./DurableStore.ts";
 export * from "./EventOutbox.ts";
 export * from "./IdempotencyStore.ts";
 export * from "./Ids.ts";
+export * from "./Kv.ts";
 export * from "./McpServerRegistry.ts";
 export * from "./PullRequests.ts";
 export * from "./RescueStore.ts";

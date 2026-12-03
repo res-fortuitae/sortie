@@ -2,16 +2,14 @@
 import type { OAuthGrant } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import type { GitHubSettings } from "./Config.ts";
 import { GitHubError } from "./Errors.ts";
 import { GitHub, type GitHubUser, type PullRequest, type RepoCoordinates } from "./GitHub.ts";
-import { GitHubApp, layerGitHubApp, type TokenScope } from "./GitHubApp.ts";
+import { GitHubApp, type TokenScope } from "./GitHubApp.ts";
 import { authorized, repoPath, trimSlash } from "./Transport.ts";
 
 /** What the git proxy's tokens can do (`metadata: read` is implied). */
@@ -164,7 +162,3 @@ export const layerGitHubOnApp: Layer.Layer<GitHub, never, GitHubApp> = Layer.eff
     });
   }),
 );
-
-/** With an App of its own. Where both clients are used, provide one `layerGitHubApp` to both `…OnApp` layers. */
-export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never, HttpClient.HttpClient> =>
-  layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp(settings)));

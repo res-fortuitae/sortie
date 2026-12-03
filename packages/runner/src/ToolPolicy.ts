@@ -38,13 +38,13 @@ const field = (input: unknown, name: string): string | undefined => {
 };
 
 /** `path` is strictly inside `root` and not in its `.git`. Lexical. */
-export const isWritablePath = (root: string, path: string): boolean => {
+const isWritablePath = (root: string, path: string): boolean => {
   const relative = posix.relative(root, posix.resolve(root, path));
   return relative !== "" && !relative.startsWith("..") && !relative.split("/").includes(".git");
 };
 
 /** Argument patterns of a tool's rules; `null` is the bare tool. */
-export const rulePatterns = (rules: ReadonlyArray<string>, tool: string): ReadonlyArray<string | null> =>
+const rulePatterns = (rules: ReadonlyArray<string>, tool: string): ReadonlyArray<string | null> =>
   rules.flatMap((rule) => {
     if (rule === tool) return [null];
     return rule.startsWith(`${tool}(`) && rule.endsWith(")") ? [rule.slice(tool.length + 1, -1)] : [];

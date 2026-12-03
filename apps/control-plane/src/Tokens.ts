@@ -19,7 +19,7 @@ import { InstallFlows } from "./InstallFlows.ts";
 import { type CallError, type TenantRpc, Tenants } from "./Rpc.ts";
 
 export const REFRESH_MARGIN_MS = 5 * 60 * 1000;
-export const REFRESH_LEASE_MS = 30 * 1000;
+const REFRESH_LEASE_MS = 30 * 1000;
 const LEASE_POLL_MS = 250;
 const LEASE_POLL_TIMES = 40;
 

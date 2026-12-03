@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { GitHubApi, layerGitHubApi } from "@sortie/github";
+import { GitHubApi, layerGitHubApp, layerGitHubApiOnApp } from "@sortie/github";
 import { loadGitHubOpenApiSubset, validateResponse } from "@sortie/github/testing/OpenApi";
 import * as OAuthDocs from "@sortie/github/testing/OAuthDocs";
 import { git, startFakeGitHub, type FakeGitHub } from "../src/index.ts";
@@ -235,7 +235,7 @@ describe("fake GitHub REST vs official description", () => {
       ["sign", "verify"],
     )) as CryptoKeyPair;
     const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
-    const api = layerGitHubApi({
+    const api = layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp({
       appId: "424242",
       appSlug: "fake-app",
       privateKey: Redacted.make(`-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`),
@@ -244,7 +244,7 @@ describe("fake GitHub REST vs official description", () => {
       apiUrl: github.url,
       webUrl: github.url,
       gitUrl: github.url,
-    }).pipe(Layer.provide(FetchHttpClient.layer));
+    })), Layer.provide(FetchHttpClient.layer));
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const gh = yield* GitHubApi;

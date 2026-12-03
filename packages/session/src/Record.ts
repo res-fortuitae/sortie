@@ -62,7 +62,7 @@ export const Vm = Schema.Struct({
 });
 export type Vm = typeof Vm.Type;
 
-export const Provision = Schema.Struct({
+const Provision = Schema.Struct({
   startedAt: At,
   attempts: Schema.Int,
   nextAt: At,
@@ -80,7 +80,7 @@ export const Deletion = Schema.Struct({
 });
 export type Deletion = typeof Deletion.Type;
 
-export const Finishing = Schema.Struct({
+const Finishing = Schema.Struct({
   text: Schema.String,
   isError: Schema.Boolean,
   code: Schema.NullOr(SessionErrorCode),

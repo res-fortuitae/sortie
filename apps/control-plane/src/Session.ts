@@ -30,7 +30,7 @@ import type { Settings } from "./Settings.ts";
 import { layerNoSlackThreads } from "./Threads.ts";
 
 /** What one session keeps at rest is sealed. */
-export const layerSessionSecrets: Layer.Layer<SessionSecrets, never, EncryptionKey> = Layer.effect(
+const layerSessionSecrets: Layer.Layer<SessionSecrets, never, EncryptionKey> = Layer.effect(
   SessionSecrets,
   Effect.map(EncryptionKey, ({ key }) => {
     const secret = Redacted.value(key);

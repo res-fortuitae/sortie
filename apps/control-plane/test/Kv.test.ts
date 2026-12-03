@@ -1,5 +1,6 @@
 import { DurableStore, makeCredentialVault, makeIdempotencyStore, makeSessionSlots, SessionKey } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
+import { memoryKv } from "@sortie/testing";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -8,7 +9,6 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { storeOver } from "../src/Kv.ts";
 import { type CallError, ObjectUnreachable } from "../src/Rpc.ts";
-import { memoryKv } from "./Harness.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(TestClock.layer())));
 const COUNT = DurableStore.storeKey("count", Schema.Int);

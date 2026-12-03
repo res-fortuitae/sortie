@@ -37,6 +37,7 @@ import {
   type FakeGitHub,
   type FakeLinear,
 } from "../apps/fakes/src/index.ts";
+import { SWEEP_CRON } from "@sortie/control-plane/Subscriptions";
 
 const E2E = process.env["E2E"] === "1";
 const root = path.resolve(import.meta.dirname, "..");
@@ -49,7 +50,6 @@ const ENV_FILE = path.join(HOME, "e2e.env");
 const MAX_SECONDS = 240;
 /** `Timing.autoStopGraceSeconds`: Boat's autoStop = deadline + this. */
 const AUTO_STOP_GRACE_SECONDS = 7 * 60;
-const SWEEP_CRON = "*/5 * * * *";
 /** Where the runner lives in the sandbox (packages/runner/src/Sandbox.ts). */
 const RUNNER_ENTRY = "/home/user/.sortie/app/runner.mjs";
 const TINI = "/usr/bin/tini";

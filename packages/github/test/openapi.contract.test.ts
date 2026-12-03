@@ -22,7 +22,7 @@ import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import { GitHub, GITHUB_API_VERSION, layerGitHub, type GitHubSettings } from "../src/index.ts";
+import { GitHub, GITHUB_API_VERSION, layerGitHubApp, layerGitHubOnApp, type GitHubSettings } from "../src/index.ts";
 import { findOperation, loadGitHubOpenApiSubset, validate } from "../src/testing/OpenApi.ts";
 import * as OAuthDocs from "../src/testing/OAuthDocs.ts";
 
@@ -110,7 +110,7 @@ const exerciseAll = async (userExample: string, botExample: string) => {
         draft: true,
       });
       return { token, user, bot, found, created };
-    }).pipe(Effect.provide(layerGitHub(settings()).pipe(Layer.provide(server.layer)))),
+    }).pipe(Effect.provide(layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(server.layer)))),
   );
   return { ...result, captured: server.captured };
 };
@@ -281,7 +281,7 @@ describe("user OAuth vs documented shapes", () => {
     const exit = await Effect.runPromise(
       Effect.exit(
         Effect.flatMap(GitHub, f).pipe(
-          Effect.provide(layerGitHub(settings()).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)))),
+          Effect.provide(layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(Layer.succeed(HttpClient.HttpClient, client)))),
         ),
       ),
     );

@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export const toHex = (bytes: ArrayBuffer | Uint8Array): string =>
+const toHex = (bytes: ArrayBuffer | Uint8Array): string =>
   Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
@@ -35,9 +35,6 @@ export const timingSafeEqual = (a: string, b: string): boolean => {
 
 export const sha256Hex = (data: string): Effect.Effect<string> =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", encoder.encode(data))).pipe(Effect.map(toHex));
-
-export const sha256HexBytes = (data: Uint8Array): Effect.Effect<string> =>
-  Effect.promise(() => crypto.subtle.digest("SHA-256", data as BufferSource)).pipe(Effect.map(toHex));
 
 const hmacKey = (secret: string) =>
   crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [

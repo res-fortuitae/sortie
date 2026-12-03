@@ -16,7 +16,7 @@ import { readForm } from "./Upstream.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** `claude setup-token` tokens live a year. */
-export const DEFAULT_TOKEN_DAYS = 365;
+const DEFAULT_TOKEN_DAYS = 365;
 const FORM = "claude-token";
 
 export const isAdminPath = (pathname: string): boolean => pathname === "/admin";
@@ -58,7 +58,7 @@ export const parseTokenForm = (form: URLSearchParams, now: number): TokenForm =>
 const isoDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** What the page says about the stored token; never the token. */
-export const describeToken = (
+const describeToken = (
   token: { readonly label: string; readonly expiresAt: number | null } | "none" | "unreadable" | { readonly expiredAt: number },
   now: number,
 ): SafeHtml => {

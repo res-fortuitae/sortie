@@ -107,14 +107,14 @@ export const readBody = (
 export const readText = (request: HttpServerRequest, limit: number) =>
   readBody(request, limit).pipe(Effect.map((body) => new TextDecoder().decode(body)));
 
-export const MAX_FORM_BYTES = 16 * 1024;
+const MAX_FORM_BYTES = 16 * 1024;
 
 /** A submitted form. */
 export const readForm = (request: HttpServerRequest) =>
   readText(request, MAX_FORM_BYTES).pipe(Effect.map((body) => new URLSearchParams(body)));
 
 /** Fails once more than `limit` bytes went through. */
-export const limitBytes =
+const limitBytes =
   (limit: number) =>
   <E>(stream: Stream.Stream<Uint8Array, E>): Stream.Stream<Uint8Array, E | BodyTooLarge> =>
     stream.pipe(
@@ -176,7 +176,7 @@ export interface Forwarded {
 }
 
 /** Until the upstream's answer begins; a large upload, or a long answer of a model, comes first. */
-export const FORWARD_TIMEOUT = "10 minutes";
+const FORWARD_TIMEOUT = "10 minutes";
 
 const withBody = (request: HttpClientRequest.HttpClientRequest, body: Forwarded["body"], contentType: string) =>
   body === undefined

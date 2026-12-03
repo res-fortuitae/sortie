@@ -1,5 +1,5 @@
 import { CLAUDE_CREDENTIAL, CredentialCooldowns, CredentialVault } from "@sortie/core";
-import { layerCredentialCooldownsMemory, layerCredentialVaultMemory } from "@sortie/testing";
+import { answer, layerCredentialCooldownsMemory, layerCredentialVaultMemory, webRequest } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,7 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { handleAdmin, parseTokenForm } from "../src/Admin.ts";
 import { BoatKey } from "../src/BoatKey.ts";
 import { AdminPassword } from "../src/Config.ts";
-import { answer, layerKey, webRequest } from "./Harness.ts";
+import { layerKey } from "./Harness.ts";
 
 const DAY = 86_400_000;
 const token = `sk-ant-oat01-${"a".repeat(40)}`;

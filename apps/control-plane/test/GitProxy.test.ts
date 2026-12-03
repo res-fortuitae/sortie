@@ -1,5 +1,6 @@
 import { PktLine } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
+import { answer, webRequest } from "@sortie/testing";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -10,15 +11,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { handleGit } from "../src/GitProxy.ts";
 import { ObjectUnreachable, type ProxyGrant, type Sessions, Tenants } from "../src/Rpc.ts";
-import {
-  answer,
-  layerGitHubAppOf,
-  layerGitHubOf,
-  layerSessionsGranting,
-  layerSessionsOf,
-  layerTenantsMemory,
-  webRequest,
-} from "./Harness.ts";
+import { layerGitHubAppOf, layerGitHubOf, layerSessionsGranting, layerSessionsOf, layerTenantsMemory } from "./Harness.ts";
 
 const encoder = new TextEncoder();
 const OLD = "1".repeat(40);

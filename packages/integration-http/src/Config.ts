@@ -18,7 +18,7 @@ export const DEFAULT_HTTP_KEY_ID = "default";
 
 export const DEFAULT_MAX_DEPTH = 3;
 /** No setting allows a longer chain. */
-export const MAX_DEPTH = 10;
+const MAX_DEPTH = 10;
 
 const Depth = Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: MAX_DEPTH }));
 

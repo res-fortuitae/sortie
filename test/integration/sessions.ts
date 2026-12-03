@@ -10,6 +10,7 @@ import {
   type AgentRegistry,
   ControlCommand,
   DurableStore,
+  type KvRpc,
   type McpServerRegistry,
   RunnerChannel,
   SandboxProvider,
@@ -19,7 +20,7 @@ import {
 } from "@sortie/core";
 import { ControlConnectError, ControlConnector } from "@sortie/runner/ControlConnector";
 import { Background, SessionEngine, type SessionEnvironment } from "@sortie/session";
-import { makeMemoryStore } from "@sortie/testing";
+import { makeMemoryStore, memoryKv } from "@sortie/testing";
 import type { Done } from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -34,7 +35,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { memoryKv } from "../../apps/control-plane/test/Harness.ts";
 
 /** The tenants' objects, and the owner's: credentials and deployment-wide stores. */
 export class Tenants extends Context.Service<
@@ -48,7 +48,7 @@ export const layerTenants = (settings: Settings): Layer.Layer<Tenants> =>
     Effect.gen(function* () {
       // Enough of them; each is made the first time it is asked for.
       const free = yield* Effect.all(Array.from({ length: 10 }, () => memoryKv));
-      const taken = new Map<string, Rpc.KvRpc<Rpc.ObjectError>>();
+      const taken = new Map<string, KvRpc<never>>();
       const kvOf = (name: string) => {
         const kv = taken.get(name) ?? free[taken.size];
         if (kv === undefined) throw new Error("too many tenants");

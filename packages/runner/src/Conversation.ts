@@ -38,7 +38,7 @@ export type Mail =
   | { readonly _tag: "GraceOver"; readonly turn: number };
 
 /** How long an interrupted turn may take to end. */
-export const INTERRUPT_GRACE = Duration.seconds(30);
+const INTERRUPT_GRACE = Duration.seconds(30);
 /** Model calls between `Usage` reports inside a turn. */
 const USAGE_EVERY = 10;
 

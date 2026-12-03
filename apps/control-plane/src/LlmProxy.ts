@@ -19,7 +19,7 @@ import { type ProxyGrant, Sessions, Tenants } from "./Rpc.ts";
 import { forward, readBody, requestHeaders, requestUrl } from "./Upstream.ts";
 
 /** Largest request body the proxy buffers (prompt + context). */
-export const MAX_LLM_REQUEST_BYTES = 32 * 1024 * 1024;
+const MAX_LLM_REQUEST_BYTES = 32 * 1024 * 1024;
 
 export interface LlmRoute {
   readonly sessionKey: SessionKey;
@@ -77,7 +77,7 @@ export const budgetExceeded = (grant: Pick<ProxyGrant, "costUsd" | "maxBudgetUsd
   Math.max(grant.costUsd, metered) >= grant.maxBudgetUsd;
 
 /** Anthropic-shaped error body (a 4xx the SDK does not retry). */
-export const anthropicError = (status: number, type: string, message: string) =>
+const anthropicError = (status: number, type: string, message: string) =>
   HttpServerResponse.text(JSON.stringify({ type: "error", error: { type, message } }), {
     status,
     contentType: "application/json",
@@ -127,9 +127,9 @@ export const handleLlm = (request: HttpServerRequest) =>
       },
       route.path === "/v1/messages"
         ? (answer) =>
-            metered(answer, (tokens) =>
+            metered(answer, (spent) =>
               usage
-                .add(route.sessionKey, costOf(model, tokens))
+                .add(route.sessionKey, costOf(spent.model === undefined ? [model] : [model, spent.model], spent.usage))
                 .pipe(Effect.catch((error) => Effect.logError(`llm usage of ${route.sessionKey} was not recorded`, error))),
             )
         : undefined,

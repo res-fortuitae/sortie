@@ -32,13 +32,13 @@ import { decodeWebhook, DELIVERY_HEADER, EVENT_HEADER, SOURCE, verifySignature }
 export class GitHubIntegration extends Context.Service<GitHubIntegration, Integration>()("GitHubIntegration") {}
 
 /** GitHub wants its answer in 10 seconds; these add up to less. */
-export const PULL_REQUEST_LOOKUP_TIMEOUT = "3 seconds";
+const PULL_REQUEST_LOOKUP_TIMEOUT = "3 seconds";
 export const REFUSAL_TIMEOUT = "2 seconds";
 export const ACKNOWLEDGE_TIMEOUT = "4 seconds";
-export const CONTEXT_TIMEOUT = "8 seconds";
+const CONTEXT_TIMEOUT = "8 seconds";
 /** Progress is shown at most this often. */
 export const PROGRESS_INTERVAL_MS = 15_000;
-export const CHECK_NAME = "Sortie";
+const CHECK_NAME = "Sortie";
 /** How a comment, an issue or a pull request names its agent. */
 export const USAGE =
   "Comment `/sortie <agent> <what to do>`, with the agent's name as the first word, or add an `agent:<name>` label.";

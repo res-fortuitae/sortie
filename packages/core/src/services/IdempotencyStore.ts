@@ -52,7 +52,7 @@ export interface ClaimRef {
 type Decision = { readonly _tag: "Reused" } | Claim;
 
 /** Pure: what a claim at `now` finds, and the entry to store (if it changes). */
-export const decideClaim = (
+const decideClaim = (
   current: Option.Option<Entry>,
   bodyHash: string,
   now: number,

@@ -11,7 +11,8 @@ import {
   GITHUB_API_PERMISSIONS,
   GITHUB_API_VERSION,
   GitHubApi,
-  layerGitHubApi,
+  layerGitHubApiOnApp,
+  layerGitHubApp,
   rateLimitWait,
   type GitHubSettings,
   type InstalledRepo,
@@ -75,7 +76,7 @@ const run = <A, E>(use: (api: GitHubApi["Service"]) => Effect.Effect<A, E>, rout
     sent.push(captured);
     return Effect.succeed(HttpClientResponse.fromWeb(request, route(captured) ?? example(captured)));
   });
-  const layer = layerGitHubApi(settings()).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
+  const layer = layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
   const result = Effect.runPromise(
     Effect.gen(function* () {
       return yield* use(yield* GitHubApi);
@@ -206,7 +207,7 @@ describe("failures", () => {
           yield* Deferred.await(called);
           yield* TestClock.adjust("10 seconds");
           return yield* Fiber.join(fiber);
-        }).pipe(Effect.provide(layerGitHubApi(settings()).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, hanging)))));
+        }).pipe(Effect.provide(layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(Layer.succeed(HttpClient.HttpClient, hanging)))));
       }).pipe(Effect.provide(TestClock.layer())),
     );
     expect(error).toMatchObject({ kind: "timeout" });
