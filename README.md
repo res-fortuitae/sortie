@@ -76,4 +76,5 @@ on PATH, or `E2E_VM_PUBLIC_URL`) and free ports 1337, 4101 and 4102.
 - **Different agent (e.g. opencode):** provide another `AgentRunner` layer in
   `packages/runner`.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.
+See [docs/CONNECTING.md](docs/CONNECTING.md) to deploy and connect it, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.

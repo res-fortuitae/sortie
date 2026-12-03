@@ -1,0 +1,256 @@
+# Connecting sortie
+
+Do sections 0 to 2 first, then any of the triggers. Nothing in this guide has been run against a live
+account. **Unverified** marks what rests on vendor documentation or inference only; everything else was
+checked against this repository's code.
+
+| | Trigger | Guide |
+|---|---|---|
+| GitHub | `/sortie <agent> …`, label `agent:<name>` | [connecting/github.md](connecting/github.md) (the App itself is always required) |
+| Linear | delegate, mention, label `agent:<name>` | [connecting/linear.md](connecting/linear.md) |
+| Slack | `@sortie <agent> …`, DM, `/agent` | [connecting/slack.md](connecting/slack.md) |
+| HTTP API | signed `/v1` requests | [connecting/http-api.md](connecting/http-api.md) |
+| Vercel Board | a task on a Board, through its own listener | [connecting/board.md](connecting/board.md) |
+
+## 0. Prerequisites and deploy
+
+You need Bun (CI uses 1.4.4), a Cloudflare account with Workers, Durable Objects, Queues and R2 enabled
+(plan limits: unverified), a paid Boat plan, a Claude subscription, and a GitHub App. For `alchemy dev`
+also a public tunnel, for example `cloudflared`.
+
+### Settings
+
+Every setting is read in `packages/core/src/Settings.ts` when Alchemy plans, and bound onto the Worker:
+after a change, deploy again.
+
+| Required | Value |
+|---|---|
+| `ENCRYPTION_KEY` | `openssl rand -base64 32`. Seals stored credentials and signs links. Changing it makes every stored credential unreadable |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App. Required even when GitHub is not a trigger |
+
+| Optional group | Variables | When unset |
+|---|---|---|
+| Admin page | `ADMIN_PASSWORD` (`openssl rand -base64 24`) | `/admin` is 404 |
+| Claude | `CLAUDE_CODE_OAUTH_TOKEN` | A token must be stored on `/admin` |
+| Boat | `BOAT_ENVIRONMENT` | VMs use the account's default Boat environment, with whatever network policy it has |
+| GitHub trigger | `GITHUB_WEBHOOK_SECRET` | `/hooks/github` is 404 |
+| Linear | `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` (all or none) | `/hooks/linear` is 404 |
+| Slack | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (both or none) | `/hooks/slack` is 404 |
+| HTTP API | `HTTP_API_KEYS` and/or `HTTP_INTEGRATION_SECRET`; `HTTP_CALLBACK_HOSTS`, `HTTP_MAX_DEPTH` (default 3, at most 10) | `/v1` is 404 |
+| MCP | `MCP_SECRETS` | Servers with `Bearer` auth answer 502 |
+| Origins | `PUBLIC_URL` (links, OAuth redirects), `VM_PUBLIC_URL` (how VMs reach the Worker) | The origin of the request that started the session. Leave the variable out: an empty value counts as set |
+| Cap | `SESSION_MAX_SECONDS` | 4 hours |
+| Upstreams | `GITHUB_API_URL`, `GITHUB_WEB_URL`, `GITHUB_GIT_URL`, `LINEAR_API_URL`, `LINEAR_AUTHORIZE_URL`, `SLACK_API_URL`, `ANTHROPIC_API_URL` | The real services. Set only for the local fakes |
+
+Who may trigger, as platform ids (comma-separated, never names):
+
+| Variable | Empty means |
+|---|---|
+| `OWNER_GITHUB_USER_IDS`, `OWNER_LINEAR_USER_IDS`, `OWNER_SLACK_USER_IDS`, `OWNER_SLACK_TEAM_IDS` | nobody |
+| `OWNER_GITHUB_REPOSITORY_IDS`, `OWNER_GITHUB_INSTALLATION_IDS`, `OWNER_LINEAR_ORGANIZATION_IDS` | any (the user list still applies) |
+| `OWNER_HTTP_USER_IDS` | any requester id: the signing key is the authentication. When set, the first id is the default requester |
+
+### Point it at your repository
+
+The shipped environments name `acme/sample` and `acme/docs`, and all three agents use `sample`. Set `repo`
+(and `workdir`) in `environments/sample/environment.ts`, or add an environment ([section 9](#9-agents-and-environments)),
+before the first run.
+
+### Deploy
+
+```sh
+bun install && bun run typecheck && bun test
+export BOAT_API_KEY=…                                   # section 1
+export CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=…   # or: bunx alchemy profile edit --add Cloudflare
+bunx alchemy deploy --stage prod --env-file ~/.config/sortie/prod.env --dry-run
+bunx alchemy deploy --stage prod --env-file ~/.config/sortie/prod.env
+```
+
+1. Write a new env file outside the repository (`.gitignore` covers `.env` only) with mode 600. Do not
+   copy `.env.example`: its upstream URLs point at local fakes.
+2. The first deploy builds the Boat snapshots, which takes several minutes, and prints `url`. The webhook
+   and callback URLs below are all under it, so the GitHub App and the other apps can be finished now.
+3. Set `PUBLIC_URL` and `VM_PUBLIC_URL` to that URL and deploy again (recommended, not required).
+4. `curl <url>/health` answers `ok`.
+
+State is `.alchemy/` on this machine (`Alchemy.localState()`). It holds the minted Boat keys: protect it,
+back it up, and deploy from the same checkout. Logs: `bunx alchemy logs --stage prod --env-file … --tail`.
+The API token's exact Cloudflare permissions are unverified; the profile sign-in avoids choosing them.
+
+**Local:** follow the README quickstart. `alchemy dev` runs the Worker on port 1337 and needs no Cloudflare
+account, but VMs are real. Linear events must be signed by the fake and allowed:
+`OWNER_LINEAR_USER_IDS=user_fake_1`, `OWNER_LINEAR_ORGANIZATION_IDS=org_fake`.
+
+## 1. Boat
+
+1. `curl -fsSL https://boat.dev/install | sh`, sign in, and **end the trial** (`Upgrade now` in billing). The trial cannot
+   save snapshots and caps auto-stop at 2 hours; sortie needs both.
+2. Create the deploy key. Alchemy mints narrower keys with it, so it must be `admin`:
+
+   ```sh
+   boat api-key create sortie-deploy --preset admin --ttl 365d
+   ```
+
+   Minted keys cannot outlive it: replace the key and deploy again before it expires, or VMs stop starting.
+   It is used at deploy only. `BOAT_ORG` selects an organization. Alternative to the variable:
+   `bunx alchemy profile edit --add Boat`.
+3. Create a dedicated environment for session VMs, with an outbound allowlist and no inbound:
+
+   ```sh
+   boat env new sortie --safe-for-third-parties true
+   boat env set sortie --network allow --inbound boat-only \
+     --allow <worker-host> \
+     --allow api.anthropic.com
+   boat env info sortie
+   ```
+
+   Set `BOAT_ENVIRONMENT=sortie`. The name must exist: Boat refuses an unknown one, and the session fails.
+
+   | Host | Why |
+   |---|---|
+   | the host of `VM_PUBLIC_URL` | control WebSocket, git, MCP, rescue, and Claude for `api_key` agents. **Not** `github.com`: git goes through the Worker |
+   | `api.anthropic.com` | Claude, for `subscription` agents |
+   | your `setupCommands` | for example `registry.npmjs.org` (npm, Bun), `pypi.org` and `files.pythonhosted.org` |
+
+   Add registries only when setup or tests download. Each allowed host is a way out for data. A change reaches VMs started later. Changing a policy needs the CLI sign-in or an `admin` key.
+   Alchemy's `Boat.Environment` has no network setting, so this step is by hand.
+4. Keep the AI proxy off: `boat ai proxy` shows it, `boat ai proxy off` turns it off. sortie never uses it;
+   it costs a daily fee plus a fee per request.
+
+sortie creates VMs with no account environment (`noEnv`), no snapshots, no monitoring, and an auto-stop
+7 minutes after the session's deadline, then deletes them.
+
+Snapshot builders do not use `BOAT_ENVIRONMENT`: they run in the account's **default** environment. If that one
+has a policy, it must allow the Ubuntu mirrors, `registry.npmjs.org` and, for `sample`, `bun.sh` and `github.com`.
+
+**Unverified:** that the two hosts suffice for Claude Code on a subscription token (nonessential
+traffic is disabled, other sign-in hosts are possible; watch the first run), the `on.boat.dev` runner port with
+`boat-only` inbound from the Worker, and whether the Worker's own key may read deletion operations (the code
+copes if not).
+
+## 2. Claude
+
+```sh
+claude setup-token     # on your own machine; prints a one-year sk-ant-oat… token
+```
+
+1. Open `<url>/admin`. User name: anything. Password: `ADMIN_PASSWORD`.
+2. Paste the token, optionally a label and expiry (default: 365 days from now), and save. It is sealed in
+   a Durable Object. `CLAUDE_CODE_OAUTH_TOKEN` is only used while nothing is stored there, and has no known expiry.
+
+- **Rotation:** sessions and the admin page warn within 30 days of expiry. Run `claude setup-token` again and
+  save; running sessions keep the old token. Saving also clears a usage cooldown. How to revoke a token at Anthropic is not documented in
+  our sources.
+- **Limits:** the 5-hour and weekly limits of your plan, shared with your own Claude use and by every VM.
+  On a limit, sessions wait for the reset. At most 3 sessions run at once, others queue. `maxBudgetUsd`
+  is a runaway guard on an estimate, not a bill.
+- **Exposure:** the token is in the VM's agent process while it runs. It is withheld from the agent's own
+  subprocesses, but the VM is the boundary. The network allowlist limits where it could be sent.
+
+**Policy, plainly.** Anthropic documents `setup-token` for scripts and says plan limits assume ordinary,
+individual use of Claude Code and the Agent SDK. Its terms forbid offering subscription login in a
+product, routing other people's requests through your plan, and sharing your account. sortie is built for
+**one owner, their own token, their own VMs**. Even then, a bot started from Slack or Linear, with a token stored in your Worker,
+is a gray area no source settles. Do not add other people to the allowlists on a subscription. Read the
+[current terms](https://code.claude.com/docs/en/legal-and-compliance) yourself; this is not legal advice.
+
+**API key instead:** set `auth: "api_key"` in an agent. Claude then goes through `/llm` and the real key never
+enters the VM. Add the key (`sk-ant-api…`) on the page shown after installing the Linear app (workspace key;
+the form works for an hour, reinstall to get another) or on the settings link a session sends when no key is
+found (your own key, valid 7 days). Team or product use must use this.
+
+## 3 to 7. Triggers
+
+[GitHub](connecting/github.md), [Linear](connecting/linear.md), [Slack](connecting/slack.md),
+[HTTP API](connecting/http-api.md), [Vercel Board](connecting/board.md).
+
+An unknown agent name is always an error, never the default agent. The default (`coder`) is used only where
+a trigger names none: a bare `/sortie`, a Linear delegation, or a Linear mention with no text.
+
+## 8. MCP servers
+
+Two are registered in `agents/mcp.ts`: `linear` (shared bearer) and `board` (credential per session). An agent
+gets only the servers in its own `mcp`; of the shipped agents, only `reviewer` uses one (`linear`).
+
+1. Register it:
+
+   ```ts
+   server({
+     name: "docs",
+     description: "Internal documentation search.",
+     url: "https://docs.example.com/mcp",      // streamable HTTP, https only
+     auth: { _tag: "Bearer", secret: "docs" }, // or { _tag: "None" }, { _tag: "Session" }
+     denyTools: ["delete_page"],
+     // allowTools: [...]                       // absent: every tool
+   }),
+   ```
+
+2. Grant it to an agent, narrowing further: `mcp: { docs: { allow: ["search", "read_page"] } }`.
+3. Add the secret and deploy: `MCP_SECRETS={"linear":"…","docs":"…"}`. There is no page for these; rotate by deploying.
+
+The VM reaches `/mcp/<session>/<server>` with its session bearer. The Worker adds the real credential, hides
+and refuses tools outside the policy (names are exact), and records each call without its arguments.
+OAuth sign-in flows and stdio servers are not supported. A missing secret is a 502 for that server;
+the session still runs. Linear's server takes an API key or OAuth token as bearer (unverified live); prefer a read-only key.
+
+A `Session` server's credential comes with the `/v1` request, per session; see [the HTTP API](connecting/http-api.md#per-session-mcp-credentials).
+
+## 9. Agents and environments
+
+**Agent:** copy `agents/reviewer/` to `agents/<name>/`, edit `agent.ts` and `instructions.md`, and list it in
+`agents/index.ts`. Rules (checked by `bun test` and at start-up, `agents/src/Compile.ts`):
+
+- `name` matches `^[a-z][a-z0-9-]{1,31}$`; `environment` is the id of a registered one.
+- `tools.builtin` is what exists, `tools.allow` what may run unprompted. Everything else is denied.
+- Editing tools need `git: { push: true }`; `openPullRequest` needs `push`.
+- Skills: `skills/<skill>/SKILL.md` with frontmatter `name` and `description`, imported with `?raw`.
+- `repositories` lists `owner/name` beyond the environment's own. A GitHub trigger in any other repository is refused.
+- Optional: `result` schema, `handoffs`, `limits`, `auth`, `repoConfig`, `subagents`, `mcp`.
+
+**Environment:** copy `environments/sample/`, set `id`, `repo`, `workdir` (under `/home/user`), `sandboxType`,
+`setupCommands` (every session) and `setup` in `snapshot.ts` (baked once, commands of at most 10 minutes), give
+the snapshot a new id, and add it to `environments` in `environments/index.ts`. Install the GitHub App on the
+repository. Deploy builds the snapshot.
+
+## 10. Another integration
+
+1. A package like `packages/integration-linear`: `Integration` from `packages/core/src/Integration.ts` as a `Layer`.
+   Required: `id`, `decode` (verify the signature, apply `TriggerAllowlist`, return events), `acknowledge`, `reporter`.
+   Optional: `deliver`, `deliveryId`, `respond`, `enrich`, `install`.
+2. Its settings in `packages/core/src/Settings.ts` with `whenConfigured`, its owner ids in `OwnerSettings`, and
+   its actor in `TriggerAllowlist.ts`.
+3. One line in `enabled` in `apps/control-plane/src/Integrations.ts`, and the package in that
+   `package.json` and `tsconfig.json`, and in the root `tsconfig.json`. The webhook is `/hooks/<id>`.
+
+A task's `body` is instructions: only the allowlisted person's own words. Everything else goes in `context`.
+If the other system can sign requests itself, use the HTTP API instead: no code here.
+
+## 11. First run
+
+- [ ] `/health` answers `ok`; `/admin` shows "expires on".
+- [ ] Environment names a private repository with the GitHub App installed.
+- [ ] `sortie-api.sh GET /v1/agents` lists the agents (or comment `/sortie planner Summarise this repository`).
+- [ ] A read-only run (`planner`) ends `completed`.
+- [ ] A `coder` run pushes a branch and opens a pull request.
+- [ ] `boat list --all` shows no session VM left after it ends.
+- [ ] The VM kept its policy: during a run, `boat network get <id>` shows `source` environment, status `enforced`.
+- [ ] Stop works (`stop`, the stop button, or `POST …/stop`).
+- [ ] Someone off the allowlist is refused.
+
+| Symptom | Cause |
+|---|---|
+| Deploy fails on a setting | Missing required one, or a group half set (Linear, Slack) |
+| Clone, push or comment fails with a key error or GitHub 401 | Wrong App ID, or the private key is PKCS#1. Convert it ([github.md](connecting/github.md)) |
+| Deploy fails building a snapshot | Boat trial, or the default Boat environment's policy blocks downloads |
+| `/hooks/<app>` 404 | Its settings were unset at deploy |
+| Webhook 401 / 400 / 503 | Wrong secret or stale clock / malformed / a lookup or the queue failed (the app retries) |
+| Webhook 200, nothing happens | Not a trigger, or not allowlisted. GitHub is silent to strangers. `alchemy logs` says why |
+| "No agent named …" | The first word is read as the agent |
+| `repository_not_allowed` | Not the environment's repository nor in the agent's `repositories` |
+| `needs_credentials` | No Claude token on `/admin` (or no API key) |
+| `claude_auth_expired` | Replace the token |
+| Waiting, "usage limit" | Plan limit; it resumes by itself |
+| `queued` for long | 3 sessions already run |
+| `provision_failed` / `provision_timeout` | Unknown `BOAT_ENVIRONMENT`; or the VM cannot reach `VM_PUBLIC_URL` (allowlist, dead tunnel); or the minted Boat key expired |
+| `push_failed` | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, kept 30 days |
+| "Stored token cannot be read" | `ENCRYPTION_KEY` changed. Add it again |
