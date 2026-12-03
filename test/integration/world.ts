@@ -60,6 +60,7 @@ import { Board, BOARD_HOST, layerBoard } from "./board.ts";
 import { Claude, layerClaude } from "./claude.ts";
 import { layerSandboxReady, layerSessions, layerTenants, Sessions, Tenants } from "./sessions.ts";
 import { layerVms, Vms } from "./vms.ts";
+import { layerWorking, Working } from "./working.ts";
 
 export const SECRETS = {
   encryptionKey: "enc-key-7f3a9c",
@@ -196,10 +197,11 @@ const settingsOf = (options: Servers, overrides: Readonly<Record<string, string>
   );
 
 /** Requests to Board stay in the process; the rest goes to loopback. */
-const layerHttp: Layer.Layer<HttpClient.HttpClient, never, Board> = Layer.effect(
+const layerHttp: Layer.Layer<HttpClient.HttpClient, never, Board | Working> = Layer.effect(
   HttpClient.HttpClient,
   Effect.gen(function* () {
     const { handle } = yield* Board;
+    const { during } = yield* Working;
     const real = yield* HttpClient.HttpClient;
     return outbound(
       HttpClient.make((request, url) =>
@@ -210,7 +212,7 @@ const layerHttp: Layer.Layer<HttpClient.HttpClient, never, Board> = Layer.effect
               Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
             )
           : url.hostname === "127.0.0.1" || url.hostname === "localhost"
-            ? real.execute(request)
+            ? during(real.execute(request))
             : Effect.die(new Error(`unexpected request to ${url.hostname}`)),
       ),
     );
@@ -235,7 +237,7 @@ export class World extends Context.Service<
     readonly fetch: (path: string, init?: RequestInit) => Effect.Effect<Response>;
     /** Let everything that can happen now happen until `done`. */
     readonly until: (what: string, done: Effect.Effect<boolean>) => Effect.Effect<void>;
-    /** Until nothing is left to do. */
+    /** Until nothing is left to do, and no process or request is in flight. */
     readonly settled: Effect.Effect<void>;
     /** Let time pass, firing every alarm on the way. */
     readonly pass: (duration: Duration.Input) => Effect.Effect<void>;
@@ -262,6 +264,7 @@ const make = (options: Servers, settings: Settings, logs: ReadonlyArray<string>)
       const boardListener = yield* Board;
       const context = yield* Effect.context<EdgeServices>();
       const queue = yield* Queueing;
+      const working = yield* Working;
       const answers = yield* Ref.make<ReadonlyArray<string>>([]);
 
       const edge = (request: Request) =>
@@ -269,6 +272,7 @@ const make = (options: Servers, settings: Settings, logs: ReadonlyArray<string>)
           Effect.provideService(HttpServerRequest, ServerRequest.fromWeb(request)),
           Effect.map((response) => HttpServerResponse.toWeb(response, { context })),
           Effect.provide(context),
+          working.during,
         );
       const run = Effect.runPromiseWith(context);
       options.serve((request) => run(edge(request)));
@@ -314,7 +318,7 @@ const make = (options: Servers, settings: Settings, logs: ReadonlyArray<string>)
 
       const settled = Effect.gen(function* () {
         for (let quiet = 0; quiet < 25; ) {
-          quiet = (yield* step) ? 0 : quiet + 1;
+          quiet = (yield* step) || !(yield* working.idle) ? 0 : quiet + 1;
           yield* breathe;
         }
       });
@@ -470,6 +474,7 @@ const layerWorld = (overrides: Readonly<Record<string, string>>, logs: ReadonlyA
         Layer.provideMerge(make(options, settings, logs)),
         Layer.provideMerge(edge),
         Layer.provideMerge(Layer.mergeAll(hosts, layerQueueing)),
+        Layer.provideMerge(layerWorking),
       );
     }),
   );
