@@ -87,6 +87,8 @@ export const HandoffResult = Schema.Struct({
   durationSeconds: Schema.Finite,
   vms: Schema.Int,
   error: Schema.NullOr(SessionErrorInfo),
+  /** Agents this result may be handed to. */
+  canHandOffTo: Schema.optionalKey(Schema.Array(AgentName)),
 });
 export type HandoffResult = typeof HandoffResult.Type;
 

@@ -30,6 +30,8 @@ export interface AgentSessionEventOptions {
   readonly appUserId?: string;
   readonly oauthClientId?: string;
   readonly creator?: { readonly id: string; readonly name: string; readonly email: string };
+  /** The creator's comment a `created` session starts from, e.g. `@Sortie reviewer …`; absent for a delegation. */
+  readonly comment?: string;
   readonly now?: number;
 }
 
@@ -71,6 +73,9 @@ export interface AgentSessionEventPayload {
       readonly teamId: string;
       readonly team: { readonly id: string; readonly key: string; readonly name: string };
     };
+    readonly commentId?: string;
+    /** `CommentChildWebhookPayload`. */
+    readonly comment?: { readonly id: string; readonly body: string; readonly userId: string; readonly issueId: string };
     readonly creatorId: string;
     readonly creator: WebhookUser;
   };
@@ -130,6 +135,12 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
         teamId: `team_${team.toLowerCase()}`,
         team: { id: `team_${team.toLowerCase()}`, key: team, name: team },
       },
+      ...(options.comment === undefined
+        ? {}
+        : {
+            commentId: `comment_${options.sessionId}`,
+            comment: { id: `comment_${options.sessionId}`, body: options.comment, userId: creator.id, issueId },
+          }),
       creatorId: creator.id,
       creator: user,
     },

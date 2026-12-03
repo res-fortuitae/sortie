@@ -9,6 +9,10 @@
   },
   "dependencies": {
     "effect": "^4.1.4",
+    "@sortie/client": "workspace:*",
     "@sortie/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@sortie/testing": "workspace:*"
   }
 }

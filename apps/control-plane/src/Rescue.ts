@@ -1,0 +1,179 @@
+/**
+ * Work that could not be pushed.
+ *
+ *   PUT /rescue/<sessionKey>?kind=git-bundle|patch&headSha=…   (session bearer) → RescueRef
+ *   GET /rescue?t=<signed>                                      download
+ */
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import {
+  Crypto,
+  Limits,
+  type RescueKind,
+  RescueKind as RescueKindSchema,
+  rescueKey,
+  RescueNotFound,
+  type RescueRef,
+  RescueRef as RescueRefSchema,
+  RescueStore,
+  RescueTooLarge,
+  RescueUnavailable,
+  SessionKey,
+} from "@sortie/core";
+import { RescueLinks } from "@sortie/session";
+import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import type { HttpServerRequest } from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Links from "./Links.ts";
+import type { SessionRpc } from "./Rpc.ts";
+import { readBody, requestUrl } from "./Upstream.ts";
+
+/** Uploads one session may keep. */
+export const MAX_RESCUES_PER_SESSION = 50;
+
+export const RescueBucket = Cloudflare.R2.Bucket("RescueBucket", {
+  lifecycleRules: [
+    { id: "expire-rescues", deleteObjectsTransition: { condition: { type: "Age", maxAge: 30 * 24 * 60 * 60 } } },
+  ],
+});
+
+// ── the store ──────────────────────────────────────────────────────────────
+
+/** `RescueStore` on an R2 bucket. */
+export const layerRescueR2 = (bucket: Cloudflare.R2.ReadWriteBucketClient): Layer.Layer<RescueStore> => {
+  const call = <A, E extends { readonly message: string }>(operation: string, effect: Effect.Effect<A, E, RuntimeContext>) =>
+    effect.pipe(
+      Effect.mapError((error) => new RescueUnavailable({ operation, message: error.message })),
+      Effect.provide(RuntimeContext.phantom),
+    );
+  const list = (sessionKey: SessionKey) =>
+    call("list", bucket.list({ prefix: `rescue/${sessionKey}/` })).pipe(
+      Effect.map(({ objects }) => objects.map((object) => object.key)),
+    );
+  return Layer.succeed(RescueStore, {
+    put: ({ sessionKey, kind, headSha, data }) =>
+      Effect.gen(function* () {
+        if (data.byteLength > Limits.maxRescueBytes) {
+          return yield* new RescueTooLarge({ bytes: data.byteLength, maxBytes: Limits.maxRescueBytes });
+        }
+        const key = rescueKey(sessionKey, kind, yield* Crypto.sha256HexBytes(data));
+        yield* call("put", bucket.put(key, data));
+        return { kind, key, bytes: data.byteLength, headSha };
+      }),
+    get: (key) =>
+      call("get", bucket.get(key)).pipe(
+        Effect.flatMap((object): Effect.Effect<Uint8Array, RescueNotFound | RescueUnavailable> =>
+          object === null ? Effect.fail(new RescueNotFound({ key })) : call("get", object.bytes()),
+        ),
+      ),
+    list,
+    removeSession: (sessionKey) =>
+      list(sessionKey).pipe(
+        Effect.flatMap((keys) => (keys.length === 0 ? Effect.void : call("delete", bucket.delete([...keys])))),
+      ),
+  });
+};
+
+export const layerRescueLinks = (
+  encryptionKey: Redacted.Redacted<string>,
+  publicUrl: Option.Option<string>,
+): Layer.Layer<RescueLinks> =>
+  Layer.succeed(RescueLinks, {
+    sign: (key, origin) =>
+      Effect.gen(function* () {
+        const exp = (yield* Clock.currentTimeMillis) + Links.RESCUE_LINK_TTL_MS;
+        const token = yield* Links.sign(Redacted.value(encryptionKey), "rescue", { key, exp });
+        return `${Links.trimOrigin(Option.getOrElse(publicUrl, () => origin))}/rescue?t=${encodeURIComponent(token)}`;
+      }),
+  });
+
+// ── routes ─────────────────────────────────────────────────────────────────
+
+export const isRescuePath = (pathname: string): boolean => pathname === "/rescue" || pathname.startsWith("/rescue/");
+
+export interface RescueRequest {
+  readonly sessionKey: SessionKey;
+  readonly kind: RescueKind;
+  readonly headSha: string | null;
+}
+
+const decodeKind = Schema.decodeUnknownOption(RescueKindSchema);
+const encodeRef = Schema.encodeEffect(Schema.fromJsonString(RescueRefSchema));
+
+/** Pure: the upload a URL names. */
+export const parseRescueUpload = (url: URL): RescueRequest | undefined => {
+  const [, key] = /^\/rescue\/([A-Za-z0-9_-]{1,512})$/.exec(url.pathname) ?? [];
+  const kind = Option.getOrUndefined(decodeKind(url.searchParams.get("kind")));
+  const sha = url.searchParams.get("headSha");
+  if (key === undefined || kind === undefined) return undefined;
+  if (sha !== null && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) return undefined;
+  return { sessionKey: SessionKey.make(key), kind, headSha: sha };
+};
+
+const answer = (status: number, error: string) =>
+  HttpServerResponse.jsonUnsafe({ error }, { status, headers: { "cache-control": "no-store" } });
+
+export interface RescueDeps {
+  readonly sessions: (key: string) => SessionRpc;
+  readonly encryptionKey: Redacted.Redacted<string>;
+}
+
+const upload = (deps: RescueDeps, request: HttpServerRequest) =>
+  Effect.gen(function* () {
+    const store = yield* RescueStore;
+    const target = parseRescueUpload(requestUrl(request));
+    if (target === undefined) return answer(400, "unknown session, kind or headSha");
+    const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers["authorization"] ?? "")?.[1];
+    if (bearer === undefined) return answer(401, "missing session token");
+    const grant = yield* deps.sessions(target.sessionKey).authorize(bearer);
+    if (grant === null) return answer(401, "invalid session token");
+    const body = yield* readBody(request, Limits.maxRescueBytes).pipe(Effect.result);
+    if (body._tag === "Failure") return answer(413, `at most ${Limits.maxRescueBytes} bytes`);
+    if (body.success.byteLength === 0) return answer(400, "empty body");
+    if ((yield* store.list(target.sessionKey)).length >= MAX_RESCUES_PER_SESSION) return answer(429, "too many uploads");
+    const ref: RescueRef = yield* store.put({ ...target, data: body.success });
+    const json = yield* Effect.orDie(encodeRef(ref));
+    return HttpServerResponse.text(json, { status: 201, contentType: "application/json" });
+  });
+
+const download = (deps: RescueDeps, request: HttpServerRequest) =>
+  Effect.gen(function* () {
+    const store = yield* RescueStore;
+    const token = requestUrl(request).searchParams.get("t") ?? "";
+    const claims = yield* Links.verifyRescue(Redacted.value(deps.encryptionKey), token);
+    if (claims === undefined) return answer(403, "this link is invalid or expired");
+    const data = yield* store.get(claims.key);
+    const name = claims.key.split("/").at(-1) ?? "rescue";
+    return HttpServerResponse.uint8Array(data, {
+      contentType: "application/octet-stream",
+      headers: {
+        "content-disposition": `attachment; filename="${name}"`,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  });
+
+export const handleRescue = (
+  deps: RescueDeps,
+  request: HttpServerRequest,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, RescueStore> =>
+  Effect.gen(function* () {
+    const { pathname } = requestUrl(request);
+    if (pathname === "/rescue") return request.method === "GET" ? yield* download(deps, request) : answer(405, "GET only");
+    return request.method === "PUT" ? yield* upload(deps, request) : answer(405, "PUT only");
+  }).pipe(
+    Effect.catchTags({
+      RescueNotFound: () => Effect.succeed(answer(404, "no such object (kept for 30 days)")),
+      RescueTooLarge: (error) => Effect.succeed(answer(413, `at most ${error.maxBytes} bytes`)),
+      RescueUnavailable: (error) =>
+        Effect.logError("rescue store failed", error).pipe(Effect.as(answer(503, "rescue store unavailable"))),
+    }),
+    Effect.catchCause((cause) => Effect.logError("rescue failed", cause).pipe(Effect.as(answer(500, "internal error")))),
+  );

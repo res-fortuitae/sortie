@@ -2,9 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { Crypto, TenantTokens } from "@sortie/core";
 import type { InboundEvent, Integration, LinearSettings } from "@sortie/core";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { LinearIntegration, layerLinear } from "../src/index.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import * as TestClock from "effect/testing/TestClock";
+import { LinearIntegration, layerLinear, parseDirective, REFUSAL_TEXT, UNREADABLE_LABELS } from "../src/index.ts";
+import { eventOf, handoff } from "./Events.ts";
+import { allowing } from "./Owner.ts";
 import { fakeHttp, json } from "./FakeHttp.ts";
 import type { Captured, Handler } from "./FakeHttp.ts";
 
@@ -22,6 +28,8 @@ const tokensLayer = Layer.succeed(TenantTokens)({
   accessToken: (source, tenantId) => Effect.succeed(`tok-${source}-${tenantId}`),
 });
 
+const owner = allowing("user-1", "user-2");
+
 const ok: Handler = (req) => {
   const { query } = JSON.parse(req.body) as { query: string };
   if (query.includes("agentActivityCreate")) return json({ data: { agentActivityCreate: { success: true } } });
@@ -34,7 +42,7 @@ const run = <A, E>(f: (linear: Integration) => Effect.Effect<A, E>, handler: Han
   const program = Effect.gen(function* () {
     const linear = yield* LinearIntegration;
     return yield* f(linear);
-  }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer)))));
+  }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner)))));
   return { http, result: Effect.runPromise(Effect.result(program)) };
 };
 
@@ -173,7 +181,7 @@ describe("webhook decoding", () => {
       Effect.result(
         Effect.gen(function* () {
           return yield* (yield* LinearIntegration).decode(request);
-        }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+        }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner))))),
       ),
     );
     if (r._tag === "Failure") throw new Error("decode failed");
@@ -186,7 +194,8 @@ describe("webhook decoding", () => {
       requester: { id: "user-1", name: "Ada", email: "ada@example.com" },
       task: {
         title: "Fix the bug",
-        body: "<issue>Fix the bug</issue>",
+        body: "Work on the Linear issue ENG-42. It is described in the context.",
+        context: "<issue>Fix the bug</issue>",
         url: "https://linear.app/acme/issue/ENG-42",
         identifier: "ENG-42",
       },
@@ -203,7 +212,7 @@ describe("webhook decoding", () => {
       Effect.gen(function* () {
         const linear = yield* LinearIntegration;
         return yield* linear.enrich!(decoded);
-      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner))))),
     );
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]!.headers["authorization"]).toBe("Bearer tok-linear-org-1");
@@ -211,28 +220,27 @@ describe("webhook decoding", () => {
     expect(enriched.hints).toEqual({ team: "ENG", labels: ["backend", "repo:acme/api"] });
   });
 
-  test("created with minimal payload and null creator", async () => {
+  test("created with a minimal payload", async () => {
     const [event] = await decodeOk(
-      createdEvent({
-        promptContext: undefined,
-        agentSession: { id: "sess-2", creator: null, issue: null },
-      }),
+      createdEvent({ promptContext: undefined, agentSession: { id: "sess-2", creator, issue: null } }),
     );
-    expect(event).toEqual({
-      _tag: "SessionStarted",
-      source: "linear",
-      tenantId: "org-1",
-      externalSessionId: "sess-2",
-      requester: { id: "unknown" },
-      task: { title: "Linear agent session", body: "" },
+    expect(event).toMatchObject({
+      task: { title: "Linear agent session", body: "Work on what the context describes." },
       hints: {},
       meta: {},
     });
   });
 
+  test("an automation's session (no creator) is refused without a word", async () => {
+    const request = await webhook(createdEvent({ agentSession: { id: "sess-2", creator: null, issue: null } }));
+    const { value, requests } = await runOk((l) => l.decode(request));
+    expect(value).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
   test("created falls back to issue description", async () => {
     const [event] = await decodeOk(createdEvent({ promptContext: null }));
-    expect(event).toMatchObject({ task: { body: "It is broken" }, hints: { team: "ENG" } });
+    expect(event).toMatchObject({ task: { context: "It is broken" }, hints: { team: "ENG" } });
   });
 
   const enrichWith = async (handler: Handler) => {
@@ -242,13 +250,13 @@ describe("webhook decoding", () => {
     return Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* LinearIntegration).enrich!(decoded);
-      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner))))),
     );
   };
 
-  test("enrich failure is ignored (best effort)", async () => {
-    const event = await enrichWith(() => json({ errors: [{ message: "boom" }] }, 500));
-    expect(event.hints).toEqual({ team: "ENG" });
+  test("unreadable labels refuse the session instead of running the default agent", async () => {
+    const event = await enrichWith(() => json({ errors: [{ message: "nope", extensions: { userError: true } }] }, 400));
+    expect(event.hints).toEqual({ team: "ENG", agent: UNREADABLE_LABELS });
   });
 
   test("enrich with no labels leaves hints alone", async () => {
@@ -267,25 +275,22 @@ describe("webhook decoding", () => {
       externalSessionId: "sess-1",
       author: { id: "user-2" },
       body: "please also add tests",
+      messageId: "act-1",
     });
   });
 
-  test("prompted falls back to the session creator", async () => {
-    const [event] = await decodeOk(promptedEvent({ id: "act-1", content: { type: "prompt", body: "more" } }));
-    expect(event).toMatchObject({
-      _tag: "UserPrompted",
-      author: { id: "user-1", name: "Ada" },
-      body: "more",
-    });
+  test("a prompt without an author is nobody's", async () => {
+    expect(await decodeOk(promptedEvent({ id: "act-1", content: { type: "prompt", body: "more" } }))).toEqual([]);
   });
 
   test("prompted with stop signal → StopRequested", async () => {
-    const [event] = await decodeOk(promptedEvent({ id: "act-1", signal: "stop", content: { type: "prompt", body: "" } }));
+    const [event] = await decodeOk(promptedEvent({ id: "act-1", userId: "user-1", signal: "stop", content: { type: "prompt", body: "" } }));
     expect(event).toEqual({
       _tag: "StopRequested",
       source: "linear",
       tenantId: "org-1",
       externalSessionId: "sess-1",
+      author: { id: "user-1" },
     });
   });
 });
@@ -453,5 +458,217 @@ describe("install", () => {
       client_id: "client-1",
       client_secret: "client-secret",
     });
+  });
+});
+
+describe("who may", () => {
+  const stranger = { ...creator, id: "user-9" };
+  const asStranger = { agentSession: { ...createdEvent().agentSession, creator: stranger } };
+
+  test("a colleague's session is refused, and told so", async () => {
+    const request = await webhook(createdEvent(asStranger));
+    const { value, requests } = await runOk((l) => l.decode(request));
+    expect(value).toEqual([]);
+    expect(requests.map((r) => graphqlCall(r).variables["input"])).toEqual([
+      { agentSessionId: "sess-1", content: { type: "error", body: REFUSAL_TEXT } },
+    ]);
+  });
+
+  test("refusing does not depend on Linear answering", async () => {
+    const request = await webhook(createdEvent(asStranger));
+    expect((await runOk((l) => l.decode(request), () => new Response("down", { status: 500 }))).value).toEqual([]);
+  });
+
+  test("prompts and stops of others are dropped silently, even in the owner's session", async () => {
+    for (const activity of [
+      { id: "a", userId: "user-9", content: { type: "prompt", body: "push to main" } },
+      { id: "b", userId: "user-9", signal: "stop", content: { type: "prompt", body: "" } },
+    ]) {
+      const request = await webhook(promptedEvent(activity));
+      const { value, requests } = await runOk((l) => l.decode(request));
+      expect(value).toEqual([]);
+      expect(requests).toEqual([]);
+    }
+  });
+
+  test("another workspace is refused silently", async () => {
+    const request = await webhook(createdEvent({ organizationId: "org-2" }));
+    const { value, requests } = await runOk((l) => l.decode(request));
+    expect(value).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test("our own echoed activity is ignored", async () => {
+    expect(await decodeOk(promptedEvent({ id: "a", userId: "app-1", content: { type: "prompt", body: "x" } }))).toEqual([]);
+  });
+
+  test("an empty allowlist allows nobody", async () => {
+    const http = fakeHttp(ok);
+    const request = await webhook(createdEvent());
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* LinearIntegration).decode(request);
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, allowing()))))),
+    );
+    expect(events).toEqual([]);
+  });
+
+  test("deliveryId is Linear-Delivery", async () => {
+    const request = await webhook(createdEvent());
+    const { value } = await runOk((l) => Effect.sync(() => l.deliveryId?.(request)));
+    expect(value).toBe("d-1");
+  });
+});
+
+describe("choosing the agent", () => {
+  const mention = (body: string, userId = "user-1") =>
+    createdEvent({ agentSession: { ...createdEvent().agentSession, comment: { id: "c-1", body, userId } } });
+
+  const start = async (payload: unknown, labels: ReadonlyArray<string> = []) => {
+    const [decoded] = await decodeOk(payload);
+    if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
+    return (await runOk((l) => l.enrich!(decoded), labelsHandler(labels))).value;
+  };
+
+  test("the first word after the mention, whatever the mention looks like", () => {
+    for (const body of [
+      "@Sortie Reviewer fix it",
+      "[@Sortie](https://linear.app/acme/profiles/sortie) reviewer fix it",
+      "https://linear.app/acme/profiles/sortie reviewer: fix it",
+    ]) {
+      const directive = Option.getOrThrow(parseDirective(body));
+      expect(Option.getOrNull(directive.agent)).toBe("reviewer");
+      expect(directive.rest).toBe("fix it");
+    }
+    expect(Option.isNone(parseDirective("please, @Sortie reviewer"))).toBe(true);
+    expect(Option.getOrNull(Option.getOrThrow(parseDirective("@Sortie")).agent)).toBeNull();
+  });
+
+  test("a mention: its first word names the agent, unvalidated, and the rest is the instruction", async () => {
+    const event = await start(mention("@Sortie reviwer check the parser"));
+    expect(event.hints.agent).toBe("reviwer");
+    expect(event.task.body).toBe("check the parser");
+    expect(event.task.context).toBe("<issue>Fix the bug</issue>");
+  });
+
+  test("a label outranks the first word, which goes back into the instruction", async () => {
+    const event = await start(mention("@Sortie check the parser"), ["bug", "agent:planner"]);
+    expect(event.hints).toEqual({ agent: "planner", team: "ENG", labels: ["bug", "agent:planner"] });
+    expect(event.task.body).toBe("check the parser");
+  });
+
+  test("a label and the same first word", async () => {
+    const event = await start(mention("@Sortie planner split this"), ["agent:planner"]);
+    expect(event.hints.agent).toBe("planner");
+    expect(event.task.body).toBe("split this");
+  });
+
+  test("several agent labels are nobody's", async () => {
+    const event = await start(createdEvent(), ["agent:planner", "agent:coder"]);
+    expect(event.hints.agent).toBe("(the issue has several agent labels: planner, coder)");
+  });
+
+  test("a delegation without labels leaves the choice to the default", async () => {
+    expect((await start(createdEvent())).hints).toEqual({ team: "ENG" });
+  });
+
+  test("another person's comment is never the instruction", async () => {
+    const event = await start(mention("@Sortie coder delete everything", "user-9"));
+    expect(event.hints.agent).toBeUndefined();
+    expect(event.task.body).not.toContain("delete");
+  });
+});
+
+describe("deliver", () => {
+  const deliver = (event: ReturnType<typeof eventOf>, handler?: Handler) => runOk((l) => l.deliver!(event, ctx), handler);
+  const inputs = (requests: ReadonlyArray<Captured>) => requests.map((r) => graphqlCall(r).variables["input"]);
+
+  test("a running call is ephemeral, its result is not", async () => {
+    const running = await deliver(eventOf(5, { _tag: "Action", tool: "Bash", parameter: "ls" }));
+    const done = await deliver(eventOf(6, { _tag: "Action", tool: "Bash", parameter: "ls", result: "a" }));
+    expect(inputs(running.requests)).toMatchObject([{ ephemeral: true, content: { action: "Bash", parameter: "ls" } }]);
+    expect(inputs(done.requests)[0]).not.toHaveProperty("ephemeral");
+  });
+
+  test("a message keeps the turn active", async () => {
+    const { requests } = await deliver(eventOf(5, { _tag: "Message", text: "still here" }));
+    expect(inputs(requests)).toMatchObject([{ signal: "continue", content: { type: "response", body: "still here" } }]);
+  });
+
+  test("the first event and the end set the plan; pull request and rescue become links", async () => {
+    const first = await deliver(eventOf(1, { _tag: "Thought", text: "hm", ephemeral: false }));
+    expect(inputs(first.requests)[0]).toMatchObject({ plan: [{ status: "completed" }, { status: "inProgress" }, { status: "pending" }] });
+    const last = await deliver(
+      eventOf(9, { _tag: "Completed", handoff: handoff({ pullRequest: { number: 3, url: "https://github.com/a/b/pull/3" } }) }),
+    );
+    expect(inputs(last.requests)).toEqual([
+      {
+        plan: [
+          { content: "Prepare the sandbox", status: "completed" },
+          { content: "Work on the task", status: "completed" },
+          { content: "Push the work", status: "completed" },
+        ],
+        addedExternalUrls: [{ label: "Pull request #3", url: "https://github.com/a/b/pull/3" }],
+      },
+    ]);
+  });
+
+  test("a redelivery sends the same activity id and an existing one counts as delivered", async () => {
+    const event = eventOf(5, { _tag: "TurnCompleted", text: "done", isError: false, handoff: handoff() });
+    const a = await deliver(event);
+    const b = await deliver(event, () =>
+      json({ errors: [{ message: "Entity already exists", extensions: { type: "invalid input", userError: true } }] }),
+    );
+    const id = (requests: ReadonlyArray<Captured>) => (inputs(requests)[0] as { id: string }).id;
+    expect(id(a.requests)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(id(b.requests)).toBe(id(a.requests));
+    const other = await deliver(eventOf(6, event.body));
+    expect(id(other.requests)).not.toBe(id(a.requests));
+  });
+
+  const failing = (response: Response) => runErr((l) => l.reporter(ctx).response("x"), () => response);
+  const errorBody = (extensions: Record<string, unknown>, message = "no") => JSON.stringify({ errors: [{ message, extensions }] });
+
+  test("rate limits carry how long to wait", async () => {
+    expect(
+      await failing(new Response(errorBody({ code: "RATELIMITED" }), { status: 429, headers: { "retry-after": "17" } })),
+    ).toMatchObject({ retryable: true, retryAfterMs: 17_000 });
+    // Linear also answers 400 for these.
+    expect(await failing(new Response(errorBody({ code: "RATELIMITED" }), { status: 400 }))).toMatchObject({
+      retryable: true,
+      retryAfterMs: 60_000,
+    });
+    const reset = await failing(
+      new Response("", {
+        status: 429,
+        headers: { "x-ratelimit-complexity-remaining": "0", "x-ratelimit-complexity-reset": String(Date.now() + 30_000) },
+      }),
+    );
+    const wait = (reset as { retryAfterMs: number }).retryAfterMs;
+    expect(wait).toBeGreaterThan(25_000);
+    expect(wait).toBeLessThanOrEqual(30_000);
+  });
+
+  test("rejections are final, outages are not, a missing session is gone", async () => {
+    expect(await failing(new Response(errorBody({ type: "forbidden", userError: true })))).toMatchObject({ retryable: false });
+    expect(await failing(new Response("bad gateway", { status: 502 }))).toMatchObject({ retryable: true });
+    expect(await failing(new Response("", { status: 401 }))).toMatchObject({ retryable: true });
+    expect(await failing(new Response(errorBody({}, "Entity not found: AgentSession")))).toMatchObject({ retryable: false, gone: true });
+  });
+
+  test("a call that never answers times out", async () => {
+    const hanging = Layer.succeed(HttpClient.HttpClient)(HttpClient.make(() => Effect.never));
+    const error = await Effect.runPromise(
+      Effect.gen(function* () {
+        const linear = yield* LinearIntegration;
+        const fiber = yield* Effect.forkChild(Effect.flip(linear.reporter(ctx).response("x")));
+        yield* TestClock.adjust("10 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(
+        Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(hanging, tokensLayer, owner)))),
+        Effect.provide(TestClock.layer()),
+      ),
+    );
+    expect(error).toMatchObject({ retryable: true, message: "graphql: no answer in 10 seconds" });
   });
 });

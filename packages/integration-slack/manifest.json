@@ -1,0 +1,50 @@
+{
+  "_metadata": { "major_version": 1, "minor_version": 1 },
+  "display_information": {
+    "name": "Sortie",
+    "description": "Runs a named coding agent on a task and reports back in the thread."
+  },
+  "features": {
+    "agent_view": {
+      "agent_description": "Runs a named coding agent on a task: <agent> [repo:owner/name] what to do."
+    },
+    "app_home": {
+      "home_tab_enabled": false,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": { "display_name": "sortie", "always_online": true },
+    "slash_commands": [
+      {
+        "command": "/agent",
+        "url": "https://sortie.example.com/hooks/slack",
+        "description": "Start a coding agent",
+        "usage_hint": "<agent> [repo:owner/name] <what to do>",
+        "should_escape": true
+      }
+    ]
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "assistant:write",
+        "channels:history",
+        "chat:write",
+        "commands",
+        "groups:history",
+        "im:history"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://sortie.example.com/hooks/slack",
+      "bot_events": ["agent_session_stopped", "app_mention", "message.channels", "message.groups", "message.im"]
+    },
+    "interactivity": { "is_enabled": true, "request_url": "https://sortie.example.com/hooks/slack" },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

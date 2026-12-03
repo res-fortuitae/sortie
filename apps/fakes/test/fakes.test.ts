@@ -41,8 +41,7 @@ describe("fake linear", () => {
         variables: {
           input: {
             agentSessionId: "sess_1",
-            content: { type: "thought", body: "Thinking…" },
-            ephemeral: true,
+            content: { type: "elicitation", body: "Connect GitHub" },
             signal: "auth",
             signalMetadata: { url: "https://x" },
           },
@@ -65,8 +64,8 @@ describe("fake linear", () => {
     expect(activities.length).toBe(1);
     expect(activities[0]).toMatchObject({
       sessionId: "sess_1",
-      content: { type: "thought", body: "Thinking…" },
-      ephemeral: true,
+      content: { type: "elicitation", body: "Connect GitHub" },
+      ephemeral: false,
       signal: "auth",
       signalMetadata: { url: "https://x" },
     });

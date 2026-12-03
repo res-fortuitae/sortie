@@ -29,6 +29,25 @@ export const OPERATIONS: ReadonlyArray<readonly [path: string, method: string]> 
   ["/users/{username}", "get"],
   ["/repos/{owner}/{repo}/pulls", "get"],
   ["/repos/{owner}/{repo}/pulls", "post"],
+  ["/repos/{owner}/{repo}/pulls/{pull_number}", "get"],
+  ["/repos/{owner}/{repo}/issues/{issue_number}/comments", "get"],
+  ["/repos/{owner}/{repo}/issues/{issue_number}/comments", "post"],
+  ["/repos/{owner}/{repo}/issues/comments/{comment_id}", "patch"],
+  ["/repos/{owner}/{repo}/issues/{issue_number}/reactions", "post"],
+  ["/repos/{owner}/{repo}/issues/comments/{comment_id}/reactions", "post"],
+  ["/repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions", "post"],
+  ["/repos/{owner}/{repo}/commits/{ref}/check-runs", "get"],
+  ["/repos/{owner}/{repo}/check-runs", "post"],
+  ["/repos/{owner}/{repo}/check-runs/{check_run_id}", "patch"],
+];
+
+/** Payloads of the webhooks the GitHub trigger reads. */
+export const WEBHOOK_SCHEMAS: ReadonlyArray<string> = [
+  "webhook-issue-comment-created",
+  "webhook-issues-labeled",
+  "webhook-pull-request-labeled",
+  "webhook-pull-request-review-comment-created",
+  "webhook-ping",
 ];
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -141,6 +160,7 @@ export const extract = (spec: Obj, version: string = GITHUB_API_VERSION): Obj =>
     paths[path] = { ...((paths[path] as Obj | undefined) ?? {}), [method]: kept };
   }
 
+  for (const name of WEBHOOK_SCHEMAS) neededSchemas.add(name);
   const schemas: Obj = {};
   const queue = [...neededSchemas];
   while (queue.length > 0) {

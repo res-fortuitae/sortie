@@ -4,6 +4,7 @@
  * serves a temp bare repo through `git receive-pack --stateless-rpc`. Asserts
  * what `git push` actually prints for refused pushes.
  */
+import { SessionKey } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,9 @@ import type { ProxyGrant, SessionRpc, TenantRpc } from "../src/Rpc.ts";
 const TOKEN = "session-token";
 const BRANCH = "agent/eng-1";
 const grant: ProxyGrant = {
-  sessionKey: "sess_1",
+  sessionKey: SessionKey.make("sess_1"),
+  agent: "coder",
+  push: true,
   source: "linear",
   tenantId: "t1",
   requesterId: "u1",

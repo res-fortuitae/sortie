@@ -93,6 +93,7 @@ export const repository = (
   name: string,
   id: number,
   defaultBranch = "main",
+  isPrivate = false,
 ) => {
   const full = `${owner.login}/${name}`;
   const url = `${api}/repos/${full}`;
@@ -104,7 +105,7 @@ export const repository = (
     license: null,
     forks: 0,
     owner: simpleUser(api, web, owner),
-    private: false,
+    private: isPrivate,
     html_url: `${web}/${full}`,
     description: null,
     fork: false,
@@ -164,9 +165,12 @@ export const repository = (
     has_projects: true,
     has_wiki: true,
     has_pages: false,
+    has_downloads: true,
+    has_discussions: false,
+    topics: [],
     archived: false,
     disabled: false,
-    visibility: "public",
+    visibility: isPrivate ? "private" : "public",
     pushed_at: FIXED_CREATED,
     created_at: FIXED_CREATED,
     updated_at: FIXED_CREATED,
@@ -204,6 +208,202 @@ export const installation = (api: string, web: string, i: InstallationInfo) => (
   suspended_at: null,
 });
 
+export interface RepoInfo {
+  readonly owner: UserInfo;
+  readonly name: string;
+  readonly id: number;
+}
+
+export interface CommentInfo extends RepoInfo {
+  readonly commentId: number;
+  readonly issueNumber: number;
+  readonly body: string;
+  readonly author: UserInfo;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+const noReactions = (url: string) => ({
+  url,
+  total_count: 0,
+  "+1": 0,
+  "-1": 0,
+  laugh: 0,
+  hooray: 0,
+  confused: 0,
+  heart: 0,
+  rocket: 0,
+  eyes: 0,
+});
+
+/** `issue-comment` */
+export const issueComment = (api: string, web: string, c: CommentInfo) => {
+  const repoUrl = `${api}/repos/${c.owner.login}/${c.name}`;
+  const url = `${repoUrl}/issues/comments/${c.commentId}`;
+  return {
+    id: c.commentId,
+    node_id: nodeId("IssueComment", c.commentId),
+    url,
+    html_url: `${web}/${c.owner.login}/${c.name}/issues/${c.issueNumber}#issuecomment-${c.commentId}`,
+    issue_url: `${repoUrl}/issues/${c.issueNumber}`,
+    body: c.body,
+    user: simpleUser(api, web, c.author),
+    created_at: c.createdAt,
+    updated_at: c.updatedAt,
+    author_association: "MEMBER",
+    performed_via_github_app: null,
+    reactions: noReactions(`${url}/reactions`),
+  };
+};
+
+/** `reaction` */
+export const reaction = (api: string, web: string, r: { readonly id: number; readonly user: UserInfo; readonly content: string; readonly createdAt: string }) => ({
+  id: r.id,
+  node_id: nodeId("Reaction", r.id),
+  user: simpleUser(api, web, r.user),
+  content: r.content,
+  created_at: r.createdAt,
+});
+
+export interface CheckRunInfo extends RepoInfo {
+  readonly checkRunId: number;
+  readonly checkName: string;
+  readonly headSha: string;
+  readonly externalId: string | null;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly title: string | null;
+  readonly summary: string | null;
+}
+
+/** `check-run` */
+export const checkRun = (api: string, web: string, c: CheckRunInfo) => {
+  const url = `${api}/repos/${c.owner.login}/${c.name}/check-runs/${c.checkRunId}`;
+  const html = `${web}/${c.owner.login}/${c.name}/runs/${c.checkRunId}`;
+  return {
+    id: c.checkRunId,
+    node_id: nodeId("CheckRun", c.checkRunId),
+    head_sha: c.headSha,
+    external_id: c.externalId,
+    url,
+    html_url: html,
+    details_url: html,
+    name: c.checkName,
+    status: c.status,
+    conclusion: c.conclusion,
+    started_at: c.startedAt,
+    completed_at: c.completedAt,
+    output: { title: c.title, summary: c.summary, text: null, annotations_count: 0, annotations_url: `${url}/annotations` },
+    check_suite: { id: c.checkRunId },
+    app: null,
+    pull_requests: [],
+  };
+};
+
+export interface IssueInfo extends RepoInfo {
+  readonly number: number;
+  readonly title: string;
+  readonly body: string | null;
+  readonly author: UserInfo;
+  readonly createdAt: string;
+  readonly comments: number;
+  readonly labels: ReadonlyArray<string>;
+  readonly isPullRequest: boolean;
+}
+
+/** `webhooks_label` */
+export const label = (api: string, r: RepoInfo, name: string) => ({
+  id: 7000 + name.length,
+  node_id: nodeId("Label", 7000 + name.length),
+  url: `${api}/repos/${r.owner.login}/${r.name}/labels/${encodeURIComponent(name)}`,
+  name,
+  color: "ededed",
+  default: false,
+  description: null,
+  archived_at: null,
+  archived_by: null,
+});
+
+/** The `issue` of a webhook. */
+export const webhookIssue = (api: string, web: string, i: IssueInfo) => {
+  const repoUrl = `${api}/repos/${i.owner.login}/${i.name}`;
+  const url = `${repoUrl}/issues/${i.number}`;
+  const html = `${web}/${i.owner.login}/${i.name}/${i.isPullRequest ? "pull" : "issues"}/${i.number}`;
+  return {
+    url,
+    repository_url: repoUrl,
+    labels_url: `${url}/labels{/name}`,
+    comments_url: `${url}/comments`,
+    events_url: `${url}/events`,
+    html_url: html,
+    id: 800000 + i.number,
+    node_id: nodeId("Issue", 800000 + i.number),
+    number: i.number,
+    title: i.title,
+    user: simpleUser(api, web, i.author),
+    labels: i.labels.map((name) => label(api, i, name)),
+    state: "open",
+    locked: false,
+    assignee: null,
+    assignees: [],
+    milestone: null,
+    comments: i.comments,
+    created_at: i.createdAt,
+    updated_at: i.createdAt,
+    closed_at: null,
+    author_association: "MEMBER",
+    active_lock_reason: null,
+    body: i.body,
+    reactions: noReactions(`${url}/reactions`),
+    performed_via_github_app: null,
+    ...(i.isPullRequest
+      ? { pull_request: { url: `${repoUrl}/pulls/${i.number}`, html_url: html, diff_url: `${html}.diff`, patch_url: `${html}.patch` } }
+      : {}),
+  };
+};
+
+/** The `comment` of a `pull_request_review_comment` webhook. */
+export const reviewComment = (
+  api: string,
+  web: string,
+  c: CommentInfo & { readonly path: string; readonly diffHunk: string; readonly commitSha: string },
+) => {
+  const repoUrl = `${api}/repos/${c.owner.login}/${c.name}`;
+  const url = `${repoUrl}/pulls/comments/${c.commentId}`;
+  const html = `${web}/${c.owner.login}/${c.name}/pull/${c.issueNumber}#discussion_r${c.commentId}`;
+  const pull = `${repoUrl}/pulls/${c.issueNumber}`;
+  return {
+    url,
+    pull_request_review_id: 600000 + c.commentId,
+    id: c.commentId,
+    node_id: nodeId("PullRequestReviewComment", c.commentId),
+    diff_hunk: c.diffHunk,
+    path: c.path,
+    commit_id: c.commitSha,
+    original_commit_id: c.commitSha,
+    user: simpleUser(api, web, c.author),
+    body: c.body,
+    created_at: c.createdAt,
+    updated_at: c.updatedAt,
+    html_url: html,
+    pull_request_url: pull,
+    author_association: "MEMBER",
+    _links: { self: { href: url }, html: { href: html }, pull_request: { href: pull } },
+    reactions: noReactions(`${url}/reactions`),
+    start_line: null,
+    original_start_line: null,
+    start_side: null,
+    line: 1,
+    original_line: 1,
+    side: "RIGHT",
+    position: 1,
+    original_position: 1,
+    subject_type: "line",
+  };
+};
+
 export interface PullInfo {
   readonly id: number;
   readonly number: number;
@@ -216,7 +416,8 @@ export interface PullInfo {
   readonly owner: UserInfo;
   readonly repo: string;
   readonly repoId: number;
-  readonly head: { readonly ref: string; readonly sha: string };
+  /** `repo`: where the head is, when not in the base repository; `null` when that fork is gone. */
+  readonly head: { readonly ref: string; readonly sha: string; readonly repo?: RepoInfo | null };
   readonly base: { readonly ref: string; readonly sha: string };
 }
 
@@ -227,13 +428,16 @@ export const pullRequestSimple = (api: string, web: string, p: PullInfo) => {
   const html = `${web}/${p.owner.login}/${p.repo}/pull/${p.number}`;
   const issue = `${repoUrl}/issues/${p.number}`;
   const repo = repository(api, web, p.owner, p.repo, p.repoId);
-  const ref = (r: { readonly ref: string; readonly sha: string }) => ({
-    label: `${p.owner.login}:${r.ref}`,
-    ref: r.ref,
-    repo,
-    sha: r.sha,
-    user: simpleUser(api, web, p.owner),
-  });
+  const ref = (r: PullInfo["head"]) => {
+    const owner = r.repo?.owner ?? p.owner;
+    return {
+      label: `${owner.login}:${r.ref}`,
+      ref: r.ref,
+      repo: r.repo === undefined ? repo : r.repo === null ? null : repository(api, web, r.repo.owner, r.repo.name, r.repo.id),
+      sha: r.sha,
+      user: simpleUser(api, web, owner),
+    };
+  };
   return {
     url,
     id: p.id,

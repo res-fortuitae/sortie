@@ -65,6 +65,8 @@ export const InboundEvent = Schema.TaggedUnion({
     body: Schema.String,
     /** Stable id of the message in the source app; a repeat is dropped. */
     messageId: Schema.optionalKey(Schema.String),
+    /** Hand the session to this agent; the current one must allow it (`AgentSpec.handoffs`). */
+    agent: Schema.optionalKey(Schema.String),
   },
   StopRequested: {
     ...SessionRefFields,

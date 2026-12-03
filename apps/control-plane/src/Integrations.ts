@@ -2,15 +2,12 @@
  * The integration registry — THE extension point of the control plane.
  *
  * Every enabled integration is one line in `enabled` below: its service tag
- * and its Layer. Adding Slack means writing a `SlackIntegration` package that
- * implements `@sortie/core`'s `Integration` and appending
- *
- *   ...Option.toArray(settings.slack).map((slack) => integration(SlackIntegration, layerSlack(slack))),
+ * and its Layer.
  *
  * Nothing else in the control plane names an integration.
  */
 import { Integrations, makeIntegrations, TenantTokens } from "@sortie/core";
-import type { InstallFlow, Integration, Settings } from "@sortie/core";
+import type { AgentRegistry, Ids, InstallFlow, Integration, Settings, TriggerAllowlist } from "@sortie/core";
 import { HttpIntegration, layerHttp } from "@sortie/integration-http";
 import { layerLinear, LinearIntegration } from "@sortie/integration-linear";
 import * as Context from "effect/Context";
@@ -21,7 +18,9 @@ import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import { layerTenantTokens, type TenantLookup } from "./Tokens.ts";
 
-type Deps = HttpClient.HttpClient | TenantTokens;
+/** What an integration may depend on. */
+export type IntegrationDeps = HttpClient.HttpClient | TriggerAllowlist | AgentRegistry | Ids;
+type Deps = IntegrationDeps | TenantTokens;
 
 /** Build one integration's Layer and pull its `Integration` out of it. */
 const integration = <I>(
@@ -43,7 +42,7 @@ const enabled = (settings: Settings) => [
 export const IntegrationsLive = (
   settings: Settings,
   tenants: TenantLookup,
-): Layer.Layer<Integrations | TenantTokens, never, HttpClient.HttpClient> => {
+): Layer.Layer<Integrations | TenantTokens, never, IntegrationDeps> => {
   // Integrations depend on TenantTokens, and TenantTokens refreshes through
   // the integrations' install flows: break the cycle with a late-bound map.
   const installs = new Map<string, InstallFlow>();

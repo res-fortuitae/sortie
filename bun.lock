@@ -80,6 +80,14 @@
         "effect": "^4.1.4",
       },
     },
+    "packages/client": {
+      "name": "@sortie/client",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sortie/core": "workspace:*",
+        "effect": "^4.1.4",
+      },
+    },
     "packages/core": {
       "name": "@sortie/core",
       "version": "0.1.0",
@@ -111,8 +119,12 @@
       "name": "@sortie/integration-http",
       "version": "0.1.0",
       "dependencies": {
+        "@sortie/client": "workspace:*",
         "@sortie/core": "workspace:*",
         "effect": "^4.1.4",
+      },
+      "devDependencies": {
+        "@sortie/testing": "workspace:*",
       },
     },
     "packages/integration-linear": {
@@ -375,6 +387,8 @@
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
 
     "@sortie/agents": ["@sortie/agents@workspace:agents"],
+
+    "@sortie/client": ["@sortie/client@workspace:packages/client"],
 
     "@sortie/control-plane": ["@sortie/control-plane@workspace:apps/control-plane"],
 
