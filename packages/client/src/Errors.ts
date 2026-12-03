@@ -56,6 +56,13 @@ export class McpServerNotAllowed extends Schema.TaggedError<McpServerNotAllowed>
   server: Schema.String,
 }) {}
 
+/** Too many sessions between a person and this one. */
+export class DepthExceeded extends Schema.TaggedError<DepthExceeded>()("depth_exceeded", {
+  message,
+  depth: Schema.Int,
+  maxDepth: Schema.Int,
+}) {}
+
 export class KeyReused extends Schema.TaggedError<KeyReused>()("idempotency_key_reused", { message }) {}
 
 /** The first request with this key is still running. */
@@ -95,6 +102,7 @@ export const Wire = {
   RepositoryNotAllowed: RepositoryNotAllowed.pipe(Schema.encodeKeys(code), HttpApiSchema.status(422)),
   CallbackNotAllowed: CallbackNotAllowed.pipe(Schema.encodeKeys(code), HttpApiSchema.status(422)),
   McpServerNotAllowed: McpServerNotAllowed.pipe(Schema.encodeKeys(code), HttpApiSchema.status(422)),
+  DepthExceeded: DepthExceeded.pipe(Schema.encodeKeys(code), HttpApiSchema.status(422)),
   KeyReused: KeyReused.pipe(Schema.encodeKeys(code), HttpApiSchema.status(409)),
   RequestInProgress: RequestInProgress.pipe(Schema.encodeKeys(code), HttpApiSchema.status(409)),
   SessionNotFound: SessionNotFound.pipe(Schema.encodeKeys(code), HttpApiSchema.status(404)),

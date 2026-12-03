@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as Result from "effect/Result";
 import * as PktLine from "../src/PktLine.ts";
 
 const encoder = new TextEncoder();
@@ -11,7 +12,7 @@ describe("parseReceivePackRequest", () => {
     const body = encoder.encode(
       `${PktLine.pktLine(`${OLD} ${NEW} refs/heads/a\0report-status-v2 side-band-64k  quiet agent=git/2.54\n`)}${PktLine.pktLine(`${OLD} ${PktLine.ZERO_SHA} refs/heads/b\n`)}0000PACK`,
     );
-    expect(PktLine.parseReceivePackRequest(body)).toEqual({
+    expect(Result.getOrThrow(PktLine.parseReceivePackRequest(body))).toEqual({
       updates: [
         { oldSha: OLD, newSha: NEW, ref: "refs/heads/a" },
         { oldSha: OLD, newSha: PktLine.ZERO_SHA, ref: "refs/heads/b" },
@@ -24,9 +25,10 @@ describe("parseReceivePackRequest", () => {
     const body = encoder.encode(
       `${PktLine.pktLine(`shallow ${OLD}\n`)}${PktLine.pktLine(`${OLD} ${NEW} refs/heads/a\0report-status\n`)}0000`,
     );
-    expect(PktLine.parseReceivePackRequest(body).capabilities).toEqual(["report-status"]);
-    expect(() => PktLine.parseReceivePackRequest(encoder.encode("00zz"))).toThrow(PktLine.PktLineError);
-    expect(() => PktLine.parseReceivePackRequest(encoder.encode(PktLine.pktLine("x y z\n")))).toThrow("missing flush");
+    expect(Result.getOrThrow(PktLine.parseReceivePackRequest(body)).capabilities).toEqual(["report-status"]);
+    const refused = (text: string) => Result.getOrThrow(Result.flip(PktLine.parseReceivePackRequest(encoder.encode(text))));
+    expect(refused("00zz")._tag).toBe("PktLineError");
+    expect(refused(PktLine.pktLine("x y z\n")).message).toContain("missing flush");
   });
 });
 

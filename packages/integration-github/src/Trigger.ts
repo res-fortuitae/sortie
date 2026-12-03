@@ -33,6 +33,8 @@ export interface Trigger {
     readonly head?: Head;
     readonly commentCount?: number;
   };
+  /** The same for every delivery of this trigger. */
+  readonly messageId?: string;
   /** The comment that triggered it; absent for a label. */
   readonly comment?: { readonly id: number; readonly url: string; readonly review: boolean };
   readonly code?: { readonly path: string; readonly diffHunk: string };
@@ -66,6 +68,10 @@ const labelCommand = (label: string | undefined): Command =>
     { onNone: (): Command => ({ _tag: "Ignore" }), onSome: (agent): Command => ({ _tag: "Run", agent: Option.some(agent), text: "" }) },
   );
 
+/** Labelled again later, the thread asks again. */
+const labelMessage = (label: string | undefined, at: string | undefined) =>
+  label === undefined || at === undefined ? {} : { messageId: `label:${label}:${at}` };
+
 /** `None`: not delivered through an installation of the App, or from an account that is not a person. */
 export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
   const { payload } = webhook;
@@ -98,6 +104,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         viaApp: comment.performed_via_github_app !== undefined && comment.performed_via_github_app !== null,
         command: parseCommand(comment.body),
         thread: threadOfIssue(issue),
+        messageId: `comment:${comment.id}`,
         comment: { id: comment.id, url: comment.html_url, review: false },
       });
     }
@@ -109,6 +116,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         viaApp: false,
         command: parseCommand(comment.body),
         thread: threadOfPull(pull_request),
+        messageId: `review-comment:${comment.id}`,
         comment: { id: comment.id, url: comment.html_url, review: true },
         code: { path: comment.path, diffHunk: comment.diff_hunk },
       });
@@ -118,6 +126,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         ...base,
         viaApp: false,
         command: labelCommand(webhook.payload.label?.name),
+        ...labelMessage(webhook.payload.label?.name, webhook.payload.issue.updated_at),
         thread: threadOfIssue(webhook.payload.issue),
       });
     case "PullRequestLabeled":
@@ -125,6 +134,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         ...base,
         viaApp: false,
         command: labelCommand(webhook.payload.label.name),
+        ...labelMessage(webhook.payload.label.name, webhook.payload.pull_request.updated_at),
         thread: threadOfPull(webhook.payload.pull_request),
       });
   }
@@ -178,7 +188,7 @@ const commentedCode = (code: NonNullable<Trigger["code"]>): UntrustedText => ({
 });
 
 const start = (trigger: Trigger, run: Extract<Command, { _tag: "Run" }>, head: Head | undefined): SessionStarted => {
-  const { thread, comment, code, repo } = trigger;
+  const { thread, comment, code, repo, messageId } = trigger;
   const own = thread.authorId !== null && String(thread.authorId) === trigger.actor.userId;
   const name = `${thread.kind} ${trigger.fullName}#${thread.number}`;
   // A label carries no text: the issue itself is the instruction when its author set the label.
@@ -215,6 +225,7 @@ const start = (trigger: Trigger, run: Extract<Command, { _tag: "Run" }>, head: H
       ...(comment?.review === true ? { review: "true" } : {}),
       ...(thread.commentCount === undefined ? {} : { commentCount: String(thread.commentCount) }),
     },
+    ...(messageId === undefined ? {} : { messageId }),
   };
 };
 
@@ -233,9 +244,7 @@ export const toEvents = (trigger: Trigger, head: Head | undefined): ReadonlyArra
           ...sessionRef(trigger),
           author: requester(trigger),
           body: [command.text, ...(trigger.code === undefined ? [] : [renderUntrusted([commentedCode(trigger.code)])])].join("\n\n"),
-          ...(trigger.comment === undefined
-            ? {}
-            : { messageId: `${trigger.comment.review ? "review-comment" : "comment"}:${trigger.comment.id}` }),
+          ...(trigger.messageId === undefined ? {} : { messageId: trigger.messageId }),
         },
       ];
     case "Ignore":

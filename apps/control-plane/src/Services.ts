@@ -14,14 +14,15 @@ import {
   type TenantTokens,
   type TriggerAllowlist,
 } from "@sortie/core";
-import { type GitHub, type GitHubSettings, layerGitHub } from "@sortie/github";
+import { type GitHub, type GitHubSettings, layerGitHub, layerGitHubApi } from "@sortie/github";
+import type { SlackThreads } from "@sortie/integration-slack";
 import { RescueLinks } from "@sortie/session";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { IntegrationsLive } from "./Integrations.ts";
+import type { PendingStarts } from "./PendingStarts.ts";
 import { layerOwnerStores, ownerStore, type OwnerStores } from "./OwnerStores.ts";
 import { layerRescueLinks } from "./Rescue.ts";
 import type { TenantLookup } from "./Tokens.ts";
@@ -46,22 +47,33 @@ export type ControlPlaneServices =
   | TriggerAllowlist
   | Ids
   | OwnerStores
-  | RescueLinks
-  | HttpClient.HttpClient;
+  | RescueLinks;
 
-export const layerControlPlane = (settings: Settings, tenants: TenantLookup): Layer.Layer<ControlPlaneServices> =>
+/** What this deployment declares. A bad declaration is a build error, not a runtime state. */
+export const layerRegistries: Layer.Layer<AgentRegistry | McpServerRegistry> = Layer.mergeAll(
+  Layer.orDie(layerAgents),
+  layerMcp,
+);
+
+/** `threads`: which Slack threads are sessions, asked at the edge only. */
+export const layerControlPlane = (
+  settings: Settings,
+  tenants: TenantLookup,
+  threads: Layer.Layer<SlackThreads, never, PendingStarts>,
+): Layer.Layer<
+  Exclude<ControlPlaneServices, AgentRegistry | McpServerRegistry>,
+  never,
+  AgentRegistry | McpServerRegistry | HttpClient.HttpClient
+> =>
   IntegrationsLive(settings, tenants).pipe(
+    Layer.provide(Layer.mergeAll(layerGitHubApi(githubSettings(settings)), threads)),
     Layer.provideMerge(
       Layer.mergeAll(
         layerGitHub(githubSettings(settings)),
-        // A bad declaration is a build error, not a runtime state.
-        Layer.orDie(layerAgents),
-        layerMcp,
         layerTriggerAllowlist(settings.owner),
         layerIds.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
         layerOwnerStores(settings, ownerStore(tenants)),
         layerRescueLinks(settings.encryptionKey, settings.publicUrl),
       ),
     ),
-    Layer.provideMerge(FetchHttpClient.layer),
   );

@@ -7,6 +7,8 @@
  *   `<old-sha> <new-sha> <refname>\0<capabilities>` (first line only has caps)
  * terminated by a flush packet (`0000`), followed by the packfile.
  */
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 export const ZERO_SHA = "0000000000000000000000000000000000000000";
 
@@ -29,24 +31,23 @@ export interface ReceivePackRequest {
   readonly capabilities: ReadonlyArray<string>;
 }
 
-export class PktLineError extends Error {
-  readonly _tag = "PktLineError";
-}
+export class PktLineError extends Schema.TaggedError<PktLineError>()("PktLineError", { message: Schema.String }) {}
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
-export const parseReceivePackRequest = (body: Uint8Array): ReceivePackRequest => {
+export const parseReceivePackRequest = (body: Uint8Array): Result.Result<ReceivePackRequest, PktLineError> => {
+  const invalid = (message: string) => Result.fail(new PktLineError({ message }));
   const updates: RefUpdate[] = [];
   let capabilities: ReadonlyArray<string> | undefined;
   let offset = 0;
   while (offset + 4 <= body.length) {
     const lengthHex = decoder.decode(body.subarray(offset, offset + 4));
     const length = /^[0-9a-fA-F]{4}$/.test(lengthHex) ? Number.parseInt(lengthHex, 16) : Number.NaN;
-    if (Number.isNaN(length)) throw new PktLineError(`invalid pkt-line length "${lengthHex}"`);
-    if (length === 0) return { updates, capabilities: capabilities ?? [] }; // flush: packfile follows
+    if (Number.isNaN(length)) return invalid(`invalid pkt-line length "${lengthHex}"`);
+    if (length === 0) return Result.succeed({ updates, capabilities: capabilities ?? [] }); // flush: packfile follows
     if (length < 4 || offset + length > body.length) {
-      throw new PktLineError("truncated pkt-line");
+      return invalid("truncated pkt-line");
     }
     const raw = decoder.decode(body.subarray(offset + 4, offset + length)).replace(/\n$/, "");
     offset += length;
@@ -60,14 +61,11 @@ export const parseReceivePackRequest = (body: Uint8Array): ReceivePackRequest =>
     }
     if (line.startsWith("shallow ") || line.startsWith("push-cert")) continue;
     const [oldSha, newSha, ref] = line.split(" ");
-    if (!oldSha || !newSha || !ref) throw new PktLineError(`malformed ref update "${line}"`);
+    if (!oldSha || !newSha || !ref) return invalid(`malformed ref update "${line}"`);
     updates.push({ oldSha, newSha, ref });
   }
-  throw new PktLineError("missing flush packet");
+  return invalid("missing flush packet");
 };
-
-export const parseReceivePackCommands = (body: Uint8Array): ReadonlyArray<RefUpdate> =>
-  parseReceivePackRequest(body).updates;
 
 export interface PushPolicy {
   /** The only ref the session may update, e.g. `refs/heads/agent/eng-42`. */
@@ -109,10 +107,9 @@ const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
   return out;
 };
 
-/** Encode one pkt-line around raw bytes. */
+/** Encode one pkt-line around at most {@link LARGE_PACKET_MAX} - 4 raw bytes. */
 export const pktLineBytes = (data: Uint8Array): Uint8Array => {
   const length = data.length + 4;
-  if (length > LARGE_PACKET_MAX) throw new PktLineError(`pkt-line too long (${length} bytes)`);
   return concat([encoder.encode(length.toString(16).padStart(4, "0")), data]);
 };
 

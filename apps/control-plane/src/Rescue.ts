@@ -1,7 +1,8 @@
 /**
  * Work that could not be pushed.
  *
- *   PUT /rescue/<sessionKey>?kind=git-bundle|patch&headSha=…   (session bearer) → RescueRef
+ *   PUT /rescue/<sessionKey>?kind=git-bundle|patch&headSha=…   → RescueRef
+ *       (session bearer, application/octet-stream)
  *   GET /rescue?t=<signed>                                      download
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -30,7 +31,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Links from "./Links.ts";
-import type { SessionRpc } from "./Rpc.ts";
+import type { SessionLookup } from "./Rpc.ts";
 import { readBody, requestUrl } from "./Upstream.ts";
 
 /** Uploads one session may keep. */
@@ -119,7 +120,7 @@ const answer = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: { "cache-control": "no-store" } });
 
 export interface RescueDeps {
-  readonly sessions: (key: string) => SessionRpc;
+  readonly sessions: SessionLookup;
   readonly encryptionKey: Redacted.Redacted<string>;
 }
 
@@ -128,6 +129,8 @@ const upload = (deps: RescueDeps, request: HttpServerRequest) =>
     const store = yield* RescueStore;
     const target = parseRescueUpload(requestUrl(request));
     if (target === undefined) return answer(400, "unknown session, kind or headSha");
+    const contentType = (request.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
+    if (contentType !== "application/octet-stream") return answer(415, "expected application/octet-stream");
     const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers["authorization"] ?? "")?.[1];
     if (bearer === undefined) return answer(401, "missing session token");
     const grant = yield* deps.sessions(target.sessionKey).authorize(bearer);

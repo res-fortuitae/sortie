@@ -55,6 +55,7 @@ describe("client against server", () => {
             hints: { agent: "reviewer", repository: "acme/api" },
             meta: { callbackUrl: "https://board.example/sortie?x=1", callbackEvents: '["message"]' },
             metadata: { boardTaskId: "t1" },
+            depth: 0,
           },
         });
 

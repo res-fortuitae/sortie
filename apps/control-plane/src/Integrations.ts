@@ -7,9 +7,12 @@
  * Nothing else in the control plane names an integration.
  */
 import { Integrations, makeIntegrations, TenantTokens } from "@sortie/core";
+import type { GitHubApi } from "@sortie/github";
+import { GitHubIntegration, layerGitHubIntegration } from "@sortie/integration-github";
 import type { AgentRegistry, Ids, InstallFlow, Integration, Settings, TriggerAllowlist } from "@sortie/core";
 import { HttpIntegration, layerHttp } from "@sortie/integration-http";
 import { layerLinear, LinearIntegration } from "@sortie/integration-linear";
+import { layerSlack, SlackIntegration, type SlackThreads } from "@sortie/integration-slack";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
@@ -19,7 +22,7 @@ import type * as Scope from "effect/Scope";
 import { layerTenantTokens, type TenantLookup } from "./Tokens.ts";
 
 /** What an integration may depend on. */
-export type IntegrationDeps = HttpClient.HttpClient | TriggerAllowlist | AgentRegistry | Ids;
+export type IntegrationDeps = HttpClient.HttpClient | TriggerAllowlist | AgentRegistry | Ids | GitHubApi | SlackThreads;
 type Deps = IntegrationDeps | TenantTokens;
 
 /** Build one integration's Layer and pull its `Integration` out of it. */
@@ -32,6 +35,8 @@ const integration = <I>(
 /** An integration without settings is disabled. */
 const enabled = (settings: Settings) => [
   ...Option.toArray(settings.linear).map((linear) => integration(LinearIntegration, layerLinear(linear))),
+  ...Option.toArray(settings.slack).map((slack) => integration(SlackIntegration, layerSlack(slack))),
+  ...Option.toArray(settings.githubTrigger).map((github) => integration(GitHubIntegration, layerGitHubIntegration(github))),
   ...Option.toArray(settings.http).map((http) => integration(HttpIntegration, layerHttp(http))),
 ];
 

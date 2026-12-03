@@ -28,7 +28,10 @@ export class TriggerNotAllowed extends Schema.TaggedError<TriggerNotAllowed>()("
   reason: TriggerRefusal,
 }) {}
 
-/** An empty list of places means any place; an empty list of users never means any user. */
+/**
+ * An empty list of users never means any user, nor an empty list of Slack
+ * teams any team; another empty list of places means any place.
+ */
 const inPlace = (allowed: ReadonlyArray<string>, id: string) => allowed.length === 0 || allowed.includes(id);
 
 const user = (allowed: ReadonlyArray<string>, id: string): TriggerRefusal | null =>
@@ -43,7 +46,8 @@ export const refuseTrigger = (owner: OwnerSettings, actor: TriggerActor): Trigge
       return user(owner.linear.userIds, actor.userId);
     case "slack":
       if (actor.isBot) return "bot";
-      if (!inPlace(owner.slack.teamIds, actor.teamId)) return "place";
+      if (owner.slack.teamIds.length === 0) return "not_configured";
+      if (!owner.slack.teamIds.includes(actor.teamId)) return "place";
       return user(owner.slack.userIds, actor.userId);
     case "github":
       if (actor.isBot) return "bot";

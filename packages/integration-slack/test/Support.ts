@@ -34,7 +34,6 @@ export const layerThreads = (initial: ReadonlyArray<readonly [string, string]> =
         new Map(initial.map(([id, startedBy]) => [sessionKey(ref(id)), { startedBy }])),
       );
       return SlackThreads.of({
-        open: (r, thread) => Ref.update(open, (map) => new Map(map).set(sessionKey(r), thread)),
         find: (r) =>
           broken
             ? Effect.fail(new IntegrationError({ integration: "slack", message: "down" }))
@@ -67,7 +66,6 @@ export const run = async <A, E>(
   const deps: Layer.Layer<TriggerAllowlist> = layerTriggerAllowlist(ownerSettings(teamIds, options.userIds ?? [OWNER]));
   const layer = layerSlack(
     { botToken: Redacted.make("xoxb-secret"), signingSecret: Redacted.make(SECRET), apiUrl: "http://slack.test/api" },
-    { teamIds },
   ).pipe(
     Layer.provide(
       Layer.mergeAll(

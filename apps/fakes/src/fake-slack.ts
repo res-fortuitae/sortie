@@ -106,9 +106,9 @@ export const startFakeSlack = (options: FakeSlackOptions = {}): FakeSlack => {
       if (!channel) return error("channel_not_found");
       if (!message) return error("no_text");
       const thread = str(body["thread_ts"]);
-      const posted = add({ channel, bot_id: "B_FAKE", ...message, ...(thread ? { thread_ts: thread } : {}) });
+      const posted = add({ channel, bot_id: "BFAKE", ...message, ...(thread ? { thread_ts: thread } : {}) });
       console.log(`[fake-slack] ${channel}${thread ? ` ${thread}` : ""}: ${message.text.slice(0, 200)}`);
-      return json({ ok: true, channel, ts: posted.ts, message: { type: "message", ...message, bot_id: "B_FAKE", ts: posted.ts } });
+      return json({ ok: true, channel, ts: posted.ts, message: { type: "message", ...message, bot_id: "BFAKE", ts: posted.ts } });
     },
     "chat.update": (body) => {
       const index = find(str(body["channel"]), str(body["ts"]));
@@ -180,8 +180,8 @@ export const startFakeSlack = (options: FakeSlackOptions = {}): FakeSlack => {
         const body = await readRecord(request);
         const thread = str(body["thread_ts"]);
         const added = add({
-          channel: str(body["channel"]) ?? "C_FAKE",
-          user: str(body["user"]) ?? "U_FAKE",
+          channel: str(body["channel"]) ?? "CFAKE",
+          user: str(body["user"]) ?? "UFAKE",
           text: str(body["text"]) ?? "",
           ...(thread ? { thread_ts: thread } : {}),
         });

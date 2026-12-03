@@ -44,7 +44,11 @@ describe("tools/call", () => {
   });
 
   test("a denied notification gets no answer", () => {
-    expect(Result.getOrThrow(Policy.inspect(deny, '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"delete_issue"}}'))).toEqual({ _tag: "Deny", reply: undefined });
+    expect(Result.getOrThrow(Policy.inspect(deny, '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"delete_issue"}}'))).toEqual({
+      _tag: "Deny",
+      calls: [{ tool: "delete_issue", decision: "denied" }],
+      reply: undefined,
+    });
   });
 
   test("escapes in the text do not hide a name", () => {

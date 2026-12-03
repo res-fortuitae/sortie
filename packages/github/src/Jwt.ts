@@ -58,7 +58,7 @@ const b64urlJson = (value: unknown) => Crypto.toBase64Url(encoder.encode(JSON.st
 export const signAppJwt = (
   key: CryptoKey,
   appId: string,
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): Effect.Effect<string, GitHubError> => {
   const now = Math.floor(nowMs / 1000);
   const signingInput = `${b64urlJson({ alg: "RS256", typ: "JWT" })}.${b64urlJson({

@@ -99,6 +99,8 @@ const patch = (body: SessionEventBody, state: StatusState): Partial<StatusState>
       return { phase: "working", note: `${inlineCode(body.tool, 60)} ${body.parameter === "" ? "" : inlineCode(body.parameter)}`.trim() };
     case "Message":
       return { phase: "working" };
+    case "McpCall":
+      return {};
     case "Warning":
     case "RateLimited":
       return { note: `Warning: ${safeMarkdown(oneLine(body.text, 400))}` };
@@ -158,7 +160,10 @@ export const answerOf = (body: SessionEventBody): Option.Option<string> => {
     case "Failed":
       return Option.some(`**The session failed.**\n\n${failureText(body.handoff)}`);
     case "AuthRequired":
-      return Option.some(`${body.text}\n\n${link(`Connect ${body.providerName}`, body.url)}`);
+      // The link is the requester's own, and a comment is everyone's.
+      return Option.some(
+        `Sortie needs ${safeMarkdown(oneLine(body.providerName))} credentials to continue. Its owner adds them in Sortie's own settings; the link is not posted here.`,
+      );
     default:
       return Option.none();
   }

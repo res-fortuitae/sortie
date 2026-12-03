@@ -1,4 +1,4 @@
-import { McpServerName, SessionMcpCredential, type SessionKey } from "@sortie/core";
+import { type McpDecision, McpServerName, SessionMcpCredential, type SessionKey } from "@sortie/core";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Redacted from "effect/Redacted";
@@ -27,6 +27,21 @@ export class McpAuthorizerUnavailable extends Schema.TaggedError<McpAuthorizerUn
   "McpAuthorizerUnavailable",
   {},
 ) {}
+
+export interface McpAuditEntry {
+  readonly server: McpServerName;
+  readonly tool: string;
+  readonly decision: McpDecision;
+}
+
+/** Where every tool call is recorded, before it is forwarded. */
+export class McpAudit extends Context.Service<
+  McpAudit,
+  {
+    /** Never fails: an unavailable log is itself logged. */
+    readonly record: (sessionKey: SessionKey, entries: ReadonlyArray<McpAuditEntry>) => Effect.Effect<void>;
+  }
+>()("@sortie/mcp-proxy/McpAudit") {}
 
 export class McpSessionAuthorizer extends Context.Service<
   McpSessionAuthorizer,

@@ -48,16 +48,8 @@ export interface FormClaims {
 
 export type Purpose = "settings" | "github" | "admin" | "install" | "rescue" | "form";
 
-const toLinkClaims = (purpose: Purpose, claims: object): Crypto.LinkClaims => {
-  const out: Record<string, string | number> = { purpose };
-  for (const [key, value] of Object.entries(claims)) {
-    if (typeof value === "string" || typeof value === "number") out[key] = value;
-  }
-  return out as Crypto.LinkClaims;
-};
-
 export const sign = (secret: string, purpose: Purpose, claims: UserClaims | AdminClaims | InstallClaims | RescueClaims | FormClaims) =>
-  Crypto.signClaims(secret, toLinkClaims(purpose, claims));
+  Crypto.signClaims(secret, { ...claims, purpose });
 
 const str = (claims: Crypto.LinkClaims, key: string): string | undefined => {
   const value = claims[key];

@@ -3,6 +3,9 @@
  * extraction, repo scoping and ref-update checks.
  */
 import { PktLine } from "@sortie/core";
+import * as Encoding from "effect/encoding/Base64";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 
 export type GitOperation = "info-refs" | "upload-pack" | "receive-pack";
 export type GitService = "git-upload-pack" | "git-receive-pack";
@@ -42,12 +45,8 @@ export const basicPassword = (authorization: string | undefined): string | undef
   if (!authorization) return undefined;
   const [scheme, encoded] = authorization.trim().split(/\s+/, 2);
   if (!scheme || scheme.toLowerCase() !== "basic" || !encoded) return undefined;
-  let decoded: string;
-  try {
-    decoded = atob(encoded);
-  } catch {
-    return undefined;
-  }
+  const decoded = Option.getOrUndefined(Result.getSuccess(Encoding.decodeString(encoded)));
+  if (decoded === undefined) return undefined;
   const colon = decoded.indexOf(":");
   if (colon === -1) return undefined;
   const password = decoded.slice(colon + 1);
@@ -81,16 +80,18 @@ export type PushDecision =
 /** Shown for an allowed ref of a push that is refused as a whole. */
 export const SIBLING_REJECTED = "push refused: another ref in this push is not allowed";
 
+/** The body git sends before a push it will send in chunks. */
+export const isPushProbe = (body: Uint8Array): boolean =>
+  body.byteLength === PktLine.FLUSH.length && new TextDecoder().decode(body) === PktLine.FLUSH;
+
 /** Inspect a (decompressed) receive-pack body against the session branch. */
 export const decidePush = (body: Uint8Array, branch: string, maxBytes: number): PushDecision => {
-  let parsed: PktLine.ReceivePackRequest;
-  try {
-    parsed = PktLine.parseReceivePackRequest(body);
-  } catch (error) {
+  const parsed = PktLine.parseReceivePackRequest(body);
+  if (Result.isFailure(parsed)) {
     if (body.byteLength > maxBytes) return { ok: false, reason: tooLarge(maxBytes) };
-    return { ok: false, reason: `malformed push: ${error instanceof Error ? error.message : String(error)}` };
+    return { ok: false, reason: `malformed push: ${parsed.failure.message}` };
   }
-  const { updates, capabilities } = parsed;
+  const { updates, capabilities } = parsed.success;
   if (body.byteLength > maxBytes) {
     const reason = tooLarge(maxBytes);
     return { ok: false, reason, request: { capabilities, refs: updates.map(({ ref }) => ({ ref, rejection: reason })) } };

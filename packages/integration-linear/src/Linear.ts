@@ -1,4 +1,4 @@
-import { Crypto, IntegrationError, TenantTokens, TriggerAllowlist } from "@sortie/core";
+import { Crypto, IntegrationError, sessionKey, TenantTokens, TriggerAllowlist } from "@sortie/core";
 import type {
   HandoffResult,
   InboundEvent,
@@ -175,13 +175,14 @@ export const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSe
     // `Link` is on the session; the last TurnCompleted already carried the answer.
     case "Link":
     case "Completed":
+    case "McpCall":
       return undefined;
   }
 };
 
-/** A UUID v4 that is always the same for the same event. */
-const activityId = (event: SessionEvent) =>
-  Crypto.sha256Hex(`${event.sessionKey}\n${event.seq}\n${event.at}`).pipe(
+/** A UUID v4 that is always the same for the same name. */
+const uuidOf = (name: string) =>
+  Crypto.sha256Hex(name).pipe(
     Effect.map((hex) =>
       [hex.slice(0, 8), hex.slice(8, 12), `4${hex.slice(13, 16)}`, `a${hex.slice(17, 20)}`, hex.slice(20, 32)].join("-"),
     ),
@@ -200,13 +201,12 @@ const IssueLabelsResult = Schema.Struct({
 const withLabelAgent = (event: SessionStarted, labels: ReadonlyArray<string>): SessionStarted => {
   const agents = labelAgents(labels);
   const [agent] = agents;
-  const hints = { ...event.hints, ...(labels.length === 0 ? {} : { labels }) };
-  if (agent === undefined) return { ...event, hints };
-  if (agents.length > 1) return { ...event, hints: { ...hints, agent: ambiguousLabels(agents) } };
+  if (agent === undefined) return event;
+  if (agents.length > 1) return { ...event, hints: { ...event.hints, agent: ambiguousLabels(agents) } };
   const directive = event.meta["directive"];
   const body =
     event.hints.agent === undefined || event.hints.agent === agent || directive === undefined ? event.task.body : directive;
-  return { ...event, task: { ...event.task, body }, hints: { ...hints, agent } };
+  return { ...event, task: { ...event.task, body }, hints: { ...event.hints, agent } };
 };
 
 const ViewerResult = Schema.Struct({
@@ -236,6 +236,16 @@ export const layerLinear = (
 
       const createActivity = (tenantId: string, input: ActivityInput) =>
         mutate(tenantId, "agentActivityCreate", AGENT_ACTIVITY_CREATE, { input });
+
+      /** An earlier attempt got through. */
+      const unlessRepeated = <A>(effect: Effect.Effect<A, IntegrationError>): Effect.Effect<void, IntegrationError> =>
+        effect.pipe(
+          Effect.asVoid,
+          Effect.catchIf(
+            (error) => error.retryable === false && /already exists|duplicate/i.test(error.message),
+            () => Effect.void,
+          ),
+        );
 
       const reporter = (context: ReporterContext): Reporter => {
         const post = (content: ActivityContent, extra?: Omit<ActivityInput, "agentSessionId" | "content">) =>
@@ -277,16 +287,10 @@ export const layerLinear = (
           const activity = activityOf(event.body);
           if (activity === undefined) return;
           yield* createActivity(context.tenantId, {
-            id: yield* activityId(event),
+            id: yield* uuidOf(`${event.sessionKey}\n${event.seq}\n${event.at}`),
             agentSessionId: context.externalSessionId,
             ...activity,
-          }).pipe(
-            // An earlier attempt got through.
-            Effect.catchIf(
-              (error) => error.retryable === false && /already exists|duplicate/i.test(error.message),
-              () => Effect.void,
-            ),
-          );
+          }).pipe(unlessRepeated);
         });
 
       /**
@@ -402,10 +406,16 @@ export const layerLinear = (
         deliveryId: (request) => request.headers.get("linear-delivery") ?? undefined,
         enrich: withIssueLabels,
         acknowledge: (event) =>
-          createActivity(event.tenantId, {
-            agentSessionId: event.externalSessionId,
-            content: { type: "thought", body: ACKNOWLEDGE_TEXT },
-          }).pipe(
+          // The edge repeats it when the event could not be queued.
+          uuidOf(`acknowledge\n${sessionKey(event)}`).pipe(
+            Effect.flatMap((id) =>
+              createActivity(event.tenantId, {
+                id,
+                agentSessionId: event.externalSessionId,
+                content: { type: "thought", body: ACKNOWLEDGE_TEXT },
+              }),
+            ),
+            unlessRepeated,
             Effect.timeout(ACKNOWLEDGE_TIMEOUT),
             Effect.catchTag("TimeoutError", () =>
               Effect.fail(new IntegrationError({ integration: SOURCE, message: "acknowledge timed out", retryable: true })),

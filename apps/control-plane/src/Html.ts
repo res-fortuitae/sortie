@@ -24,8 +24,7 @@ const render = (value: Interpolation): string => {
   if (value === undefined || value === null || value === false) return "";
   if (typeof value === "number") return String(value);
   if (typeof value === "string") return escape(value);
-  if (Array.isArray(value)) return value.map((v: SafeHtml) => v.__html).join("");
-  return (value as SafeHtml).__html;
+  return "__html" in value ? value.__html : value.map((part) => part.__html).join("");
 };
 
 export const html = (strings: TemplateStringsArray, ...values: ReadonlyArray<Interpolation>): SafeHtml => {

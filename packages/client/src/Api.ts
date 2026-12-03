@@ -50,6 +50,9 @@ export const Metadata = Schema.Record(
   Schema.String.check(Schema.isMaxLength(1024)),
 ).check(Schema.isMaxProperties(32));
 
+/** Well over any deployment's own limit, which answers `depth_exceeded`. */
+export const MAX_REQUESTED_DEPTH = 1000;
+
 export const CreateSession = Schema.Struct({
   agent: text(64),
   prompt: text(200_000),
@@ -67,6 +70,8 @@ export const CreateSession = Schema.Struct({
   ),
   /** Credentials of this session only; sealed, deleted at its end, never echoed. */
   mcp: Schema.optionalKey(Schema.Record(McpServerName, SessionMcpCredential)),
+  /** Sessions between a person and this one: `x-sortie-depth` as the requester received it. Default 0. */
+  depth: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_REQUESTED_DEPTH }))),
 });
 export type CreateSession = typeof CreateSession.Type;
 
@@ -84,6 +89,8 @@ export const SendMessage = Schema.Struct({
   /** Repeats are dropped. */
   messageId: text(255),
   author: Schema.optionalKey(Requester),
+  /** As in `create`: a session's credentials are deleted when it ends, so a follow-up brings new ones. */
+  mcp: Schema.optionalKey(Schema.Record(McpServerName, SessionMcpCredential)),
 });
 export type SendMessage = typeof SendMessage.Type;
 
@@ -167,6 +174,7 @@ export class SessionsGroup extends HttpApiGroup.make("sessions")
         Wire.RepositoryNotAllowed,
         Wire.CallbackNotAllowed,
         Wire.McpServerNotAllowed,
+        Wire.DepthExceeded,
         Wire.KeyReused,
         Wire.RequestInProgress,
         Wire.ConcurrencyLimit,
@@ -180,6 +188,7 @@ export class SessionsGroup extends HttpApiGroup.make("sessions")
         Wire.RequesterNotAllowed,
         Wire.SessionNotFound,
         Wire.SessionClosed,
+        Wire.McpServerNotAllowed,
         Wire.KeyReused,
         Wire.RequestInProgress,
         Wire.ConcurrencyLimit,

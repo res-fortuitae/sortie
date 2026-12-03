@@ -92,11 +92,17 @@ export const HandoffResult = Schema.Struct({
 });
 export type HandoffResult = typeof HandoffResult.Type;
 
+/** What the MCP proxy did with a tool call. */
+export const McpDecision = Schema.Literals(["allowed", "denied"]);
+export type McpDecision = typeof McpDecision.Type;
+
 /** The payload of one outbound event. */
 export const SessionEventBody = Schema.TaggedUnion({
   Thought: { text: Schema.String, ephemeral: Schema.Boolean },
   Action: { tool: Schema.String, parameter: Schema.String, result: Schema.optionalKey(Schema.String) },
   Message: { text: Schema.String },
+  /** Audit: one `tools/call` at the MCP proxy. Never its arguments or result. */
+  McpCall: { server: Schema.String, tool: Schema.String, decision: McpDecision },
   Warning: { text: Schema.String },
   Link: { label: Schema.String, url: Schema.String },
   AuthRequired: {
@@ -132,6 +138,7 @@ export const SESSION_EVENT_TYPE = {
   Thought: "thought",
   Action: "action",
   Message: "message",
+  McpCall: "mcp_call",
   Warning: "warning",
   Link: "link",
   AuthRequired: "auth_required",
@@ -149,4 +156,4 @@ export const isTerminalEvent = (body: SessionEventBody): boolean => TERMINAL.has
 /** Delivery class: progress may be dropped, everything that changes state may not. */
 export type DeliveryClass = "required" | "best_effort";
 export const deliveryClass = (body: SessionEventBody): DeliveryClass =>
-  body._tag === "Thought" || body._tag === "Action" ? "best_effort" : "required";
+  body._tag === "Thought" || body._tag === "Action" || body._tag === "McpCall" ? "best_effort" : "required";

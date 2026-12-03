@@ -25,7 +25,7 @@ test("messages, edits and threads", async () => {
   expect((await post("/api/chat.update", { channel: "C1", ts: root.body["ts"], text: "x" })).body["error"]).toBe("cant_update_message");
   expect(await get(`/api/conversations.replies?channel=C1&ts=${root.body["ts"]}`)).toMatchObject({
     ok: true,
-    messages: [{ user: "U1", text: "broken" }, { bot_id: "B_FAKE", text: "done" }],
+    messages: [{ user: "U1", text: "broken" }, { bot_id: "BFAKE", text: "done" }],
   });
 });
 

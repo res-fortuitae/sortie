@@ -9,7 +9,8 @@
  * each Durable Object still implements its interface.
  */
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { tenantKey } from "@sortie/core";
+import { type SessionKey, tenantKey } from "@sortie/core";
+import type { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Effect from "effect/Effect";
 import type { SessionRpc, TenantRpc } from "./Rpc.ts";
 import type TenantDO from "./TenantDO.ts";
@@ -17,7 +18,7 @@ import type { TenantLookup } from "./Tokens.ts";
 
 /** A Durable Object's method shape as seen through a stub. */
 export type RpcOf<Shape> = {
-  readonly [K in keyof Shape]: Shape[K] extends (...args: infer A) => Effect.Effect<infer R, infer E, any>
+  readonly [K in keyof Shape]: Shape[K] extends (...args: infer A) => Effect.Effect<infer R, infer E, infer _>
     ? (...args: A) => Effect.Effect<R, E>
     : never;
 };
@@ -48,7 +49,10 @@ export const tenantLookup =
 /** Generic so `SessionDO.ts` can use it without importing itself. */
 export const sessionLookup =
   <Shape extends SessionRpcLike>(namespace: Cloudflare.DurableObject<Shape>) =>
-  (key: string): SessionRpc =>
+  (key: SessionKey): SessionRpc =>
+    // The object implements `SessionRpc` (`EngineRpc.ts`); its type is circular here.
     stub(namespace, key) as SessionRpc;
 
-type SessionRpcLike = { readonly [K in keyof SessionRpc]: (...args: Parameters<SessionRpc[K]>) => Effect.Effect<unknown, unknown, any> };
+type SessionRpcLike = {
+  readonly [K in keyof SessionRpc]: (...args: Parameters<SessionRpc[K]>) => Effect.Effect<unknown, unknown, RuntimeContext>;
+};

@@ -46,6 +46,7 @@ export const sessionRpc = (overrides: Partial<SessionRpc>): SessionRpc => ({
   status: unused,
   events: unused,
   authorize: unused,
+  audit: unused,
   sweep: unused,
   ...overrides,
 });

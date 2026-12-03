@@ -21,6 +21,7 @@ export const PublicEvent = Schema.Union([
   envelope("thought", Struct.omit(body.Thought.fields, ["_tag"])),
   envelope("action", Struct.omit(body.Action.fields, ["_tag"])),
   envelope("message", Struct.omit(body.Message.fields, ["_tag"])),
+  envelope("mcp_call", Struct.omit(body.McpCall.fields, ["_tag"])),
   envelope("warning", Struct.omit(body.Warning.fields, ["_tag"])),
   envelope("link", Struct.omit(body.Link.fields, ["_tag"])),
   envelope("auth_required", Struct.omit(body.AuthRequired.fields, ["_tag"])),

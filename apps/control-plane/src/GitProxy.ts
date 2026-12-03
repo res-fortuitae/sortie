@@ -9,9 +9,10 @@
  * token — the requester's user token if they linked GitHub, otherwise a
  * repo-scoped installation token — and streams the answer back.
  */
-import { Limits } from "@sortie/core";
+import { Limits, SessionKey } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
 import * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import {
@@ -19,19 +20,21 @@ import {
   basicPassword,
   decidePush,
   gitService,
+  isPushProbe,
   parseGitRoute,
   pushRejection,
   rejectionBody,
   sameRepo,
   upstreamGitHeaders,
 } from "./GitPolicy.ts";
-import type { SessionRpc, TenantRpc } from "./Rpc.ts";
+import type { SessionLookup, TenantRpc } from "./Rpc.ts";
 import { githubUserToken, type TenantLookup } from "./Tokens.ts";
 import { gunzip, readBody, requestHeaders, requestUrl, forward } from "./Upstream.ts";
 
 export interface GitProxyDeps {
-  readonly sessions: (key: string) => SessionRpc;
+  readonly sessions: SessionLookup;
   readonly tenants: TenantLookup;
+  readonly http: HttpClient.HttpClient;
   readonly github: GitHub["Service"];
 }
 
@@ -59,26 +62,29 @@ export const handleGit = (deps: GitProxyDeps, request: HttpServerRequest) =>
     if (!route) return text(404, "not a git route\n");
     const service = gitService(route, url.searchParams);
     if (!service) return text(400, "unsupported git service (smart HTTP only)\n");
-    const isPost = route.operation !== "info-refs";
-    if (isPost !== (request.method === "POST")) return text(405, "method not allowed\n");
+    const method = route.operation === "info-refs" ? "GET" : "POST";
+    if (request.method !== method) return text(405, "method not allowed\n");
 
     const token = basicPassword(request.headers["authorization"]);
     if (!token) return unauthorized();
-    const grant = yield* deps.sessions(route.sessionKey).authorize(token);
+    const grant = yield* deps.sessions(SessionKey.make(route.sessionKey)).authorize(token);
     if (!grant) return unauthorized();
     if (!sameRepo(route, grant.repo)) {
       return text(403, rejectionBody(`this session may only access ${grant.repo.owner}/${grant.repo.name}`));
     }
 
     const headers = requestHeaders(request);
-    let body: Uint8Array | undefined;
-    if (isPost) {
-      const read = yield* readBody(request, Limits.maxPushBytes).pipe(Effect.result);
-      if (read._tag === "Failure") return text(413, rejectionBody("request body too large"));
-      body = read.success;
+    const read = yield* Effect.result(method === "POST" ? readBody(request, Limits.maxPushBytes) : Effect.succeed(undefined));
+    if (read._tag === "Failure") return text(413, rejectionBody("request body too large"));
+    const body = read.success;
+    if (body !== undefined) {
       if (service === "git-receive-pack") {
         if (!grant.push) return text(403, rejectionBody(`agent ${grant.agent} may not push`));
-        const inspected = headers.get("content-encoding")?.toLowerCase() === "gzip" ? yield* gunzip(body) : body;
+        const inspected = headers.get("content-encoding")?.toLowerCase() === "gzip" ? yield* gunzip(body.slice(), Limits.maxPushBytes) : body;
+        // Before a large push git asks whether it may: a lone flush, nothing to inspect.
+        if (isPushProbe(inspected)) {
+          return HttpServerResponse.empty({ status: 200, headers: { "cache-control": "no-store" } });
+        }
         const decision = decidePush(inspected, grant.branch, Limits.maxPushBytes);
         if (!decision.ok) {
           yield* Effect.logWarning(`git push rejected for ${route.sessionKey}: ${decision.reason}`);
@@ -95,10 +101,11 @@ export const handleGit = (deps: GitProxyDeps, request: HttpServerRequest) =>
     const tenant = deps.tenants(grant.source, grant.tenantId);
     const realToken = yield* upstreamToken(deps, tenant, grant.requesterId, grant.repo);
     const upstreamUrl = `${deps.github.gitRemote(grant.repo)}/${route.suffix}${url.search}`;
-    return yield* forward(upstreamUrl, {
-      method: request.method,
+    return yield* forward(deps.http, {
+      method,
+      url: upstreamUrl,
       headers: upstreamGitHeaders(headers, basicAuthorization("x-access-token", realToken)),
-      ...(body ? { body: body as BodyInit } : {}),
+      body,
     });
   }).pipe(
     Effect.catchCause((cause) =>

@@ -11,7 +11,7 @@
  * Saving a credential for a session that waits on one (`sessionKey` claim)
  * resumes it.
  */
-import type { Integrations, Settings } from "@sortie/core";
+import { type Integrations, SessionKey, type Settings } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -21,7 +21,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { html, page, raw, type SafeHtml } from "./Html.ts";
 import * as Links from "./Links.ts";
-import type { SessionRpc, TenantRpc } from "./Rpc.ts";
+import type { SessionLookup, TenantRpc } from "./Rpc.ts";
 import type { TenantLookup } from "./Tokens.ts";
 import { requestUrl } from "./Upstream.ts";
 
@@ -29,7 +29,7 @@ export interface PagesDeps {
   readonly settings: Settings;
   readonly integrations: Integrations["Service"];
   readonly tenants: TenantLookup;
-  readonly sessions: (key: string) => SessionRpc;
+  readonly sessions: SessionLookup;
   readonly github: GitHub["Service"];
 }
 
@@ -70,7 +70,7 @@ export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
   const resumeIfWaiting = (sessionKey: string | undefined) =>
     sessionKey
       ? deps
-          .sessions(sessionKey)
+          .sessions(SessionKey.make(sessionKey))
           .resume()
           .pipe(Effect.catchCause((cause) => Effect.logWarning("resume failed", cause)))
       : Effect.void;

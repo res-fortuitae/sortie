@@ -3,6 +3,7 @@ import {
   AgentNotFound,
   ApiCaller,
   CallbackNotAllowed,
+  DepthExceeded,
   type CreateSession,
   isTerminalStatus,
   KeyReused,
@@ -11,6 +12,7 @@ import {
   RequesterNotAllowed,
   RequestInProgress,
   SessionAccepted,
+  type SendMessage,
   SessionId,
   SortieApi,
   toPublicEvent,
@@ -74,7 +76,7 @@ const canonicalJson = (value: unknown): string =>
 const hashOf = (value: unknown) => Crypto.sha256Hex(canonicalJson(value));
 
 /** Without the bearers: a retry may carry a newly minted one. */
-const createHash = ({ mcp, ...rest }: CreateSession) =>
+const requestHash = ({ mcp, ...rest }: CreateSession | SendMessage) =>
   hashOf({ ...rest, mcp: Object.entries(mcp ?? {}).map(([name, { url }]) => [name, url ?? null]).sort() });
 
 const titleOf = (prompt: string): string => {
@@ -94,6 +96,7 @@ const toSessionStarted = (payload: CreateSession, sessionId: string, requester: 
   },
   meta: payload.callback === undefined ? {} : encodeCallback(payload.callback),
   ...(payload.metadata === undefined ? {} : { metadata: payload.metadata }),
+  depth: payload.depth ?? 0,
 });
 
 const replayedHeader = (replayed: boolean) => (replayed ? { "idempotent-replayed": "true" as const } : {});
@@ -179,6 +182,17 @@ const makeChecks = Effect.gen(function* () {
           );
     },
 
+    depth: (depth = 0) =>
+      depth > settings.maxDepth
+        ? Effect.fail(
+            new DepthExceeded({
+              depth,
+              maxDepth: settings.maxDepth,
+              message: `Sessions may be requested at most ${settings.maxDepth} deep.`,
+            }),
+          )
+        : Effect.void,
+
     /** Only servers the agent has, whose credential is meant to come with the session. */
     mcp: (bundle: AgentBundle, server: string, credential: SessionMcpCredential) =>
       Effect.gen(function* () {
@@ -220,7 +234,8 @@ export const layerSessionHandlers = HttpApiBuilder.group(
         const requester = yield* checks.requester(payload.requester);
         const bundle = yield* checks.agent(payload.agent);
         yield* checks.callback(payload.callback);
-        const credentials: ReadonlyArray<readonly [string, SessionMcpCredential]> = Object.entries(payload.mcp ?? {});
+        yield* checks.depth(payload.depth);
+        const credentials = Object.entries(payload.mcp ?? {});
         yield* Effect.forEach(credentials, ([server, credential]) => checks.mcp(bundle, server, credential));
         const key = sessionKey(refOf(sessionId));
         const forget = Effect.ignore(vault.removeSession(key));
@@ -231,17 +246,32 @@ export const layerSessionHandlers = HttpApiBuilder.group(
           .create({ sessionKey: key, agent: bundle.spec.name, event: toSessionStarted(payload, sessionId, requester) })
           .pipe(
             // Refused: there is no session to end. `Unavailable` may still have started one.
+            Effect.tapErrorTag("unknown_agent", () => forget),
             Effect.tapErrorTag("repository_not_allowed", () => forget),
             Effect.tapErrorTag("concurrency_limit", () => forget),
           );
         return { sessionId, status, agent: bundle.spec.name, url: `/v1/sessions/${sessionId}` };
       });
 
+    const message = (sessionId: SessionId, payload: SendMessage, author: Requester) =>
+      Effect.gen(function* () {
+        const ref = gatewayRef(sessionId);
+        const credentials = payload.mcp ?? {};
+        if (Object.keys(credentials).length > 0) {
+          const { agent } = yield* gateway.status(ref);
+          const bundle = yield* checks.agent(agent).pipe(
+            Effect.mapError(() => new McpServerNotAllowed({ server: "", message: "The session's agent no longer exists." })),
+          );
+          yield* Effect.forEach(Object.entries(credentials), ([server, credential]) => checks.mcp(bundle, server, credential));
+        }
+        return yield* gateway.message({ ...ref, author, text: payload.text, messageId: payload.messageId, credentials });
+      });
+
     return handlers.handleAll({
       create: ({ headers, payload }) =>
         Effect.gen(function* () {
           const key = headers["idempotency-key"];
-          const bodyHash = yield* createHash(payload);
+          const bodyHash = yield* requestHash(payload);
           // Recorded on its own first: a create that died half way is resumed, not repeated.
           const assigned = yield* once({
             scope: "http:session-id",
@@ -266,14 +296,9 @@ export const layerSessionHandlers = HttpApiBuilder.group(
           const { value, replayed } = yield* once({
             scope: `http:message:${params.id}`,
             key: payload.messageId,
-            bodyHash: yield* hashOf(payload),
+            bodyHash: yield* requestHash(payload),
             result: MessageAccepted,
-            work: gateway.message({
-              ...gatewayRef(params.id),
-              author,
-              text: payload.text,
-              messageId: payload.messageId,
-            }),
+            work: message(params.id, payload, author),
           });
           return HttpApiSchema.withHeaders({ body: value, headers: replayedHeader(replayed) });
         }),

@@ -10,9 +10,9 @@
  */
 import { IntegrationError, tenantKey, TenantTokens } from "@sortie/core";
 import type { InstallFlow, OAuthGrant } from "@sortie/core";
-import type { GitHub } from "@sortie/github";
-import * as Cause from "effect/Cause";
+import type { GitHub, GitHubError } from "@sortie/github";
 import * as Clock from "effect/Clock";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { TenantRpc } from "./Rpc.ts";
@@ -107,9 +107,7 @@ export const layerTenantTokens = (
   installFor: (source: string) => InstallFlow | undefined,
 ): Layer.Layer<TenantTokens> => Layer.succeed(TenantTokens, makeTenantTokens(tenants, installFor));
 
-export class GitHubUserNotLinked extends Error {
-  readonly _tag = "GitHubUserNotLinked";
-}
+export class GitHubUserNotLinked extends Data.TaggedError("GitHubUserNotLinked")<{ readonly userId: string }> {}
 
 /**
  * A valid user-to-server GitHub token for `userId`, or `undefined` when the
@@ -120,22 +118,20 @@ export const githubUserToken = (
   github: GitHub["Service"],
   userId: string,
 ): Effect.Effect<string | undefined> =>
-  freshAccessToken<unknown>({
+  freshAccessToken<GitHubUserNotLinked | GitHubError>({
     tenant,
     subject: `github:${userId}`,
     read: tenant.getGitHub(userId).pipe(Effect.map((link) => link?.grant ?? null)),
     refresh: (refreshToken) => github.refreshUserToken(refreshToken),
     save: (grant) => tenant.saveGitHubGrant(userId, grant),
-    missing: () => new GitHubUserNotLinked(userId),
+    missing: () => new GitHubUserNotLinked({ userId }),
   }).pipe(
     Effect.map((token): string | undefined => token),
-    Effect.catchCause((cause) => {
-      // Not linked is the normal bot path (hit on every git request): no noise.
-      const notLinked = Cause.squash(cause) instanceof GitHubUserNotLinked;
-      return (
-        notLinked
-          ? Effect.logDebug(`GitHub not linked for ${userId}; using the app`)
-          : Effect.logWarning(`GitHub user token unavailable for ${userId}`, cause)
-      ).pipe(Effect.as(undefined));
-    }),
+    // Not linked is the normal bot path (hit on every git request): no noise.
+    Effect.catchTag("GitHubUserNotLinked", () =>
+      Effect.logDebug(`GitHub not linked for ${userId}; using the app`).pipe(Effect.as(undefined)),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning(`GitHub user token unavailable for ${userId}`, cause).pipe(Effect.as(undefined)),
+    ),
   );

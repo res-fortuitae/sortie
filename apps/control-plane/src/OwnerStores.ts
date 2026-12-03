@@ -16,6 +16,7 @@ import {
   type DurableStore,
   type Settings,
 } from "@sortie/core";
+import { makePendingStarts, PendingStarts } from "./PendingStarts.ts";
 import { makeSandboxLedger, makeSessionSlots } from "@sortie/session";
 import * as Layer from "effect/Layer";
 import { storeOver } from "./Kv.ts";
@@ -27,7 +28,7 @@ export const OWNER = { source: "sortie", tenantId: "owner" } as const;
 export const ownerStore = (tenants: TenantLookup): DurableStore.DurableStore =>
   storeOver(tenants(OWNER.source, OWNER.tenantId));
 
-export type OwnerStores = CredentialVault | CredentialCooldowns | IdempotencyStore | SandboxLedger | SessionSlots;
+export type OwnerStores = CredentialVault | CredentialCooldowns | IdempotencyStore | SandboxLedger | SessionSlots | PendingStarts;
 
 export const layerOwnerStores = (
   settings: Pick<Settings, "encryptionKey" | "claude" | "mcp">,
@@ -44,6 +45,7 @@ export const layerOwnerStores = (
     ),
     Layer.succeed(CredentialCooldowns, makeCredentialCooldowns(store)),
     Layer.succeed(IdempotencyStore, makeIdempotencyStore(store)),
+    Layer.succeed(PendingStarts, makePendingStarts(store)),
     Layer.succeed(SandboxLedger, makeSandboxLedger(store)),
     Layer.succeed(SessionSlots, makeSessionSlots(store, Limits.maxConcurrentSessionsPerTenant)),
   );

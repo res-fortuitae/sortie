@@ -13,6 +13,7 @@ import type {
   AgentBundle,
   ControlCommand,
   HandoffResult,
+  McpDecision,
   PullRequestRef,
   RepoRef,
   RunnerEvent,
@@ -124,12 +125,14 @@ export const create = ({ key, event, bundle, repo, limits, origin }: NewSession,
     origin,
     meta: event.meta,
     metadata: event.metadata ?? {},
+    depth: event.depth ?? 0,
     agent: bundle.spec.name,
     environment: bundle.spec.environment,
     auth: bundle.spec.auth,
     push: bundle.spec.git.push,
     openPullRequest: bundle.spec.git.openPullRequest,
     handoffs: bundle.spec.handoffs,
+    mcp: bundle.spec.mcp,
     repo,
     branch: branchName(event.task, event.externalSessionId),
     limits,
@@ -141,7 +144,7 @@ export const create = ({ key, event, bundle, repo, limits, origin }: NewSession,
     tokenHash: null,
     prompts: [],
     nextAgent: null,
-    messageIds: [],
+    messageIds: event.messageId === undefined ? [] : [event.messageId],
     openPrompts: [],
     turnStartedAt: null,
     finishing: null,
@@ -197,6 +200,7 @@ export const switchAgent = (state: SessionState, bundle: AgentBundle, limits: Ef
     push: bundle.spec.git.push,
     openPullRequest: bundle.spec.git.openPullRequest,
     handoffs: bundle.spec.handoffs,
+    mcp: bundle.spec.mcp,
     limits,
     nextAgent: null,
   });
@@ -374,10 +378,18 @@ const deliverPrompts = (state: SessionState, now: number): SessionState => {
 export const isDuplicateMessage = (record: SessionRecord, messageId: string | undefined): boolean =>
   messageId !== undefined && record.messageIds.includes(messageId);
 
-/** A follow-up; `handTo` switches agents, which needs a new VM. */
+export interface FollowUp {
+  readonly text: string;
+  readonly messageId?: string | undefined;
+  /** Switches agents, which needs a new VM. */
+  readonly handTo?: SessionRecord["agent"] | undefined;
+  /** It brought credentials of its own, which the session owes deleting again. */
+  readonly credentials?: boolean;
+}
+
 export const prompt = (
   state: SessionState,
-  message: { readonly text: string; readonly messageId?: string | undefined; readonly handTo?: SessionRecord["agent"] | undefined },
+  message: FollowUp,
   now: number,
 ): SessionState => {
   if (isDuplicateMessage(state.record, message.messageId)) return state;
@@ -389,6 +401,7 @@ export const prompt = (
         : [...record.messageIds, message.messageId].slice(-MAX_MESSAGE_IDS),
     prompts: [...record.prompts, clamp(message.text, MAX_PROMPT_CHARS)],
     nextAgent: message.handTo ?? record.nextAgent,
+    credentialsHeld: record.credentialsHeld || message.credentials === true,
     updatedAt: now,
   });
   if (TERMINAL.has(record.status)) return requeue(queued, now);
@@ -855,6 +868,21 @@ export const revive = (state: SessionState, now: number): SessionState => {
   const lacking = record.error?.code === "needs_credentials" || record.error?.code === "claude_auth_expired";
   return record.status === "failed" && lacking ? requeue(state, now) : state;
 };
+
+export interface McpCall {
+  readonly server: string;
+  readonly tool: string;
+  readonly decision: McpDecision;
+}
+
+/** For the event log; a session without a VM has nobody calling. */
+export const mcpCalled = (state: SessionState, calls: ReadonlyArray<McpCall>): SessionState =>
+  LIVE.has(state.record.status)
+    ? calls.reduce(
+        (acc, { server, tool, decision }) => emit(acc, { _tag: "McpCall", server, tool: clamp(tool, 128), decision }),
+        state,
+      )
+    : state;
 
 /** Told once per session. */
 export const warnExpiry = (state: SessionState, text: string): SessionState =>

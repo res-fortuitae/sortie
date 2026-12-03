@@ -17,7 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
-import { layerMcpProxy, McpProxy, McpSessionAuthorizer, McpSessionRefused, type McpGrant, type McpProxyOptions } from "../src/index.ts";
+import { layerMcpProxy, McpAudit, type McpAuditEntry, McpProxy, McpSessionAuthorizer, McpSessionRefused, type McpGrant, type McpProxyOptions } from "../src/index.ts";
 
 export const LINEAR_SECRET = "lin_secret_0123456789abcdef";
 export const SESSION_SECRET = "board-session-secret-9876543210";
@@ -73,6 +73,7 @@ export interface Harness {
   readonly reply: (path: string, init?: RequestInit) => Effect.Effect<Reply>;
   readonly requests: ReadonlyArray<Captured>;
   readonly logs: ReadonlyArray<string>;
+  readonly audited: ReadonlyArray<McpAuditEntry>;
 }
 
 const bodyText = (request: HttpClientRequest.HttpClientRequest): string =>
@@ -128,7 +129,9 @@ export const run = <A, E>(
       );
     }),
   );
+  const audited: Array<McpAuditEntry> = [];
   const dependencies = Layer.mergeAll(
+    Layer.succeed(McpAudit, { record: (_key, entries) => Effect.sync(() => void audited.push(...entries)) }),
     Layer.succeed(HttpClient.HttpClient, client),
     layerMcpServers(config.specs ?? specs),
     layerCredentialVaultMemory({ bootstrapMcpSecrets: { linear: Redacted.make(LINEAR_SECRET) } }),
@@ -155,6 +158,7 @@ export const run = <A, E>(
         ),
       requests,
       logs,
+      audited,
     });
   }).pipe(Effect.provide(layer), Effect.provide(Logger.layer([logger])), Effect.provide(TestClock.layer()), Effect.runPromise);
 };

@@ -37,6 +37,7 @@ import {
   SessionErrorInfo,
   type SessionErrorCode,
   type SessionEvent,
+  type SessionMcpCredential,
   sessionKey,
   SessionKey,
   SessionOutcome,
@@ -59,7 +60,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { autoStopSeconds, backoff, effectiveLimits, Timing } from "./Limits.ts";
 import * as Machine from "./Machine.ts";
-import { buildStartRequest, isBranchName, normalizeRepository, pullRequestBody, pullRequestTitle } from "./Prompt.ts";
+import {
+  branchName,
+  buildStartRequest,
+  followUpText,
+  isBranchName,
+  normalizeRepository,
+  pullRequestBody,
+  pullRequestTitle,
+} from "./Prompt.ts";
 import {
   DIGESTS,
   INPUT,
@@ -69,6 +78,7 @@ import {
   type SessionRecord,
   type SessionState,
   SessionStatus,
+  TERMINAL,
   TOKEN,
 } from "./Record.ts";
 import {
@@ -109,6 +119,8 @@ export const SessionView = Schema.Struct({
   /** The VM waits for a follow-up. */
   lingering: Schema.Boolean,
   metadata: Schema.Record(Schema.String, Schema.String),
+  /** The integration's own, for the integration alone. */
+  meta: Schema.Record(Schema.String, Schema.String),
   /** Events the receiver never took. */
   undelivered: Schema.Int,
   /** The receiver wants nothing more. */
@@ -128,7 +140,13 @@ export interface SessionGrant {
   readonly push: boolean;
   readonly costUsd: number;
   readonly maxBudgetUsd: number;
+  /** MCP servers of the agent, with its own narrowing. */
+  readonly mcp: SessionRecord["mcp"];
+  readonly depth: number;
 }
+
+/** Per-session MCP credentials by server name. */
+export type SessionCredentials = Readonly<Record<string, SessionMcpCredential>>;
 
 export type StartResult =
   | { readonly _tag: "Accepted"; readonly replayed: boolean; readonly session: SessionView }
@@ -150,13 +168,15 @@ export interface EventPage {
 
 export type UserPrompted = Extract<InboundEvent, { _tag: "UserPrompted" }>;
 
-type Op<A> = Effect.Effect<A, DurableStore.StoreError>;
+type StoreError = DurableStore.StoreError;
+type Op<A> = Effect.Effect<A, StoreError>;
 
 export class SessionEngine extends Context.Service<
   SessionEngine,
   {
     readonly start: (event: SessionStarted, origin: string) => Op<StartResult>;
-    readonly prompt: (event: UserPrompted) => Op<PromptResult>;
+    /** `credentials` replace the session's: those of an earlier run were deleted at its end. */
+    readonly prompt: (event: UserPrompted, credentials?: SessionCredentials) => Op<PromptResult>;
     readonly stop: Op<SessionView | null>;
     /** A credential was added: try again if that is what the session lacked. */
     readonly resume: Op<SessionView | null>;
@@ -164,6 +184,8 @@ export class SessionEngine extends Context.Service<
     /** Events with `seq > after`, oldest first; `null`: no such session. */
     readonly events: (after: number, limit: number) => Op<EventPage | null>;
     readonly authorize: (token: string) => Op<SessionGrant | null>;
+    /** Record tool calls the MCP proxy decided on. */
+    readonly audit: (calls: ReadonlyArray<Machine.McpCall>) => Op<void>;
     /** The runner's socket is open: resend what it has not acknowledged. */
     readonly connected: Op<void>;
     /** One text frame. Fails only when it could not be persisted; then it is not acknowledged. */
@@ -233,6 +255,8 @@ const make = Effect.gen(function* () {
   const background = yield* Background;
 
   const lock = yield* Semaphore.make(1);
+  /** Deleting the session's credentials never overtakes a message that brings new ones. */
+  const credentialLock = yield* Semaphore.make(1);
   const lanes = {
     sandbox: yield* Semaphore.make(1),
     pull: yield* Semaphore.make(1),
@@ -350,6 +374,7 @@ const make = Effect.gen(function* () {
         vmDeleted: record.vm === null && record.deletions.length === 0,
         lingering: record.status === "running" && record.openPrompts.length === 0,
         metadata: record.metadata,
+        meta: record.meta,
         undelivered: delivery.abandoned,
         receiverGone: delivery.closed,
       };
@@ -661,7 +686,7 @@ const make = Effect.gen(function* () {
       return yield* confirmed._tag === "Failure" ? again : commit((s) => Machine.deletionVerified(s, sandboxId));
     });
 
-  const cleanup = (effect: Effect.Effect<void, DurableStore.StoreError>, done: (state: SessionState) => SessionState) =>
+  const cleanup = (effect: Effect.Effect<void, StoreError>, done: (state: SessionState) => SessionState) =>
     effect.pipe(
       Effect.timeoutOrElse({
         duration: "10 seconds",
@@ -673,7 +698,7 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const perform = (record: SessionRecord, work: Machine.Work): Effect.Effect<unknown, DurableStore.StoreError> => {
+  const perform = (record: SessionRecord, work: Machine.Work): Effect.Effect<unknown, StoreError> => {
     switch (work.kind) {
       case "cooldown":
         return record.cooldownDue === null
@@ -716,7 +741,14 @@ const make = Effect.gen(function* () {
           Machine.slotHeld(s, false),
         );
       case "remove-credentials":
-        return cleanup(vault.removeSession(record.key), Machine.credentialsRemoved);
+        return credentialLock.withPermits(1)(
+          Effect.gen(function* () {
+            const state = yield* load;
+            // A message came meanwhile: the credentials may be its own.
+            if (state === null || !TERMINAL.has(state.record.status)) return null;
+            return yield* cleanup(vault.removeSession(record.key), Machine.credentialsRemoved);
+          }),
+        );
       case "forget":
         return Effect.gen(function* () {
           yield* Effect.logInfo(`session ${record.key}: forgotten`);
@@ -844,7 +876,7 @@ const make = Effect.gen(function* () {
 
   /** Run every lane; `wait`: after one already running. True when all of them ended normally. */
   const drive = (wait: boolean): Effect.Effect<boolean> => {
-    const run = (name: string, gate: Semaphore.Semaphore, lane: Effect.Effect<unknown, DurableStore.StoreError>) => {
+    const run = (name: string, gate: Semaphore.Semaphore, lane: Effect.Effect<unknown, StoreError>) => {
       const safe = lane.pipe(
         Effect.as(true),
         Effect.catchCause((cause) => Effect.logError(`session ${name} lane failed`, cause).pipe(Effect.as(false))),
@@ -883,21 +915,42 @@ const make = Effect.gen(function* () {
 
   // ── requests ──
 
+  /** A start of a session that exists: a redelivery, or a new request in the same thread. */
+  const startAgain = (existing: SessionState, event: SessionStarted): Op<StartResult> =>
+    Effect.gen(function* () {
+      const { messageId } = event;
+      const replayed = messageId === undefined || Machine.isDuplicateMessage(existing.record, messageId);
+      if (!replayed) {
+        // A refusal is told in the thread by the session itself.
+        yield* prompt({
+          _tag: "UserPrompted",
+          source: event.source,
+          tenantId: event.tenantId,
+          externalSessionId: event.externalSessionId,
+          author: event.requester,
+          body: followUpText(event.task),
+          messageId,
+          ...(event.hints.agent === undefined ? {} : { agent: event.hints.agent }),
+        });
+      }
+      return { _tag: "Accepted", replayed, session: yield* viewOf((yield* load) ?? existing) };
+    });
+
   const start = (event: SessionStarted, origin: string): Op<StartResult> =>
     Effect.gen(function* () {
+      const known = yield* load;
+      if (known !== null) return yield* startAgain(known, event);
       const bundle = yield* agents.get(event.hints.agent ?? agents.defaultAgent).pipe(Effect.result);
-      if (bundle._tag === "Failure") {
-        const existing = yield* load;
-        return existing === null
-          ? reject("unknown_agent", bundle.failure.message)
-          : { _tag: "Accepted", replayed: true, session: yield* viewOf(existing) };
-      }
+      if (bundle._tag === "Failure") return reject("unknown_agent", bundle.failure.message);
       const environment = environments.get(bundle.success.spec.environment);
       if (environment === undefined) {
         return reject("internal", `Agent "${bundle.success.spec.name}" names an unknown environment.`);
       }
       const repo = resolveRepository(bundle.success, environment, event.hints);
       if ("refused" in repo) return reject("repository_not_allowed", repo.refused);
+      if (repo.baseBranch === branchName(event.task, event.externalSessionId)) {
+        return reject("repository_not_allowed", `"${repo.baseBranch}" is the session's own branch; it cannot be its base.`);
+      }
       const created = yield* lock.withPermits(1)(
         Effect.gen(function* () {
           const existing = yield* load;
@@ -926,11 +979,12 @@ const make = Effect.gen(function* () {
           return { state, replayed: false };
         }),
       );
+      if (created.replayed) return yield* startAgain(created.state, event);
       yield* kick(created.state.record);
-      return { _tag: "Accepted", replayed: created.replayed, session: yield* viewOf(created.state) };
+      return { _tag: "Accepted", replayed: false, session: yield* viewOf(created.state) };
     });
 
-  const prompt = (event: UserPrompted): Op<PromptResult> =>
+  const prompt = (event: UserPrompted, credentials: SessionCredentials = {}): Op<PromptResult> =>
     Effect.gen(function* () {
       const current = yield* load;
       if (current === null) return { _tag: "UnknownSession" };
@@ -958,9 +1012,23 @@ const make = Effect.gen(function* () {
         if (refusal !== null) return yield* refuse("handoff_not_allowed", refusal);
       }
       const name = target?.spec.name;
-      const after = yield* commit((s, now) =>
-        Machine.prompt(s, { text: event.body, messageId: event.messageId, handTo: name }, now),
+      const given = replayed ? [] : Object.entries(credentials);
+      const take = commit((s, now) =>
+        Machine.prompt(
+          s,
+          { text: event.body, messageId: event.messageId, handTo: name, credentials: given.length > 0 },
+          now,
+        ),
       );
+      const after = yield* given.length === 0
+        ? take
+        : credentialLock.withPermits(1)(
+            Effect.forEach(
+              given,
+              ([server, credential]) => vault.setSessionMcp(current.record.key, server, credential),
+              { discard: true },
+            ).pipe(Effect.andThen(take)),
+          );
       return after === null
         ? { _tag: "UnknownSession" }
         : { _tag: "Accepted", replayed, session: yield* viewOf(after) };
@@ -1015,8 +1083,11 @@ const make = Effect.gen(function* () {
           push: record.push,
           costUsd: record.costUsd,
           maxBudgetUsd: record.limits.maxBudgetUsd,
+          mcp: record.mcp,
+          depth: record.depth,
         };
       }),
+    audit: (calls) => Effect.asVoid(commit((s) => Machine.mcpCalled(s, calls))),
     connected: commit(Machine.connected).pipe(
       Effect.flatMap((after) =>
         after === null

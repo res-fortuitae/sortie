@@ -28,7 +28,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { McpSessionAuthorizer, type McpAuthorizerUnavailable, type McpGrant, type McpSessionRefused } from "./Authorizer.ts";
+import { McpAudit, McpSessionAuthorizer, type McpAuthorizerUnavailable, type McpGrant, type McpSessionRefused } from "./Authorizer.ts";
 import * as Errors from "./Errors.ts";
 import * as Policy from "./Policy.ts";
 import { scrub } from "./Scrub.ts";
@@ -191,7 +191,7 @@ const endpointOf = (
 
 export const layerMcpProxy = (
   options: McpProxyOptions,
-): Layer.Layer<McpProxy, never, HttpClient.HttpClient | McpServerRegistry | CredentialVault | McpSessionAuthorizer> =>
+): Layer.Layer<McpProxy, never, HttpClient.HttpClient | McpServerRegistry | CredentialVault | McpSessionAuthorizer | McpAudit> =>
   Layer.effect(
     McpProxy,
     Effect.gen(function* () {
@@ -199,6 +199,7 @@ export const layerMcpProxy = (
       const registry = yield* McpServerRegistry;
       const vault = yield* CredentialVault;
       const authorizer = yield* McpSessionAuthorizer;
+      const audit = yield* McpAudit;
       const maxRequestBytes = options.maxRequestBytes ?? 1024 * 1024;
       const maxMessageBytes = options.maxMessageBytes ?? 8 * 1024 * 1024;
       const idleTimeout = options.idleTimeout ?? Duration.seconds(30);
@@ -417,6 +418,12 @@ export const layerMcpProxy = (
         const body = method === "POST" ? yield* readBody(request) : undefined;
         if (body !== undefined) {
           const decision = yield* Effect.fromResult(Policy.inspect(policy, body.text));
+          if (decision.calls.length > 0) {
+            yield* audit.record(
+              route.sessionKey,
+              decision.calls.map((call) => ({ server: route.server, ...call })),
+            );
+          }
           if (decision._tag === "Deny") {
             yield* Effect.logInfo("mcp tool call denied");
             return decision.reply === undefined

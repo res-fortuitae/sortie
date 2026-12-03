@@ -8,11 +8,13 @@ import { SessionKey } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { layerHttpClient } from "../src/Upstream.ts";
 import { handleGit } from "../src/GitProxy.ts";
 import type { ProxyGrant, SessionRpc, TenantRpc } from "../src/Rpc.ts";
 
@@ -29,6 +31,8 @@ const grant: ProxyGrant = {
   branch: BRANCH,
   costUsd: 0,
   maxBudgetUsd: 1,
+  mcp: {},
+  depth: 0,
 };
 
 let dir: string;
@@ -130,7 +134,10 @@ beforeAll(async () => {
     port: 0,
     fetch: (request) =>
       Effect.runPromise(
-        handleGit(deps, HttpServerRequest.fromWeb(request)).pipe(Effect.map((r) => HttpServerResponse.toWeb(r))),
+        Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+          return HttpServerResponse.toWeb(yield* handleGit({ ...deps, http }, HttpServerRequest.fromWeb(request)));
+        }).pipe(Effect.provide(layerHttpClient)),
       ),
   });
 });
@@ -150,6 +157,17 @@ describe("git push through the proxy (real git CLI)", () => {
     expect(result.stderr).not.toContain("rejected");
     expect(result.exitCode).toBe(0);
     expect(await upstreamRef(`refs/heads/${BRANCH}`)).toBe(true);
+  });
+
+  test("a push git sends in chunks, after asking with an empty one", async () => {
+    for (let i = 0; i < 40; i++) {
+      await Bun.write(join(work, `big${i}.bin`), crypto.getRandomValues(new Uint8Array(65536)));
+    }
+    expect((await git(["add", "-A"], { cwd: work })).exitCode).toBe(0);
+    expect((await git(["commit", "-m", "big"], { cwd: work })).exitCode).toBe(0);
+    const result = await pushHuman(`HEAD:refs/heads/${BRANCH}`);
+    expect(result.stderr).not.toContain("RPC failed");
+    expect(result.exitCode).toBe(0);
   });
 
   test("a forbidden ref shows the reason as a remote rejection", async () => {

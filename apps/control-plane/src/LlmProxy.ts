@@ -7,10 +7,12 @@
  * session's recorded spend reaches its budget, and streams the upstream
  * response (SSE included) back unchanged.
  */
+import { SessionKey } from "@sortie/core";
 import * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import type { ProxyGrant, SessionRpc } from "./Rpc.ts";
+import type { ProxyGrant, SessionLookup } from "./Rpc.ts";
 import type { TenantLookup } from "./Tokens.ts";
 import { forward, readBody, requestHeaders, requestUrl } from "./Upstream.ts";
 
@@ -78,8 +80,9 @@ export const anthropicError = (status: number, type: string, message: string) =>
   });
 
 export interface LlmProxyDeps {
-  readonly sessions: (key: string) => SessionRpc;
+  readonly sessions: SessionLookup;
   readonly tenants: TenantLookup;
+  readonly http: HttpClient.HttpClient;
   readonly apiUrl: string;
 }
 
@@ -93,7 +96,7 @@ export const handleLlm = (deps: LlmProxyDeps, request: HttpServerRequest) =>
     const headers = requestHeaders(request);
     const token = sessionTokenFrom(headers);
     if (!token) return anthropicError(401, "authentication_error", "missing session token");
-    const grant = yield* deps.sessions(route.sessionKey).authorize(token);
+    const grant = yield* deps.sessions(SessionKey.make(route.sessionKey)).authorize(token);
     if (!grant) return anthropicError(401, "authentication_error", "invalid or expired session token");
     if (budgetExceeded(grant)) {
       return anthropicError(
@@ -105,13 +108,14 @@ export const handleLlm = (deps: LlmProxyDeps, request: HttpServerRequest) =>
     const modelKey = yield* deps.tenants(grant.source, grant.tenantId).resolveModelKey(grant.requesterId);
     if (!modelKey) return anthropicError(401, "authentication_error", "no Anthropic API key is configured");
 
-    const hasBody = request.method !== "GET" && request.method !== "HEAD";
-    const body = hasBody ? yield* readBody(request, MAX_LLM_REQUEST_BYTES) : undefined;
-    const upstream = `${deps.apiUrl.replace(/\/+$/, "")}${route.path}${url.search}`;
-    return yield* forward(upstream, {
-      method: request.method,
+    const { method } = request;
+    if (method !== "GET" && method !== "POST") return anthropicError(405, "invalid_request_error", "method not allowed");
+    const body = method === "POST" ? yield* readBody(request, MAX_LLM_REQUEST_BYTES) : undefined;
+    return yield* forward(deps.http, {
+      method,
+      url: `${deps.apiUrl.replace(/\/+$/, "")}${route.path}${url.search}`,
       headers: upstreamLlmHeaders(headers, modelKey.key),
-      ...(body ? { body: body as BodyInit } : {}),
+      body,
     });
   }).pipe(
     Effect.catchCause((cause) =>
