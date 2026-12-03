@@ -10,7 +10,7 @@ export const pullOpened = (state: SessionState, pullRequest: PullRequestRef, now
   state.record.pullRequest !== null
     ? state
     : settle(
-        emit(patch(state, { pullRequest, pull: { ...state.record.pull, state: "idle" } }), {
+        emit(patch(state, { pullRequest, pull: { state: "idle", attempts: state.record.pull.attempts, nextAt: 0 } }), {
           _tag: "Link",
           label: `Pull request #${pullRequest.number}`,
           url: pullRequest.url,
@@ -18,17 +18,25 @@ export const pullOpened = (state: SessionState, pullRequest: PullRequestRef, now
         now,
       );
 
-export const pullFailed = (state: SessionState, message: string, retryable: boolean, now: number): SessionState => {
-  const attempts = state.record.pull.attempts + 1;
-  return retryable && attempts < Timing.maxPullAttempts
-    ? settle(
-        patch(state, { pull: { state: "due", attempts, nextAt: now + backoff(Timing.pullBackoffMs, attempts - 1) } }),
-        now,
-      )
+export interface PullFailure {
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number | undefined;
+}
+
+export const pullFailed = (state: SessionState, failure: PullFailure, now: number): SessionState => {
+  const { pull, endedAt, branch } = state.record;
+  const limited = failure.retryable && failure.retryAfterMs !== undefined;
+  const attempts = pull.attempts + (limited ? 0 : 1);
+  const nextAt =
+    now + Math.max(backoff(Timing.pullBackoffMs, limited ? attempts : attempts - 1), Math.ceil(failure.retryAfterMs ?? 0));
+  // Never later than the session is remembered.
+  return failure.retryable && attempts < Timing.maxPullAttempts && nextAt < (endedAt ?? now) + Timing.retentionMs
+    ? settle(patch(state, { pull: { state: "due", attempts, nextAt, ...(limited ? { limitedUntil: nextAt } : {}) } }), now)
     : settle(
         warn(
           patch(state, { pull: { state: "gave_up", attempts, nextAt: 0 } }),
-          `The pull request could not be opened: ${clamp(message, 300)}. The work is on \`${state.record.branch}\`.`,
+          `The pull request could not be opened: ${clamp(failure.message, 300)}. The work is on \`${branch}\`.`,
         ),
         now,
       );

@@ -69,6 +69,31 @@ describe("pull requests", () => {
     expect(await run(ensure, layer)).toEqual({ number: 3, url: "open" });
   });
 
+  test("a refused app token is replaced once", async () => {
+    const attempt = async (refusals: number) => {
+      const tokens = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+      const minted = Ref.makeUnsafe(0);
+      const layer = pullRequests({
+        installationToken: () => Effect.map(Ref.updateAndGet(minted, (n) => n + 1), (n) => ({ token: `ghs_${n}`, expiresAt: 0 })),
+        createPullRequest: (token) =>
+          Ref.updateAndGet(tokens, (all) => [...all, token]).pipe(
+            Effect.flatMap((all) =>
+              all.length <= refusals ? Effect.fail(failed("unauthorized", 401)) : Effect.succeed({ number: 4, url: "u" }),
+            ),
+          ),
+      });
+      return [(await run(Effect.result(ensure), layer))._tag, await Effect.runPromise(Ref.get(tokens))];
+    };
+    expect(await attempt(1)).toEqual(["Success", ["ghs_1", "ghs_2"]]);
+    expect(await attempt(2)).toEqual(["Failure", ["ghs_1", "ghs_2"]]);
+  });
+
+  test("a rate limit says how long to wait", async () => {
+    const limited = new GitHubError({ operation: "x", kind: "rate_limited", message: "slow", status: 403, retryAfterMs: 90_000 });
+    const layer = pullRequests({ createPullRequest: () => Effect.fail(limited) });
+    expect(await run(Effect.flip(ensure), layer)).toMatchObject({ retryable: true, retryAfterMs: 90_000 });
+  });
+
   test("a rate limit is tried again, a missing permission is not; the status says neither", async () => {
     const retryable = (error: GitHubError) =>
       run(Effect.flip(ensure), pullRequests({ createPullRequest: () => Effect.fail(error) })).then((e) => e.retryable);

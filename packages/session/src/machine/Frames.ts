@@ -70,6 +70,8 @@ const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionS
           });
     case "Pushed": {
       const due = record.openPullRequest && record.pullRequest === null && event.commits > 0;
+      const limitedUntil = record.pull.limitedUntil ?? 0;
+      const limit = limitedUntil > now ? { nextAt: limitedUntil, limitedUntil } : { nextAt: now };
       const pushed = patch(state, {
         headSha: event.headSha,
         commits: event.commits,
@@ -77,16 +79,18 @@ const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionS
         work: "saved",
         rescue: null,
         rescueFailed: false,
-        ...(due ? { pull: { state: "due" as const, attempts: 0, nextAt: now } } : {}),
+        ...(due ? { pull: { state: "due" as const, attempts: 0, ...limit } } : {}),
       });
-      // What git itself would not commit (e.g. a nested repository): no rescue would hold it either.
-      return event.dirty ? warn(pushed, "Some changes could not be committed and are not part of the push.") : pushed;
+      // A rescue may follow, and may not hold it either.
+      return event.dirty ? warn(pushed, "Some changes may not be part of the push: git could not commit or check them.") : pushed;
     }
     case "Checkpoint":
       return patch(state, { headSha: event.headSha, pushed: true });
     case "NothingToPush":
-      // Does not vouch for work an earlier push or rescue failed to save.
-      return record.work === "none" ? patch(state, { work: "saved" }) : state;
+      // Vouches for work an earlier push or rescue failed to save only if nothing is left of it.
+      return record.work === "none" || (record.work === "at_risk" && event.clean === true)
+        ? patch(state, { work: "saved", rescueFailed: false })
+        : state;
     case "PushFailed":
       return event.final
         ? warn(

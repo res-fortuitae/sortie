@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { Checkpointer, layerCheckpointer } from "../src/Checkpointer.ts";
 import { layerPublisher, Publisher, PUSH_RETRIES } from "../src/Publisher.ts";
-import { PushError } from "../src/Workspace.ts";
+import { GitError, PushError } from "../src/Workspace.ts";
 import {
   layerControlMemory,
   layerRescueMemory,
@@ -52,7 +52,7 @@ describe("Publisher", () => {
         expect(yield* (yield* TestControl).sent).toEqual([
           { _tag: "Pushing", branch: "agent/eng-1", attempt: 1 },
           { _tag: "Pushed", branch: "agent/eng-1", headSha: "sha1", commits: 1, dirty: false },
-          { _tag: "NothingToPush" },
+          { _tag: "NothingToPush", clean: true },
         ]);
       }),
     ));
@@ -144,6 +144,70 @@ describe("Publisher", () => {
       }),
     ));
 
+  test("the push does not wait for a look at what is left", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* TestWorkspace;
+        yield* workspace.setScan(Effect.never);
+        const fiber = yield* Effect.forkChild(publishEdit);
+        yield* settle;
+        expect(yield* workspace.pushes).toBe(1);
+        yield* TestClock.adjust("30 seconds");
+        yield* Fiber.join(fiber);
+        expect((yield* (yield* TestControl).sent).slice(1)).toMatchObject([{ _tag: "Pushed", dirty: true }]);
+      }),
+    ));
+
+  test("a look that fails only warns: pushed is pushed, and checkpoints go on", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* TestWorkspace;
+        const control = yield* TestControl;
+        yield* workspace.setScan(Effect.fail(new GitError({ operation: "diff", message: "bad object" })));
+        yield* publishEdit;
+        yield* (yield* Publisher).publish("again");
+        yield* workspace.edit;
+        yield* (yield* Publisher).checkpoint;
+        expect(yield* control.sent).toMatchObject([
+          { _tag: "Pushing" },
+          { _tag: "Pushed", dirty: true },
+          { _tag: "NothingToPush", clean: false },
+          { _tag: "Pushing" },
+          { _tag: "Checkpoint" },
+        ]);
+      }),
+    ));
+
+  test("what no rescue could hold is a warning, not a failed rescue", () =>
+    run(
+      Effect.gen(function* () {
+        yield* (yield* TestWorkspace).litter;
+        yield* publishEdit;
+        yield* (yield* Publisher).publish("again");
+        expect(yield* (yield* TestControl).sent).toMatchObject([
+          { _tag: "Pushing" },
+          { _tag: "Pushed", dirty: true },
+          { _tag: "NothingToPush", clean: false },
+        ]);
+      }),
+    ));
+
+  test("a refused push's rescue that misses a part says so", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* TestWorkspace;
+        yield* workspace.failPushes(rejected);
+        yield* workspace.setScan(
+          Effect.succeed({ artifacts: [{ kind: "git-bundle", headSha: "sha1", data: new Uint8Array(3) }], missed: ["other: broken"] }),
+        );
+        yield* publishEdit;
+        expect((yield* (yield* TestControl).sent).slice(-2)).toMatchObject([
+          { _tag: "RescueUploaded" },
+          { _tag: "RescueFailed", message: "other: broken" },
+        ]);
+      }),
+    ));
+
   test("an agent without push leaves the repository alone", () =>
     run(
       Effect.gen(function* () {
@@ -179,7 +243,7 @@ describe("Checkpointer", () => {
         yield* (yield* Publisher).publish("done");
         expect((yield* control.sent).at(-1)).toMatchObject({ _tag: "Pushed", headSha: "sha1", commits: 1 });
         yield* (yield* Publisher).publish("done");
-        expect((yield* control.sent).at(-1)).toEqual({ _tag: "NothingToPush" });
+        expect((yield* control.sent).at(-1)).toEqual({ _tag: "NothingToPush", clean: true });
       }),
       { checkpointSeconds: 300 },
     ));

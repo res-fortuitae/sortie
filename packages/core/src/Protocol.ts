@@ -140,7 +140,10 @@ export const RunnerEvent = Schema.TaggedUnion({
     /** True when changes remain that the push does not contain. */
     dirty: Schema.Boolean,
   },
-  NothingToPush: {},
+  NothingToPush: {
+    /** It looked: nothing on the VM is missing from the remote. */
+    clean: Schema.optionalKey(Schema.Boolean),
+  },
   /** A push attempt failed. `final`: the runner gives up and rescues. */
   PushFailed: {
     branch: Schema.String,

@@ -1,6 +1,6 @@
 /**
- * Gets work off the VM: commit, push (retrying what can pass), and when a
- * push is refused for good, the rescue store. Never fails; what happened is
+ * Gets work off the VM: commit, push (retrying what can pass), and what no push
+ * holds, or one refused for good, to the rescue store. Never fails; what happened is
  * reported on the control channel. One operation at a time.
  */
 import type { RunnerEvent } from "@sortie/core";
@@ -15,7 +15,7 @@ import { isTransientPushFailure } from "./PushFailure.ts";
 import { RescueUploader } from "./Rescue.ts";
 import { StartedSession } from "./StartedSession.ts";
 import { truncate } from "./Text.ts";
-import { Workspace, GitError, type PushError, type WorkspaceState } from "./Workspace.ts";
+import { GitError, type Leftovers, type PushError, type RescueArtifact, Workspace, type WorkspaceState } from "./Workspace.ts";
 
 export class Publisher extends Context.Service<
   Publisher,
@@ -32,6 +32,8 @@ const retryDelay = (attempt: number) => Duration.seconds(2 ** attempt);
 const CHECKPOINT_MESSAGE = "wip: checkpoint";
 const LEFT_BEHIND = "what was done is on another branch, in the stash or in a repository of its own, or git will not commit it";
 const MAX_MESSAGE = 2000;
+/** Within the grace a push gives a stop. */
+const SCAN_TIMEOUT = "30 seconds";
 
 export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Control | Workspace | RescueUploader> =
   Layer.effect(
@@ -58,31 +60,42 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
         final,
       });
 
+      const rescueFailed = (message: string) =>
+        control.send({ _tag: "RescueFailed", message: truncate(message, MAX_MESSAGE) });
+
+      const upload = (artifacts: ReadonlyArray<RescueArtifact>) =>
+        Effect.forEach(
+          artifacts,
+          (artifact) =>
+            uploader.upload(artifact).pipe(
+              Effect.matchEffect({
+                onSuccess: ({ kind, key, bytes, headSha }) =>
+                  control.send({ _tag: "RescueUploaded", kind, key, bytes, headSha }),
+                onFailure: (error) => rescueFailed(error.message),
+              }),
+            ),
+          { discard: true },
+        );
+
+      /** Instead of a push. */
       const rescue = workspace.rescue.pipe(
-        Effect.flatMap((artifacts) =>
-          artifacts.length === 0
-            ? control.send({ _tag: "RescueFailed", message: "nothing to rescue was found" })
-            : Effect.forEach(
-                artifacts,
-                (artifact) =>
-                  uploader.upload(artifact).pipe(
-                    Effect.matchEffect({
-                      onSuccess: (ref) =>
-                        control.send({
-                          _tag: "RescueUploaded",
-                          kind: ref.kind,
-                          key: ref.key,
-                          bytes: ref.bytes,
-                          headSha: ref.headSha,
-                        }),
-                      onFailure: (error) => control.send({ _tag: "RescueFailed", message: error.message }),
-                    }),
-                  ),
-                { discard: true },
-              ),
+        Effect.flatMap(({ artifacts, missed }) =>
+          artifacts.length === 0 && missed.length === 0
+            ? rescueFailed("nothing to rescue was found")
+            : upload(artifacts).pipe(Effect.andThen(Effect.forEach(missed, rescueFailed, { discard: true }))),
         ),
-        Effect.catch((error) =>
-          control.send({ _tag: "RescueFailed", message: truncate(error.message, MAX_MESSAGE) }),
+        Effect.catch((error) => rescueFailed(error.message)),
+      );
+
+      /** Beside a push: what cannot be looked into is only warned of. */
+      const leftovers: Effect.Effect<Leftovers> = workspace.rescue.pipe(
+        Effect.timeoutOrElse({
+          duration: SCAN_TIMEOUT,
+          orElse: () => Effect.fail(new GitError({ operation: "rescue", message: "timed out" })),
+        }),
+        Effect.catch((error) => Effect.succeed({ artifacts: [], missed: [error.message] })),
+        Effect.tap(({ missed }) =>
+          Effect.forEach(missed, (message) => Effect.logWarning("not looked at for work left behind", message), { discard: true }),
         ),
       );
 
@@ -97,24 +110,36 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           Effect.andThen(rescue),
         );
 
-      const pushed = (state: WorkspaceState, commits: number, left: boolean) =>
-        Ref.set(checkpointed, 0).pipe(
-          Effect.andThen(Ref.set(refused, false)),
-          Effect.andThen(
-            control.send({ _tag: "Pushed", branch, headSha: state.headSha, commits, dirty: left }),
-          ),
-          Effect.andThen(left ? rescue : Effect.void),
-        );
+      const pushed = (state: WorkspaceState, commits: number) =>
+        Effect.gen(function* () {
+          yield* Ref.set(checkpointed, 0);
+          yield* Ref.set(refused, false);
+          const { artifacts, missed } = yield* leftovers;
+          const dirty = state.dirty || artifacts.length > 0 || missed.length > 0;
+          yield* control.send({ _tag: "Pushed", branch, headSha: state.headSha, commits, dirty });
+          yield* upload(artifacts);
+        });
 
-      const pushRetrying = (state: WorkspaceState, commits: number, left: boolean, attempt = 1): Effect.Effect<void> =>
+      const notPushed = (state: WorkspaceState) =>
+        Effect.gen(function* () {
+          const { artifacts, missed } = yield* leftovers;
+          if (artifacts.length > 0) {
+            yield* control.send(pushFailed(new GitError({ operation: "push", message: LEFT_BEHIND }), 1, true));
+            return yield* upload(artifacts);
+          }
+          if (state.dirty) yield* Effect.logWarning("git can neither commit nor diff some of the changes");
+          yield* control.send({ _tag: "NothingToPush", clean: !state.dirty && missed.length === 0 });
+        });
+
+      const pushRetrying = (state: WorkspaceState, commits: number, attempt = 1): Effect.Effect<void> =>
         pushOnce(state, attempt).pipe(
           Effect.matchEffect({
-            onSuccess: () => pushed(state, commits, left),
+            onSuccess: () => pushed(state, commits),
             onFailure: (error) =>
               isTransientPushFailure(error.reason) && attempt <= PUSH_RETRIES
                 ? control.send(pushFailed(error, attempt, false)).pipe(
                     Effect.andThen(Effect.sleep(retryDelay(attempt))),
-                    Effect.andThen(pushRetrying(state, commits, left, attempt + 1)),
+                    Effect.andThen(pushRetrying(state, commits, attempt + 1)),
                   )
                 : giveUp(error, attempt),
           }),
@@ -125,14 +150,8 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           yield* workspace.commitAll(message, coAuthors);
           const state = yield* workspace.state;
           const commits = state.ahead + (yield* Ref.get(checkpointed));
-          const left = state.dirty || (yield* workspace.stranded);
-          if (state.ahead > 0) return yield* pushRetrying(state, commits, left);
-          if (commits > 0) return yield* pushed(state, commits, left);
-          if (left) {
-            yield* control.send(pushFailed(new GitError({ operation: "push", message: LEFT_BEHIND }), 1, true));
-            return yield* rescue;
-          }
-          return yield* control.send({ _tag: "NothingToPush" });
+          if (state.ahead > 0) return yield* pushRetrying(state, commits);
+          return yield* commits > 0 ? pushed(state, commits) : notPushed(state);
         }).pipe(
           Effect.catch((error) => giveUp(error, 1)),
           Semaphore.withPermit(lock),

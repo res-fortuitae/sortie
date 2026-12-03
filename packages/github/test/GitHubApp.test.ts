@@ -138,14 +138,14 @@ describe("why a call failed", () => {
 });
 
 describe("tokens", () => {
-  test("concurrent callers share one mint, per repository and permissions", () =>
+  test("one is kept per repository and permissions", () =>
     run(
       (_request, url) => (url.pathname.includes("/comments") ? Effect.succeed(Response.json([])) : undefined),
       ({ mints }) =>
         Effect.gen(function* () {
           const github = yield* GitHub;
           const api = yield* GitHubApi;
-          const tokens = yield* Effect.all([1, 2, 3].map(() => github.installationToken(repo)), { concurrency: "unbounded" });
+          const tokens = yield* Effect.all([1, 2, 3].map(() => github.installationToken(repo)));
           expect(new Set(tokens.map(({ token }) => token)).size).toBe(1);
           yield* api.listComments(installed, 1, { page: 1 });
           yield* api.listComments(installed, 2, { page: 1 });
@@ -195,30 +195,44 @@ describe("tokens", () => {
         }),
     ));
 
-  test("a failed mint is not remembered, and an abandoned caller does not fail the others", async () => {
-      const gate = await Effect.runPromise(Deferred.make<void>());
-      const failures = await Effect.runPromise(Ref.make(1));
-      await run(
-        (_request, url) =>
-          url.pathname.endsWith("/installation")
-            ? Deferred.await(gate).pipe(
-                Effect.andThen(Ref.getAndUpdate(failures, (n) => n - 1)),
-                Effect.map((n) => (n > 0 ? Response.json({ message: "no" }, { status: 503 }) : Response.json({ id: 777 }))),
-              )
-            : undefined,
-        ({ mints }) =>
-          Effect.gen(function* () {
-            const github = yield* GitHub;
-            const abandoned = yield* Effect.forkChild(github.installationToken(repo), { startImmediately: true });
-            const patient = yield* Effect.forkChild(Effect.flip(github.installationToken(repo)), { startImmediately: true });
-            yield* Fiber.interrupt(abandoned);
-            yield* Deferred.succeed(gate, undefined);
-            expect((yield* Fiber.join(patient)).kind).toBe("server");
-            yield* github.installationToken(repo);
-            expect(yield* Ref.get(mints)).toHaveLength(1);
-          }),
-      );
+  test("a caller waits for nobody else's mint, and a failed one is not remembered", () => {
+    let calls = 0;
+    const asked = Deferred.makeUnsafe<void>();
+    return run(
+      (_request, url) => {
+        if (!url.pathname.endsWith("/installation")) return undefined;
+        calls += 1;
+        // Of a request that was broken off: it never comes back.
+        if (calls === 1) return Deferred.succeed(asked, undefined).pipe(Effect.andThen(Effect.never));
+        return calls === 2 ? json(503, "no") : undefined;
+      },
+      ({ mints }) =>
+        Effect.gen(function* () {
+          const github = yield* GitHub;
+          yield* Effect.forkChild(github.installationToken(repo), { startImmediately: true });
+          yield* Deferred.await(asked);
+          expect((yield* Effect.flip(github.installationToken(repo))).kind).toBe("server");
+          yield* github.installationToken(repo);
+          yield* github.installationToken(repo);
+          expect(yield* Ref.get(mints)).toHaveLength(1);
+        }),
+    );
   });
+
+  test("a bounded number is kept", () =>
+    run(
+      () => undefined,
+      ({ mints }) =>
+        Effect.gen(function* () {
+          const github = yield* GitHub;
+          const named = (n: number) => github.installationToken({ ...repo, name: `r${n}` });
+          yield* Effect.forEach(Array.from({ length: 201 }, (_, n) => n), named);
+          yield* named(200);
+          expect(yield* Ref.get(mints)).toHaveLength(201);
+          yield* named(0);
+          expect(yield* Ref.get(mints)).toHaveLength(202);
+        }),
+    ));
 });
 
 test("settings", async () => {

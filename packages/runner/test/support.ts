@@ -16,7 +16,7 @@ import { Host } from "../src/Host.ts";
 import { layerProcesses, Processes } from "../src/Processes.ts";
 import { RescueError, RescueUploader } from "../src/Rescue.ts";
 import { StartedSession } from "../src/StartedSession.ts";
-import { GitError, PushError, type RescueArtifact, Workspace, type WorkspaceState } from "../src/Workspace.ts";
+import { GitError, type Leftovers, PushError, type RescueArtifact, Workspace, type WorkspaceState } from "../src/Workspace.ts";
 
 export const layerStarted = (overrides: Partial<StartRequest> = {}) =>
   Layer.succeed(StartedSession, makeStartRequest(overrides));
@@ -61,6 +61,9 @@ export class TestWorkspace extends Context.Service<
     readonly failPushes: (...errors: ReadonlyArray<PushError>) => Effect.Effect<void>;
     /** Work on another branch, say. */
     readonly strand: Effect.Effect<void>;
+    /** Changes git can neither commit nor diff: an empty repository, say. */
+    readonly litter: Effect.Effect<void>;
+    readonly setScan: (scan: Effect.Effect<Leftovers, GitError> | undefined) => Effect.Effect<void>;
     readonly failCommits: Effect.Effect<void>;
     readonly setPrepare: (effect: Effect.Effect<void, GitError>) => Effect.Effect<void>;
     readonly commits: Effect.Effect<ReadonlyArray<string>>;
@@ -74,6 +77,8 @@ export const layerWorkspaceMemory = Layer.effectContext(
     const failures = yield* Ref.make<ReadonlyArray<PushError>>([]);
     const commits = yield* Ref.make<ReadonlyArray<string>>([]);
     const stranded = yield* Ref.make(false);
+    const littered = yield* Ref.make(false);
+    const scan = yield* Ref.make<Effect.Effect<Leftovers, GitError> | undefined>(undefined);
     const commitFails = yield* Ref.make(false);
     const pushes = yield* Ref.make(0);
     const prepare = yield* Ref.make<Effect.Effect<void, GitError>>(Effect.void);
@@ -82,8 +87,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
       checkoutBranch: Effect.succeed({ reused: false }),
       notes: Effect.succeed("repo notes"),
       summary: Effect.succeed({ log: "abc one", status: "" }),
-      state: Ref.get(state),
-      stranded: Ref.get(stranded),
+      state: Effect.zipWith(Ref.get(state), Ref.get(littered), (s, litter) => ({ ...s, dirty: s.dirty || litter })),
       commitAll: (message) =>
         Effect.gen(function* () {
           if (yield* Ref.get(commitFails)) return yield* new GitError({ operation: "commit", message: "no commit" });
@@ -98,19 +102,27 @@ export const layerWorkspaceMemory = Layer.effectContext(
           if (failure) return yield* failure;
           yield* Ref.update(state, (s) => ({ ...s, ahead: 0 }));
         }),
-      rescue: Ref.get(state).pipe(
-        Effect.zip(Ref.get(stranded)),
-        Effect.map(([{ ahead, dirty, headSha }, left]): ReadonlyArray<RescueArtifact> => [
-          ...(ahead > 0 ? [{ kind: "git-bundle" as const, headSha, data: new Uint8Array(3) }] : []),
-          ...(dirty || left ? [{ kind: "patch" as const, headSha, data: new Uint8Array(2) }] : []),
-        ]),
-      ),
+      rescue: Effect.gen(function* () {
+        const { ahead, dirty, headSha } = yield* Ref.get(state);
+        const left = yield* Ref.get(stranded);
+        const set = yield* Ref.get(scan);
+        if (set !== undefined) return yield* set;
+        return {
+          artifacts: [
+            ...(ahead > 0 ? [{ kind: "git-bundle" as const, headSha, data: new Uint8Array(3) }] : []),
+            ...(dirty || left ? [{ kind: "patch" as const, headSha, data: new Uint8Array(2) }] : []),
+          ],
+          missed: [],
+        };
+      }),
     }).pipe(
       Context.add(TestWorkspace, {
         edit: Ref.update(state, (s) => ({ ...s, dirty: true })),
         setBusy: (busy) => Ref.update(state, (s) => ({ ...s, busy })),
         failPushes: (...errors) => Ref.set(failures, errors),
         strand: Ref.set(stranded, true),
+        litter: Ref.set(littered, true),
+        setScan: (next) => Ref.set(scan, next),
         failCommits: Ref.set(commitFails, true),
         setPrepare: (effect) => Ref.set(prepare, effect),
         commits: Ref.get(commits),

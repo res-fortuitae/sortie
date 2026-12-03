@@ -28,7 +28,7 @@ export const layerPullLane: Layer.Layer<PullLane, never, SessionCommit | PullReq
       const at = Machine.pullDueAt(record);
       if (at === null || at > (yield* Clock.currentTimeMillis)) return null;
       const input = yield* storedInput;
-      if (Option.isNone(input)) return yield* commit((s, now) => Machine.pullFailed(s, "the task is missing", false, now));
+      if (Option.isNone(input)) return yield* commit((s, now) => Machine.pullFailed(s, { message: "the task is missing", retryable: false }, now));
       return yield* pulls
         .ensure({
           repo: record.repo,
@@ -49,12 +49,12 @@ export const layerPullLane: Layer.Layer<PullLane, never, SessionCommit | PullReq
               return commit((s, now) =>
                 Option.isSome(pull)
                   ? Machine.pullOpened(s, pull.value, now)
-                  : Machine.pullFailed(s, "timed out", true, now),
+                  : Machine.pullFailed(s, { message: "timed out", retryable: true }, now),
               );
             }
             const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
             return commit((s, now) =>
-              Machine.pullFailed(s, failure?.message ?? "unexpected error", failure?.retryable ?? true, now),
+              Machine.pullFailed(s, failure ?? { message: "unexpected error", retryable: true }, now),
             );
           }),
         );

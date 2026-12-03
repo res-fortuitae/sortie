@@ -35,7 +35,11 @@ export const layerPullRequests: Layer.Layer<PullRequests, never, GitHub | Tenant
                 });
             return { number: pull.number, url: pull.url };
           });
-        const asApp = github.installationToken(repo).pipe(Effect.flatMap(({ token }) => openOrCreate(token)));
+        const asApp = github.installationToken(repo).pipe(
+          Effect.flatMap(({ token }) => openOrCreate(token)),
+          // A refused token was forgotten: this mints another.
+          Effect.retry({ times: 1, while: (error) => error.kind === "unauthorized" }),
+        );
         return Effect.gen(function* () {
           const user = yield* githubUserToken(options, options.requesterId).pipe(Effect.provide(services));
           return yield* user === undefined
@@ -47,7 +51,12 @@ export const layerPullRequests: Layer.Layer<PullRequests, never, GitHub | Tenant
               );
         }).pipe(
           Effect.mapError(
-            (error) => new PullRequestFailed({ message: error.message.slice(0, 300), retryable: error.retryable }),
+            (error) =>
+              new PullRequestFailed({
+                message: error.message.slice(0, 300),
+                retryable: error.retryable,
+                ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+              }),
           ),
         );
       },

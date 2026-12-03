@@ -8,6 +8,8 @@ import type { PullRequestRef } from "../Handoff.ts";
 export class PullRequestFailed extends Schema.TaggedError<PullRequestFailed>()("PullRequestFailed", {
   message: Schema.String,
   retryable: Schema.Boolean,
+  /** A rate limit: how long to wait. */
+  retryAfterMs: Schema.optionalKey(Schema.Finite),
 }) {}
 
 export interface EnsurePullRequest {

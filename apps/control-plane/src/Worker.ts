@@ -4,7 +4,7 @@
  * (`Subscriptions.ts`).
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { SessionKey } from "@sortie/core";
+import { firstSuccess, type SessionKey } from "@sortie/core";
 import { environments } from "@sortie/environments";
 import { SessionSweeps } from "@sortie/session";
 import { RuntimeContext } from "alchemy/RuntimeContext";
@@ -89,11 +89,12 @@ export default Cloudflare.Worker(
         boatEnvironment: settings.boat.environment,
       }),
     );
-    // Built once per isolate (installation tokens are cached inside), by the first
-    // event that needs it. Never out of that event's own context: the handlers
-    // would go on seeing its request. Nor may its end take the build with it.
+    // Kept for the isolate (installation tokens are cached inside) once an event has
+    // built it; events that overlap at a cold start each build their own, for none may
+    // wait for another. Never out of an event's own context: the handlers would go on
+    // seeing its request.
     const ambient = yield* Effect.context<never>();
-    const context = yield* Effect.cached(
+    const context = yield* firstSuccess(
       Layer.build(
         layerEdge.pipe(
           Layer.provideMerge(platform),
@@ -110,7 +111,6 @@ export default Cloudflare.Worker(
       ).pipe(
         Scope.provide(Scope.makeUnsafe()),
         Effect.updateContext((_: Context.Context<never>) => ambient),
-        Effect.uninterruptible,
       ),
     );
 

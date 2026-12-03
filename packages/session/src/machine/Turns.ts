@@ -140,7 +140,8 @@ export const finishTurn = (state: SessionState, now: number): SessionState => {
 };
 
 /** The first attempt at the pull request has not come back yet. */
-const pullPending = (record: SessionRecord): boolean => record.pull.state === "due" && record.pull.attempts === 0;
+const pullPending = ({ pull }: SessionRecord): boolean =>
+  pull.state === "due" && pull.attempts === 0 && pull.limitedUntil === undefined;
 
 export const workKnown = (record: SessionRecord): boolean => record.work === "saved" || record.work === "at_risk";
 

@@ -93,6 +93,8 @@ const commitAndPush = (workspace: Workspace["Service"], message: string) =>
     return headSha;
   });
 
+const NOTHING = { artifacts: [], missed: [] };
+
 describe("workspace against a local bare repository", () => {
   test("clone, branch, commit with trailers, push", () =>
     run(
@@ -181,12 +183,12 @@ describe("workspace against a local bare repository", () => {
     run(
       Effect.gen(function* () {
         const workspace = yield* ready;
-        expect(yield* workspace.rescue).toEqual([]);
+        expect(yield* workspace.rescue).toEqual(NOTHING);
         writeFileSync(join(workdir, "a.txt"), "a\n");
         yield* workspace.commitAll("a", []);
         writeFileSync(join(workdir, "new.bin"), new Uint8Array([0, 1, 2, 255]));
         writeFileSync(join(workdir, "README.md"), "changed\n");
-        const artifacts = yield* workspace.rescue;
+        const { artifacts } = yield* workspace.rescue;
         expect(artifacts.map(({ kind }) => kind)).toEqual(["git-bundle", "patch"]);
         // The real index is untouched.
         expect(sh(workdir, "diff", "--cached", "--name-only")).toBe("");
@@ -208,28 +210,26 @@ describe("workspace against a local bare repository", () => {
     sh(cwd, "-c", "user.name=S", "-c", "user.email=s@x", "commit", "-q", "-m", message);
   };
 
-  test("other branches and the stash are stranded, and in the bundle", () =>
+  test("other branches and the stash are left over, and in the bundle", () =>
     run(
       Effect.gen(function* () {
         const workspace = yield* ready;
-        expect(yield* workspace.stranded).toBe(false);
+        expect(yield* workspace.rescue).toEqual(NOTHING);
         writeFileSync(join(workdir, "own.txt"), "own\n");
         commit(workdir, "own");
-        // What a push takes is not stranded.
-        expect(yield* workspace.stranded).toBe(false);
         yield* workspace.push((yield* workspace.state).headSha);
-        expect(yield* workspace.rescue).toEqual([]);
+        expect(yield* workspace.rescue).toEqual(NOTHING);
 
         sh(workdir, "checkout", "-q", "-b", "elsewhere");
         writeFileSync(join(workdir, "else.txt"), "else\n");
         commit(workdir, "else");
         sh(workdir, "checkout", "-q", "agent/eng-1");
         expect(yield* workspace.state).toMatchObject({ ahead: 0, dirty: false });
-        expect(yield* workspace.stranded).toBe(true);
+        expect((yield* workspace.rescue).artifacts).toHaveLength(1);
         sh(workdir, "branch", "-q", "-m", "elsewhere", "elsewhere2");
         writeFileSync(join(workdir, "README.md"), "stashed\n");
         sh(workdir, "stash", "-q");
-        const artifacts = yield* workspace.rescue;
+        const { artifacts } = yield* workspace.rescue;
         expect(artifacts.map(({ kind }) => kind)).toEqual(["git-bundle"]);
         writeFileSync(join(root, "left.bundle"), artifacts[0]!.data);
         const restored = join(root, `left-${vm}`);
@@ -239,18 +239,18 @@ describe("workspace against a local bare repository", () => {
         expect(sh(restored, "show", "refs/rescued/stash:README.md")).toBe("stashed");
 
         sh(workdir, "branch", "-q", "-D", "elsewhere2");
-        expect(yield* workspace.stranded).toBe(true);
+        expect((yield* workspace.rescue).artifacts).toHaveLength(1);
         sh(workdir, "stash", "drop", "-q");
-        expect(yield* workspace.stranded).toBe(false);
+        expect(yield* workspace.rescue).toEqual(NOTHING);
       }),
     ));
 
-  test("repositories inside the checkout are stranded, and in the patch; a clean clone is not", () =>
+  test("repositories inside the checkout are left over, and in the patch; a clean clone is not", () =>
     run(
       Effect.gen(function* () {
         const workspace = yield* ready;
         sh(workdir, "clone", "-q", bare, join(workdir, "reference"));
-        expect(yield* workspace.stranded).toBe(false);
+        expect(yield* workspace.rescue).toEqual(NOTHING);
         const unborn = join(workdir, "deep", "unborn");
         const born = join(workdir, "born");
         mkdirSync(unborn, { recursive: true });
@@ -264,8 +264,7 @@ describe("workspace against a local bare repository", () => {
         // The rest is committed and pushed; the repositories' files are not in it.
         yield* commitAndPush(workspace, "all");
         expect(sh(workdir, "ls-tree", "-r", "--name-only", "HEAD").split("\n")).toEqual(["README.md", "born", "plain.txt", "reference"]);
-        expect(yield* workspace.stranded).toBe(true);
-        const artifacts = yield* workspace.rescue;
+        const { artifacts } = yield* workspace.rescue;
         expect(artifacts.map(({ kind }) => kind)).toEqual(["patch"]);
         const restored = join(root, `nested-${vm}`);
         mkdirSync(restored);
@@ -275,6 +274,94 @@ describe("workspace against a local bare repository", () => {
         expect(readFileSync(join(restored, "deep", "unborn", "a.txt"), "utf8")).toBe("a\n");
         expect(readFileSync(join(restored, "born", "b.txt"), "utf8")).toBe("b\n");
         expect(existsSync(join(restored, "reference"))).toBe(false);
+      }),
+    ));
+
+  test.each([
+    ["an empty repository", () => sh(workdir, "init", "-q", "empty")],
+    ["a worktree", () => sh(workdir, "worktree", "add", "-q", "-b", "side", "wt")],
+    [
+      // Root reads it, so it is committed: nothing to rescue, either.
+      "a file that cannot be read",
+      () => {
+        writeFileSync(join(workdir, "secret"), "s\n");
+        chmodSync(join(workdir, "secret"), 0);
+      },
+    ],
+  ])("%s is nothing to rescue, and does not keep the rest from being pushed", (_name, leave) =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, "own.txt"), "own\n");
+        commit(workdir, "own");
+        leave();
+        writeFileSync(join(workdir, "more.txt"), "more\n");
+        const sha = yield* commitAndPush(workspace, "more");
+        expect(sh(bare, "show", `${sha}:more.txt`)).toBe("more");
+        expect(yield* workspace.rescue).toEqual(NOTHING);
+      }),
+    ),
+  );
+
+  test("a worktree's uncommitted files and detached commits are in the patch, its branch in the bundle", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        const wt = join(workdir, "wt");
+        sh(workdir, "worktree", "add", "-q", "-b", "side", "wt");
+        writeFileSync(join(wt, "side.txt"), "side\n");
+        commit(wt, "side");
+        expect((yield* workspace.rescue).artifacts.map(({ kind }) => kind)).toEqual(["git-bundle"]);
+        writeFileSync(join(wt, "open.txt"), "open\n");
+        sh(wt, "checkout", "-q", "--detach");
+        commit(wt, "open");
+        const { artifacts, missed } = yield* workspace.rescue;
+        expect([artifacts.map(({ kind }) => kind), missed]).toEqual([["git-bundle", "patch"], []]);
+        expect(new TextDecoder().decode(artifacts[1]!.data)).toContain("b/wt/open.txt");
+      }),
+    ));
+
+  test("a repository of another hash is in the patch", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        const other = join(workdir, "other");
+        sh(workdir, "init", "-q", "--object-format=sha256", "other");
+        writeFileSync(join(other, "a.txt"), "a\n");
+        commit(other, "a");
+        writeFileSync(join(workdir, "own.txt"), "own\n");
+        const sha = yield* commitAndPush(workspace, "own");
+        expect(sh(bare, "show", `${sha}:own.txt`)).toBe("own");
+        const { artifacts, missed } = yield* workspace.rescue;
+        expect([artifacts.map(({ kind }) => kind), missed]).toEqual([["patch"], []]);
+        expect(new TextDecoder().decode(artifacts[0]!.data)).toContain("b/other/a.txt");
+      }),
+    ));
+
+  test("a pushed commit is the remote's, whatever became of the tracking ref", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, "own.txt"), "own\n");
+        yield* commitAndPush(workspace, "own");
+        sh(workdir, "update-ref", "-d", "refs/remotes/origin/agent/eng-1");
+        expect(yield* workspace.state).toMatchObject({ ahead: 0 });
+        expect(yield* workspace.rescue).toEqual(NOTHING);
+      }),
+    ));
+
+  test("a repository that cannot be looked into costs the rest nothing", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, "own.txt"), "own\n");
+        commit(workdir, "own");
+        sh(workdir, "init", "-q", "broken");
+        writeFileSync(join(workdir, "broken", "a.txt"), "a\n");
+        writeFileSync(join(workdir, "broken", ".git", "index"), "junk");
+        const { artifacts, missed } = yield* workspace.rescue;
+        expect(artifacts.map(({ kind }) => kind)).toEqual(["git-bundle"]);
+        expect(missed).toEqual([expect.stringContaining("broken")]);
       }),
     ));
 

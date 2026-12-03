@@ -45,6 +45,30 @@ const boat: { deleted: boolean; request: StartRequest | undefined; readonly call
   calls: [],
   created: [],
 };
+/** GitHub: where the App is installed, once a test says so. */
+const github: { installed: boolean; mints: number; asked: number; refused: number; gate: Promise<void> } = {
+  installed: false,
+  mints: 0,
+  asked: 0,
+  refused: 0,
+  gate: Promise.resolve(),
+};
+const githubAnswer = async (request: Request, pathname: string): Promise<Response | undefined> => {
+  if (!github.installed) return undefined;
+  switch (`${request.method} ${pathname}`) {
+    case "GET /repos/acme/sample/installation":
+      github.asked += 1;
+      await github.gate;
+      return Response.json({ id: 7 });
+    case "POST /app/installations/7/access_tokens":
+      github.mints += 1;
+      return Response.json({ token: `ghs_${github.mints}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    case "GET /acme/sample.git/info/refs":
+      return github.refused-- > 0 ? new Response("no", { status: 401 }) : new Response("refs");
+    default:
+      return undefined;
+  }
+};
 const decodeStart = Schema.decodeSync(StartRequestJson);
 const boatServer: Bun.Server<undefined> = Bun.serve({
   port: 0,
@@ -52,6 +76,8 @@ const boatServer: Bun.Server<undefined> = Bun.serve({
   fetch: async (request): Promise<Response> => {
     const { pathname, origin: self } = new URL(request.url);
     boat.calls.push(`${request.method} ${pathname}`);
+    const answer = await githubAnswer(request, pathname);
+    if (answer !== undefined) return answer;
     if (pathname === "/sandboxes" && request.method === "POST") boat.created.push(await request.clone().text());
     const sandbox = { id: "sbx_1", name: "sbx", state: "ready", desktopAvailable: false, labels: {} };
     switch (`${request.method} ${pathname}`) {
@@ -107,13 +133,21 @@ const build = Effect.gen(function* () {
   return [{ name: "entry.js", type: "ESModule" as const, content: skewable(modules[0]?.name ?? "") }, ...modules];
 });
 
-/** The Worker, whose clock the test may set forward: nothing waits 30 days. */
+/**
+ * The Worker, whose clock the test may set forward: nothing waits 30 days. Its
+ * signatures take a while, so requests that arrive together overlap.
+ */
 const skewable = (main: string) => `
 import Main from "./${main}";
 export * from "./${main}";
 const now = Date.now.bind(Date);
 let skew = 0;
 Date.now = () => now() + skew;
+const sign = SubtleCrypto.prototype.sign;
+SubtleCrypto.prototype.sign = async function (...args) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return sign.apply(this, args);
+};
 export default class extends Main {
   async fetch(request) {
     const url = new URL(request.url);
@@ -235,6 +269,23 @@ const connect = async (url: string, token: string) => {
 };
 
 describe("in workerd", () => {
+  test("requests that arrive together at a cold isolate are all answered", async () => {
+    const abandoned = new AbortController();
+    const lost = fetch(`${origin}/health`, { signal: abandoned.signal }).then(
+      ({ status }) => status,
+      () => 0,
+    );
+    const answers = Array.from({ length: 12 }, async () => {
+      const response = await fetch(`${origin}/v1/agents`, { signal: AbortSignal.timeout(20_000) });
+      await response.text();
+      return response.status;
+    });
+    await Bun.sleep(15);
+    abandoned.abort();
+    expect(await Promise.all(answers)).toEqual(answers.map(() => 401));
+    await lost;
+  });
+
   test("it constructs and answers", async () => {
     const health = await fetch(`${origin}/health`);
     if (health.status !== 200) throw new Error(`${health.status} ${await health.text()}\n${output.join("").slice(-5000)}`);
@@ -374,5 +425,62 @@ describe("in workerd", () => {
     await eventually("the refusal", () => posts() >= 2);
     await Bun.sleep(500);
     expect(posts()).toBe(2);
+  });
+
+  describe("the git proxy, while a token is minted", () => {
+    const refs = (signal: AbortSignal = AbortSignal.timeout(20_000)) =>
+      fetch(`${origin}/git/${boat.request!.sessionKey}/acme/sample.git/info/refs?service=git-upload-pack`, {
+        headers: { authorization: `Basic ${btoa(`x:${Redacted.value(boat.request!.sessionToken)}`)}` },
+        signal,
+      }).then(async (response) => `${response.status} ${await response.text()}`);
+    /** Mints wait until it is called. */
+    const hold = () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      github.gate = promise;
+      github.asked = 0;
+      return resolve;
+    };
+    let sessionId: Parameters<SortieClient["Service"]["stop"]>[0];
+
+    beforeAll(async () => {
+      Object.assign(boat, { deleted: false, request: undefined });
+      const created = await client((sortie) => sortie.create("k-git", { agent: "coder", prompt: "Say hello." }));
+      sessionId = created.sessionId;
+      await eventually("the start request", () => boat.request !== undefined && true);
+      github.installed = true;
+    });
+    afterAll(async () => {
+      github.installed = false;
+      await client((sortie) => sortie.stop(sessionId));
+    });
+
+    test("a client that breaks off leaves the next ones a token", async () => {
+      const release = hold();
+      const abandoned = new AbortController();
+      const lost = refs(abandoned.signal).catch(() => "aborted");
+      await eventually("the mint", () => github.asked > 0);
+      abandoned.abort();
+      expect(await lost).toBe("aborted");
+      await Bun.sleep(200);
+      const retries = [refs(), refs()];
+      await Bun.sleep(200);
+      release();
+      expect(await Promise.all(retries)).toEqual(["200 refs", "200 refs"]);
+    });
+
+    test("requests that arrive together are all answered, and later ones reuse the token", async () => {
+      // Refused, so the token of the test before is forgotten.
+      github.refused = 1;
+      expect(await refs()).toBe("401 no");
+      const release = hold();
+      const together = Array.from({ length: 8 }, () => refs());
+      await eventually("the mint", () => github.asked > 0);
+      await Bun.sleep(200);
+      release();
+      expect(await Promise.all(together)).toEqual(together.map(() => "200 refs"));
+      const { mints } = github;
+      expect(await refs()).toBe("200 refs");
+      expect(github.mints).toBe(mints);
+    });
   });
 });

@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { commitMessage } from "./CommitMessage.ts";
 import { Host } from "./Host.ts";
@@ -48,6 +49,12 @@ export interface RescueArtifact {
   readonly data: Uint8Array;
 }
 
+export interface Leftovers {
+  readonly artifacts: ReadonlyArray<RescueArtifact>;
+  /** What could not be looked into or packed. */
+  readonly missed: ReadonlyArray<string>;
+}
+
 export class Workspace extends Context.Service<
   Workspace,
   {
@@ -60,20 +67,20 @@ export class Workspace extends Context.Service<
     /** Commits of the branch and uncommitted files, for a prompt. */
     readonly summary: Effect.Effect<{ readonly log: string; readonly status: string }, GitError>;
     readonly state: Effect.Effect<WorkspaceState, GitError>;
-    /** Work no push of the branch would hold: other local branches, the stash, repositories inside the checkout. */
-    readonly stranded: Effect.Effect<boolean, GitError>;
     /** Commit what git can of the tree; nothing when it is clean. */
     readonly commitAll: (message: string, coAuthors: ReadonlyArray<string>) => Effect.Effect<void, GitError>;
     /** Push one commit to the session branch. */
     readonly push: (sha: string) => Effect.Effect<void, PushError>;
-    /** What only exists here: a bundle of the unpushed commits and stashes, and a patch of everything uncommitted. */
-    readonly rescue: Effect.Effect<ReadonlyArray<RescueArtifact>, GitError>;
+    /**
+     * What only exists here: a bundle of the unpushed commits of any branch and the
+     * stash, and a patch of everything uncommitted and of repositories inside the checkout.
+     */
+    readonly rescue: Effect.Effect<Leftovers, GitError>;
   }
 >()("@sortie/runner/Workspace") {}
 
 const PUSH_TIMEOUT = Duration.minutes(5);
 const FETCH_TIMEOUT = Duration.minutes(15);
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_NOTES = 32 * 1024;
 const NOTE_FILES = ["CLAUDE.md", "AGENTS.md"];
 const IN_PROGRESS = ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
@@ -106,6 +113,8 @@ const layerWorkspaceEffect = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { workdir, cloneUrl, baseBranch, branch } = session.repo;
+  /** The last commit the remote took: its tracking ref is the agent's to change. */
+  const lastPushed = yield* Ref.make(Option.none<string>());
   const redact = redactText(sessionSecrets(session));
   const gitDir = path.join(workdir, ".git");
   const baseRef = `refs/remotes/origin/${baseBranch}`;
@@ -234,11 +243,20 @@ const layerWorkspaceEffect = Effect.gen(function* () {
   const base = exec(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`]).pipe(
     Effect.map((result) => (result.exitCode === 0 ? remoteRef : baseRef)),
   );
+  const taken = Ref.get(lastPushed).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+        onSome: (sha) =>
+          exec(["cat-file", "-e", `${sha}^{commit}`]).pipe(Effect.map(({ exitCode }) => (exitCode === 0 ? [sha] : []))),
+      }),
+    ),
+  );
   const headSha = git(["rev-parse", "HEAD"]).pipe(Effect.map((out) => out.trim()));
   const isDirty = git(["status", "--porcelain"]).pipe(Effect.map((out) => out.trim().length > 0));
 
   const state = Effect.gen(function* () {
-    const ahead = yield* git(["rev-list", "--count", `${yield* base}..HEAD`]);
+    const ahead = yield* git(["rev-list", "--count", "HEAD", "--not", yield* base, ...(yield* taken)]);
     const inProgress = yield* files(
       "state",
       Effect.forEach(IN_PROGRESS, (name) => fs.exists(path.join(gitDir, name)), { concurrency: "unbounded" }),
@@ -269,7 +287,7 @@ const layerWorkspaceEffect = Effect.gen(function* () {
       }),
       Effect.flatMap((result) =>
         result.exitCode === 0
-          ? exec(["update-ref", remoteRef, sha])
+          ? Ref.set(lastPushed, Option.some(sha)).pipe(Effect.andThen(Effect.ignore(exec(["update-ref", remoteRef, sha]))))
           : Effect.fail(new GitError({ operation: "push", message: output(result) })),
       ),
       Effect.mapError(({ message }) => new PushError({ reason: classifyPushFailure(message), message })),
@@ -278,53 +296,68 @@ const layerWorkspaceEffect = Effect.gen(function* () {
     );
 
   /** Every commit of this checkout the remote does not have. */
-  const unpushed = exec(["rev-parse", "--verify", "--quiet", "refs/stash"]).pipe(
-    Effect.map(({ exitCode }) => [
+  const unpushed = Effect.gen(function* () {
+    const stash = yield* exec(["rev-parse", "--verify", "--quiet", "refs/stash"]);
+    return [
       "HEAD",
       "--branches",
-      ...(exitCode === 0 ? ["refs/stash"] : []),
+      ...(stash.exitCode === 0 ? ["refs/stash"] : []),
       "--not",
       "--remotes=origin",
-    ]),
-  );
+      ...(yield* taken),
+    ];
+  });
   const count = (revisions: ReadonlyArray<string>, options?: GitOptions) =>
     git(["rev-list", "--count", ...revisions], options).pipe(Effect.map((out) => Number.parseInt(out.trim(), 10) || 0));
 
-  /** Repositories inside the checkout holding anything their own remote does not. */
-  const nested = Effect.gen(function* () {
+  const commonDir = (cwd: string) =>
+    git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd }).pipe(Effect.map((out) => out.trim()));
+
+  /** Does a repository inside the checkout hold anything its own remote does not? */
+  const holdsWork = (cwd: string) =>
+    Effect.gen(function* () {
+      if (!(yield* files("nested", fs.exists(path.join(cwd, ".git"))))) return false;
+      const dirty = yield* git(["status", "--porcelain"], { cwd });
+      if (dirty.trim().length > 0) return true;
+      const born = yield* exec(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
+      if (born.exitCode !== 0) return false;
+      // The branches of a worktree are the checkout's own: the bundle has them.
+      const own =
+        (yield* commonDir(cwd)) === (yield* commonDir(workdir))
+          ? ["HEAD", "--not", "--branches", "--remotes", ...(yield* taken)]
+          : ["HEAD", "--branches", "--not", "--remotes"];
+      return (yield* count(own, { cwd })) > 0;
+    });
+
+  const repositoriesInside = Effect.gen(function* () {
     const changed = yield* git(["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", baseRef]);
     const untracked = yield* git(["ls-files", "-z", "--others", "--exclude-standard"]);
     const fields = changed.split("\0");
     const links = fields.filter((_, index) => /^:\d+ 160000 /.test(fields[index - 1] ?? ""));
-    const found = [...links, ...untracked.split("\0").filter((name) => name.endsWith("/")).map((name) => name.slice(0, -1))];
-    return yield* Effect.filter(found, (name) =>
-      Effect.gen(function* () {
-        const cwd = path.join(workdir, name);
-        if (!(yield* files("nested", fs.exists(path.join(cwd, ".git"))))) return false;
-        const dirty = yield* git(["status", "--porcelain"], { cwd });
-        if (dirty.trim().length > 0) return true;
-        const born = yield* exec(["rev-parse", "--verify", "--quiet", "HEAD"], { cwd });
-        return born.exitCode === 0 && (yield* count(["HEAD", "--branches", "--not", "--remotes"], { cwd })) > 0;
-      }),
-    );
+    return {
+      links,
+      untracked: untracked.split("\0").filter((name) => name.endsWith("/")).map((name) => name.slice(0, -1)),
+    };
   });
-
-  const stranded = Effect.gen(function* () {
-    // Behind `--not`: what HEAD reaches is what a push takes.
-    if ((yield* count([...(yield* unpushed), "HEAD"])) > 0) return true;
-    return (yield* nested).length > 0;
-  }).pipe(Effect.withSpan("Workspace.stranded"));
 
   const rescue = Effect.gen(function* () {
     const dir = yield* files("rescue", fs.makeTempDirectoryScoped({ prefix: "sortie-rescue-" }));
     const sha = yield* headSha;
-    const artifacts: Array<RescueArtifact> = [];
+    const missed = yield* Ref.make<ReadonlyArray<string>>([]);
+    /** One part that fails does not cost the others. */
+    const part = <A>(name: string, effect: Effect.Effect<A, GitError>, otherwise: A) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          Ref.update(missed, (all) => [...all, `${name}: ${error.message}`]).pipe(Effect.as(otherwise)),
+        ),
+      );
     const read = (file: string) => files("rescue", fs.readFile(path.join(dir, file)));
-    const revisions = yield* unpushed;
-    if ((yield* count(revisions)) > 0) {
+    const bundle = Effect.gen(function* () {
+      const revisions = yield* unpushed;
+      if ((yield* count(revisions)) === 0) return new Uint8Array();
       yield* git(["bundle", "create", "-q", path.join(dir, "work.bundle"), ...revisions]);
-      artifacts.push({ kind: "git-bundle", headSha: sha, data: yield* read("work.bundle") });
-    }
+      return yield* read("work.bundle");
+    });
     // Own index: untracked files are included and the real index stays as it is.
     const patch = (name: string, tree: string, diff: ReadonlyArray<string>, cwd?: string) =>
       Effect.gen(function* () {
@@ -346,25 +379,33 @@ const layerWorkspaceEffect = Effect.gen(function* () {
         );
         return yield* read(`${name}.patch`);
       });
-    const inside = yield* nested;
+    // Git will not look into it from outside: every file of its own, as if new.
+    const inner = (name: string, index: number) =>
+      Effect.gen(function* () {
+        const cwd = path.join(workdir, name);
+        // It may be of another hash than the checkout.
+        const empty = (yield* git(["hash-object", "-t", "tree", "/dev/null"], { cwd })).trim();
+        return yield* patch(`nested-${index}`, "--empty", [`--src-prefix=a/${name}/`, `--dst-prefix=b/${name}/`, empty], cwd);
+      });
+
+    const none = new Uint8Array();
+    const commits = yield* part("commits", bundle, none);
+    const { links, untracked } = yield* part("repositories", repositoriesInside, { links: [], untracked: [] });
+    const inside = yield* Effect.filter([...links, ...untracked], (name) => part(name, holdsWork(path.join(workdir, name)), false));
+    const outer = patch("work", "HEAD", ["HEAD", "--", ".", ...[...inside, ...untracked].map((name) => `:(exclude,literal)${name}`)]);
     const patches = [
-      ...((yield* isDirty)
-        ? [yield* patch("work", "HEAD", ["HEAD", "--", ".", ...inside.map((name) => `:(exclude,literal)${name}`)])]
-        : []),
-      // Git will not look into them from outside: every file of theirs, as if new.
-      ...(yield* Effect.forEach(inside, (name, index) =>
-        patch(
-          `nested-${index}`,
-          "--empty",
-          [`--src-prefix=a/${name}/`, `--dst-prefix=b/${name}/`, EMPTY_TREE],
-          path.join(workdir, name),
-        ),
-      )),
+      yield* part("files", Effect.flatMap(isDirty, (dirty) => (dirty ? outer : Effect.succeed(none))), none),
+      ...(yield* Effect.forEach(inside, (name, index) => part(name, inner(name, index), none))),
     ];
     const data = new Uint8Array(patches.reduce((size, bytes) => size + bytes.length, 0));
     patches.reduce((offset, bytes) => (data.set(bytes, offset), offset + bytes.length), 0);
-    if (data.length > 0) artifacts.push({ kind: "patch", headSha: sha, data });
-    return artifacts;
+    return {
+      artifacts: [
+        ...(commits.length > 0 ? [{ kind: "git-bundle" as const, headSha: sha, data: commits }] : []),
+        ...(data.length > 0 ? [{ kind: "patch" as const, headSha: sha, data }] : []),
+      ],
+      missed: yield* Ref.get(missed),
+    };
   }).pipe(Effect.scoped, Effect.withSpan("Workspace.rescue"));
 
   const summary = Effect.all({
@@ -372,7 +413,7 @@ const layerWorkspaceEffect = Effect.gen(function* () {
     status: git(["status", "--short"]).pipe(Effect.map((out) => truncate(out.trim(), 4000))),
   });
 
-  return Workspace.of({ prepare, checkoutBranch, notes, summary, state, stranded, commitAll, push, rescue });
+  return Workspace.of({ prepare, checkoutBranch, notes, summary, state, commitAll, push, rescue });
 });
 
 export const layerWorkspace: Layer.Layer<

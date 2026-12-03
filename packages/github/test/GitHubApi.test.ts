@@ -184,12 +184,12 @@ describe("failures", () => {
     expect(sent.filter((r) => r.url.pathname.endsWith("/access_tokens"))).toHaveLength(2);
   });
 
-  test("concurrent calls share one token; a failed mint is not remembered", async () => {
+  test("later calls reuse the token; a failed mint is not remembered", async () => {
     let outages = 1;
     const { sent } = await run(
       (api) =>
         Effect.flip(api.botUserId(repo)).pipe(
-          Effect.andThen(Effect.all([1, 2, 3].map((n) => api.createComment(repo, n, "x")), { concurrency: "unbounded" })),
+          Effect.andThen(Effect.all([1, 2, 3].map((n) => api.createComment(repo, n, "x")))),
         ),
       (request) => (request.url.pathname.endsWith("/access_tokens") && outages-- > 0 ? new Response("", { status: 503 }) : undefined),
     );

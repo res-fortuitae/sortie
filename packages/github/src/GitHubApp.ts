@@ -1,10 +1,9 @@
 /** The App's own identity: its JWT, its installation tokens, its bot account. */
-import * as Cache from "effect/Cache";
+import { firstSuccess, makeCompletedCache } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
@@ -17,7 +16,8 @@ import { authorized, makeTransport, repoPath, type Transport, trimSlash } from "
 
 /** Installation tokens are minted anew this long before they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
-/** Tokens (and failed installations) remembered at most. */
+const BOT_FRESH_MS = 24 * 60 * 60 * 1000;
+/** Tokens remembered at most. */
 const TOKEN_CACHE_CAPACITY = 200;
 
 export type TokenPermissions = Readonly<Record<string, "read" | "write">>;
@@ -48,7 +48,7 @@ export class GitHubApp extends Context.Service<
   {
     readonly settings: GitHubSettings;
     readonly transport: Transport;
-    /** Cached until shortly before it expires; concurrent callers share one mint. */
+    /** Cached until shortly before it expires. Callers that overlap each mint one: none waits for another. */
     readonly token: (scope: TokenScope) => Effect.Effect<InstallationToken, GitHubError>;
     /** GitHub refused this token: the next caller gets a new one. Other people's tokens are not known here. */
     readonly rejected: (token: string) => Effect.Effect<void>;
@@ -61,9 +61,11 @@ const Installation = Schema.Struct({ id: Schema.Int });
 const Issued = Schema.Struct({ token: Schema.String, expires_at: Schema.DateTimeUtcFromString });
 const Bot = Schema.Struct({ id: Schema.Int, login: Schema.String });
 
-interface CachedToken extends InstallationToken {
-  readonly freshForMs: number;
-}
+const scopeKey = (scope: TokenScope): string =>
+  JSON.stringify([
+    ...(scope._tag === "Named" ? [scope.owner, scope.name] : [scope.installationId, scope.repositoryId]),
+    Object.entries(scope.permissions).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+  ]);
 
 export const layerGitHubApp = (settings: GitHubSettings): Layer.Layer<GitHubApp, never, HttpClient.HttpClient> =>
   Layer.effect(
@@ -72,7 +74,7 @@ export const layerGitHubApp = (settings: GitHubSettings): Layer.Layer<GitHubApp,
       const transport = yield* makeTransport(settings);
       const api = trimSlash(settings.apiUrl);
 
-      const key = yield* Effect.cached(importAppKey(Redacted.value(settings.privateKey)));
+      const key = yield* firstSuccess(importAppKey(Redacted.value(settings.privateKey)));
       const jwt = Effect.gen(function* () {
         return yield* signAppJwt(yield* key, settings.appId, yield* Clock.currentTimeMillis);
       });
@@ -97,7 +99,7 @@ export const layerGitHubApp = (settings: GitHubSettings): Layer.Layer<GitHubApp,
               ),
             );
 
-      const mint = (scope: TokenScope): Effect.Effect<CachedToken, GitHubError> =>
+      const mint = (scope: TokenScope): Effect.Effect<InstallationToken, GitHubError> =>
         Effect.gen(function* () {
           const id = yield* installationOf(scope);
           const request = HttpClientRequest.post(`${api}/app/installations/${id}/access_tokens`).pipe(
@@ -108,33 +110,23 @@ export const layerGitHubApp = (settings: GitHubSettings): Layer.Layer<GitHubApp,
             }),
           );
           const issued = yield* transport.call("installationToken", Issued, request);
-          const expiresAt = DateTime.toEpochMillis(issued.expires_at);
-          const now = yield* Clock.currentTimeMillis;
-          return { token: issued.token, expiresAt, freshForMs: Math.max(0, expiresAt - TOKEN_REFRESH_MARGIN_MS - now) };
+          return { token: issued.token, expiresAt: DateTime.toEpochMillis(issued.expires_at) };
         });
 
-      const tokens = yield* Cache.makeWith(mint, {
+      const tokens = yield* makeCompletedCache({
         capacity: TOKEN_CACHE_CAPACITY,
-        timeToLive: (exit) => (Exit.isSuccess(exit) ? exit.value.freshForMs : 0),
+        keyOf: scopeKey,
+        lookup: mint,
+        freshUntil: ({ expiresAt }) => expiresAt - TOKEN_REFRESH_MARGIN_MS,
       });
-
-      const rejected = (token: string) =>
-        Cache.entries(tokens).pipe(
-          Effect.flatMap((entries) =>
-            Effect.forEach(
-              [...entries].filter(([, cached]) => cached.token === token),
-              ([scope]) => Cache.invalidateWhen(tokens, scope, (cached) => cached.token === token),
-              { discard: true },
-            ),
-          ),
-        );
-
-      const token = (scope: TokenScope) =>
-        Cache.get(tokens, scope).pipe(Effect.map(({ token, expiresAt }): InstallationToken => ({ token, expiresAt })));
+      const token = tokens.get;
+      const rejected = (refused: string) => tokens.forget((cached) => cached.token === refused);
 
       const login = `${settings.appSlug}[bot]`;
-      const bots = yield* Cache.makeWith(
-        (scope: TokenScope) =>
+      const bots = yield* makeCompletedCache({
+        capacity: TOKEN_CACHE_CAPACITY,
+        keyOf: scopeKey,
+        lookup: (scope: TokenScope) =>
           Effect.gen(function* () {
             const { token: bearer } = yield* token(scope);
             const request = HttpClientRequest.get(`${api}/users/${encodeURIComponent(login)}`).pipe(authorized(bearer));
@@ -142,9 +134,9 @@ export const layerGitHubApp = (settings: GitHubSettings): Layer.Layer<GitHubApp,
               Effect.tapError((error) => (error.kind === "unauthorized" ? rejected(bearer) : Effect.void)),
             );
           }),
-        { capacity: TOKEN_CACHE_CAPACITY, timeToLive: (exit) => (Exit.isSuccess(exit) ? "1 day" : 0) },
-      );
+        freshUntil: (_bot, now) => now + BOT_FRESH_MS,
+      });
 
-      return GitHubApp.of({ settings, transport, token, rejected, bot: (scope) => Cache.get(bots, scope) });
+      return GitHubApp.of({ settings, transport, token, rejected, bot: bots.get });
     }),
   );

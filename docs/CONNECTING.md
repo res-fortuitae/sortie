@@ -220,7 +220,8 @@ repository. Deploy builds the snapshot.
 
 1. A package like `packages/integration-linear`: `Integration` from `packages/core/src/Integration.ts` as a `Layer`.
    Required: `id`, `decode` (verify the signature, apply `TriggerAllowlist`, return events), `acknowledge`, `reporter`.
-   Optional: `deliver`, `deliveryId`, `respond`, `enrich`, `install`.
+   Optional: `deliver`, `deliveryId`, `respond`, `enrich`, `usage`. OAuth installs are an `InstallFlow`, added in
+   `apps/control-plane/src/InstallFlows.ts`.
 2. Its settings in the package's own `Config.ts` with `whenConfigured`, named in `apps/control-plane/src/Settings.ts`; its
    owner ids in `OwnerSettings` (`packages/core/src/Settings.ts`), and its actor in `TriggerAllowlist.ts`.
 3. One line in `enabled` in `apps/control-plane/src/Integrations.ts`, and the package in that
@@ -256,6 +257,6 @@ If the other system can sign requests itself, use the HTTP API instead: no code 
 | Waiting, "usage limit" | Plan limit; it resumes by itself |
 | `queued` for long | 3 sessions already run |
 | `provision_failed` / `provision_timeout` | Unknown `BOAT_ENVIRONMENT`; or the VM cannot reach `VM_PUBLIC_URL` (allowlist, dead tunnel); or the minted Boat key expired |
-| `push_failed` | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, good for a day; `GET /v1/sessions/<id>` gives a new one. Kept 30 days |
+| Warning "The push to … failed" | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, good for a day; `GET /v1/sessions/<id>` gives a new one. Kept 30 days |
 | "Sortie could not start this session; an internal service was unavailable" | The queue retried for a quarter of an hour, then gave the event up to its dead-letter consumer. Ask again, or redeliver the webhook |
 | "Stored token cannot be read" | `ENCRYPTION_KEY` changed. Add it again |

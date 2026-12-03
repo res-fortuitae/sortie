@@ -160,7 +160,14 @@ export const SessionRecord = Schema.Struct({
   rescue: Schema.NullOr(RescueRef),
   pullRequest: Schema.NullOr(PullRequestRef),
   /** `due`: a push arrived and the pull request is not known yet. */
-  pull: Schema.Struct({ state: Schema.Literals(["idle", "due", "gave_up"]), attempts: Schema.Int, nextAt: At }),
+  pull: Schema.Struct({
+    state: Schema.Literals(["idle", "due", "gave_up"]),
+    /** Those a rate limit answered are not counted. */
+    attempts: Schema.Int,
+    nextAt: At,
+    /** Until then GitHub refuses; nothing waits for that. */
+    limitedUntil: Schema.optionalKey(At),
+  }),
 
   deletions: Schema.Array(Deletion),
   /** Whether every VM so far is verified deleted is `deletions.length === 0`. */
