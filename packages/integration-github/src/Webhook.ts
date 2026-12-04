@@ -39,6 +39,7 @@ const Issue = Schema.Struct({
   user: Schema.NullOr(Account),
   /** Present when the issue is a pull request. */
   pull_request: Schema.optionalKey(Schema.Unknown),
+  updated_at: Schema.optionalKey(Schema.String),
   comments: Schema.optionalKey(Schema.Int),
 });
 
@@ -48,6 +49,7 @@ const PullRequest = Schema.Struct({
   body: nullable(Schema.String),
   html_url: Schema.String,
   user: Schema.NullOr(Account),
+  updated_at: Schema.optionalKey(Schema.String),
   head: Schema.Struct({
     sha: Schema.String,
     ref: Schema.String,

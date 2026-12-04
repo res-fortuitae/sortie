@@ -250,7 +250,14 @@ describe("starting", () => {
         commentId: "555",
         commentCount: "1",
       },
+      messageId: "comment:555",
     });
+  });
+
+  test("a label asks again when it is set again, not when its delivery is", async () => {
+    const event = await started(issueLabeled({ label: "agent:reviewer" }));
+    expect(event.messageId).toMatch(/^label:agent:reviewer:\d{4}-/);
+    expect((await started(issueLabeled({ label: "agent:reviewer" }))).messageId).toBe(event.messageId);
   });
 
   test("the agent is passed on as typed, never replaced", async () => {
@@ -664,7 +671,9 @@ describe("reporter", () => {
       (i) => reportEvent(i.reporter(context), { _tag: "AuthRequired", url: "https://worker.test/s?t=1", providerName: "GitHub", text: "Connect" }),
       github,
     );
-    expect(github.state.comments.some((c) => c.body.includes("[Connect GitHub](https://worker.test/s?t=1)"))).toBe(true);
+    expect(github.state.comments.some((c) => c.body.includes("needs GitHub credentials"))).toBe(true);
+    // The settings link is a secret of the requester.
+    expect(JSON.stringify(github.state.comments)).not.toContain("worker.test/s");
   });
 
   test("a session of unknown origin is a final error", async () => {

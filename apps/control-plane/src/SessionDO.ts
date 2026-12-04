@@ -9,26 +9,13 @@ import {
   ACK_TAG,
   type CommandFrame,
   ControlCommand,
-  Crypto,
   DurableStore,
-  type InboundEvent,
-  layerEventOutbox,
   loadSettings,
   RunnerChannel,
   SessionStore,
 } from "@sortie/core";
 import { environments } from "@sortie/environments";
-import {
-  Background,
-  EnvironmentCatalog,
-  layerSessionEngine,
-  type PromptResult,
-  SealFailed,
-  SessionEngine,
-  SessionSecrets,
-  SessionSettings,
-  type StartResult,
-} from "@sortie/session";
+import { Background, SessionEngine } from "@sortie/session";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,15 +23,15 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { bindBoatCalls, layerBoatProvider, SandboxBindings } from "./Boat.ts";
-import { layerGitIdentities, layerModelKeys, layerPullRequests } from "./GitHubActors.ts";
+import { engineRpc } from "./EngineRpc.ts";
 import { kvOver, storeOver } from "./Kv.ts";
-import { layerControlPlane } from "./Services.ts";
+import { layerRegistries } from "./Services.ts";
+import { layerSession } from "./Session.ts";
 import { tenantLookup } from "./Stubs.ts";
 import TenantDO from "./TenantDO.ts";
-import { requestUrl } from "./Upstream.ts";
+import { layerHttpClient } from "./Upstream.ts";
 
 const RUNNER_TAG = "runner";
 type State = Cloudflare.DurableObjectState["Service"];
@@ -66,7 +53,8 @@ const layerStore = (state: State): Layer.Layer<SessionStore> => {
         Effect.gen(function* () {
           const current = yield* state.storage.getAlarm();
           if (at === current) return;
-          yield* at === null ? state.storage.deleteAlarm() : state.storage.setAlarm(at);
+          // "Now" may be said as 0, which workerd refuses.
+          yield* at === null ? state.storage.deleteAlarm() : state.storage.setAlarm(Math.max(1, at));
         }),
       ).pipe(Effect.catchDefect(failure("setAlarm"))),
     getAlarm: inEvent(state.storage.getAlarm()).pipe(
@@ -113,57 +101,28 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
     return Effect.gen(function* () {
       // ── instance phase ──
-      const byId = new Map(environments.map((spec) => [spec.id, spec] as const));
-      const secret = Redacted.value(settings.encryptionKey);
-      const platform = Layer.mergeAll(
-        layerStore(state),
-        layerChannel(state),
-        Layer.succeed(EnvironmentCatalog, { get: (id) => byId.get(id) }),
-        Layer.succeed(SessionSettings, {
-          vmOrigin: settings.vmPublicUrl,
-          maxSessionSeconds: settings.limitOverrides.maxSessionSeconds,
-        }),
-        Layer.succeed(SessionSecrets, {
-          seal: (text) => Crypto.seal(secret, Redacted.value(text)),
-          open: (sealed) =>
-            Crypto.open(secret, sealed).pipe(
-              Effect.map((text) => Redacted.make(text)),
-              Effect.mapError(() => new SealFailed()),
-            ),
-        }),
-        Layer.succeed(Background, { run: (effect) => inEvent(state.waitUntil(effect)) }),
-        layerModelKeys(tenants, settings.encryptionKey, settings.publicUrl),
-      );
-      const actors = Layer.mergeAll(
-        layerPullRequests(tenants),
-        layerGitIdentities(tenants, settings.github.appSlug),
-        layerBoatProvider({ calls, environments: byId, boatEnvironment: settings.boat.environment }),
-      );
       const context = yield* Layer.build(
-        layerSessionEngine.pipe(
-          Layer.provide(layerEventOutbox),
-          Layer.provide(platform),
-          Layer.provide(actors),
-          Layer.provide(layerControlPlane(settings, tenants)),
+        layerSession({ settings, environments, tenants }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerStore(state),
+              layerChannel(state),
+              Layer.succeed(Background, { run: (effect) => inEvent(state.waitUntil(effect)) }),
+              layerBoatProvider({
+                calls,
+                environments: new Map(environments.map((spec) => [spec.id, spec] as const)),
+                boatEnvironment: settings.boat.environment,
+              }),
+              layerRegistries,
+            ),
+          ),
+          Layer.provide(layerHttpClient),
         ),
       );
       const engine = Context.get(context, SessionEngine);
 
       return {
-        start: (event: InboundEvent, origin: string): Effect.Effect<StartResult> =>
-          event._tag === "SessionStarted"
-            ? Effect.orDie(engine.start(event, origin))
-            : Effect.die(new Error(`start of a ${event._tag}`)),
-        prompt: (event: InboundEvent): Effect.Effect<PromptResult> =>
-          event._tag === "UserPrompted"
-            ? Effect.orDie(engine.prompt(event))
-            : Effect.die(new Error(`prompt of a ${event._tag}`)),
-        stop: () => Effect.orDie(engine.stop),
-        resume: () => Effect.orDie(engine.resume),
-        status: () => Effect.orDie(engine.view),
-        events: (after: number, limit: number) => Effect.orDie(engine.events(after, limit)),
-        authorize: (token: string) => Effect.orDie(engine.authorize(token)),
-        sweep: () => engine.alarm,
+        ...engineRpc(engine),
         alarm: () => engine.alarm,
 
         /** The runner's control WebSocket (`/vm/<key>/ws`). */
@@ -172,8 +131,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           if (request.headers["upgrade"]?.toLowerCase() !== "websocket") {
             return HttpServerResponse.text("expected websocket upgrade", { status: 426 });
           }
-          const bearer = /^Bearer\s+(.+)$/i.exec(request.headers["authorization"] ?? "")?.[1];
-          const token = bearer ?? requestUrl(request).searchParams.get("token") ?? "";
+          const token = /^Bearer\s+(.+)$/i.exec(request.headers["authorization"] ?? "")?.[1] ?? "";
           if ((yield* engine.authorize(token)) === null) {
             return HttpServerResponse.text("invalid session token", { status: 401 });
           }

@@ -222,7 +222,7 @@ describe("variables and responses", () => {
     // Responses shaped by the schema decode in our code.
     expect(installed).toMatchObject({ tenantId: "org-1", tenantName: "Acme" });
     expect(events).toHaveLength(1);
-    expect((events[0] as Extract<InboundEvent, { _tag: "SessionStarted" }>).hints.labels).toEqual(["env:web", "bug"]);
+    expect((events[0] as Extract<InboundEvent, { _tag: "SessionStarted" }>).hints).toEqual({});
   });
 
   test("agentActivityCreate content and signal payloads match the schema's types and rules", async () => {

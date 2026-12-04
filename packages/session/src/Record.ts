@@ -2,6 +2,7 @@
 import {
   AgentAuthMode,
   AgentName,
+  AgentSpec,
   ControlCommand,
   HandoffResult,
   PullRequestRef,
@@ -95,6 +96,8 @@ export const SessionRecord = Schema.Struct({
   origin: Schema.String,
   meta: Schema.Record(Schema.String, Schema.String),
   metadata: Schema.Record(Schema.String, Schema.String),
+  /** Sessions between a person and this one. */
+  depth: Schema.Int,
 
   agent: AgentName,
   environment: Schema.String,
@@ -102,6 +105,8 @@ export const SessionRecord = Schema.Struct({
   push: Schema.Boolean,
   openPullRequest: Schema.Boolean,
   handoffs: Schema.Array(AgentName),
+  /** The MCP servers (and tools) of the agent as it was started. */
+  mcp: AgentSpec.fields.mcp,
   repo: RepoRef,
   branch: Schema.String,
   limits: EffectiveLimits,

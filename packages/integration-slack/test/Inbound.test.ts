@@ -100,6 +100,7 @@ describe("starting", () => {
         task: { title: "fix <b>", body: "fix <b>" },
         hints: { agent: "coder", repository: "acme/app" },
         meta: { channel: "C1", threadTs: "1700000000.000100", messageTs: "1700000000.000100", userId: OWNER },
+        messageId: "1700000000.000100",
       },
     ]);
     expect(requests).toEqual([]);
@@ -158,16 +159,14 @@ describe("starting", () => {
     expect(answer?.headers["authorization"]).toBeUndefined();
     expect(bodyOf(answer)).toMatchObject({ response_type: "ephemeral" });
   });
-  test("acknowledge opens the thread before replies arrive, and shows the status", async () => {
-    const { value, requests } = await runOk((slack) =>
+  test("acknowledge shows the status", async () => {
+    const { requests } = await runOk((slack) =>
       Effect.gen(function* () {
         const [started] = yield* slack.decode(yield* signed(mention(`<@${BOT}> coder fix`)));
         if (started?._tag !== "SessionStarted") return yield* Effect.die("not started");
         yield* slack.acknowledge(started);
-        return yield* slack.decode(yield* signed(message("and tests", { thread_ts: "1700000000.000100", ts: "1700000002.1" })));
       }),
     );
-    expect(value).toMatchObject([{ _tag: "UserPrompted", body: "and tests", messageId: "1700000002.1" }]);
     expect(calls(requests, "agents.sessions.setStatus")).toEqual([
       { channel_id: "C1", thread_ts: "1700000000.000100", status: "processing", title: "fix", initiator_user_id: OWNER },
     ]);

@@ -29,7 +29,7 @@ export interface InboundResponse {
 export class InvalidWebhook extends Schema.TaggedError<InvalidWebhook>()("InvalidWebhook", {
   reason: Schema.String,
   /** Absent: treated as an authentication failure. */
-  code: Schema.optionalKey(Schema.Literals(["unauthenticated", "stale", "malformed"])),
+  code: Schema.optionalKey(Schema.Literals(["unauthenticated", "stale", "malformed", "unavailable"])),
 }) {}
 
 export class IntegrationError extends Schema.TaggedError<IntegrationError>()("IntegrationError", {
@@ -75,11 +75,14 @@ export interface ReporterContext extends SessionRef {
 export interface Integration {
   /** Route segment and `source` value, e.g. `linear` → `/hooks/linear`. */
   readonly id: string;
+  /** It has no webhook: `/hooks/<id>` does not exist. */
+  readonly outboundOnly?: true;
   /** Verify + decode a webhook. Unknown/irrelevant events decode to `[]`. */
   readonly decode: (request: InboundRequest) => Effect.Effect<ReadonlyArray<InboundEvent>, InvalidWebhook>;
   /**
    * Called at the edge before the event is queued, so slow app deadlines
-   * (Linear: first activity within 10s) are met before any VM boots.
+   * (Linear: first activity within 10s) are met before any VM boots. Repeated
+   * when queueing failed; its own failure is only logged.
    */
   readonly acknowledge: (event: SessionStarted) => Effect.Effect<void, IntegrationError>;
   /**
@@ -90,7 +93,8 @@ export interface Integration {
   readonly reporter: (context: ReporterContext) => Reporter;
   /**
    * The app's unique id of this delivery (`Linear-Delivery`, `event_id`,
-   * `X-GitHub-Delivery`), read after `decode` verified it; repeats are dropped.
+   * `X-GitHub-Delivery`), read after `decode` verified the request. It may be
+   * unsigned, so the signed body counts as well: a repeat of either is dropped.
    */
   readonly deliveryId?: (request: InboundRequest) => string | undefined;
   /**
@@ -108,13 +112,14 @@ export interface Integration {
 }
 
 /** An OAuth2 token grant as stored by the control plane (times in epoch ms). */
-export interface OAuthGrant {
-  readonly accessToken: string;
-  readonly refreshToken?: string;
-  readonly expiresAt?: number;
-  readonly refreshTokenExpiresAt?: number;
-  readonly scope?: string;
-}
+export const OAuthGrant = Schema.Struct({
+  accessToken: Schema.String,
+  refreshToken: Schema.optionalKey(Schema.String),
+  expiresAt: Schema.optionalKey(Schema.Finite),
+  refreshTokenExpiresAt: Schema.optionalKey(Schema.Finite),
+  scope: Schema.optionalKey(Schema.String),
+});
+export type OAuthGrant = typeof OAuthGrant.Type;
 
 export interface InstallFlow {
   /** URL to send an admin to in order to install the app. */
@@ -170,6 +175,9 @@ export const reportEvent = (reporter: Reporter, body: SessionEventBody): Effect.
         : reporter.action(body.tool, body.parameter, body.result);
     case "Message":
       return reporter.response(body.text);
+    // For the event log.
+    case "McpCall":
+      return Effect.void;
     case "Warning":
     case "RateLimited":
       return reporter.thought(body.text);

@@ -4,28 +4,26 @@
  * the shapes cross the DO RPC boundary unchanged; everything else depends on
  * these interfaces only, which keeps it testable with in-memory fakes.
  */
-import type { InboundEvent, OAuthGrant } from "@sortie/core";
-import type { EventPage, PromptResult, SessionGrant, SessionView, StartResult } from "@sortie/session";
+import { OAuthGrant, type SessionKey, type SessionMcpCredential, type SessionStarted } from "@sortie/core";
+import type { EventPage, Machine, PromptResult, SessionGrant, SessionView, StartResult, UserPrompted } from "@sortie/session";
 import type * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 // ── TenantDO ────────────────────────────────────────────────────────────────
 
-export interface GitHubIdentity {
-  readonly id: number;
-  readonly login: string;
-  readonly name?: string;
-  readonly noreplyEmail: string;
-}
+export const GitHubIdentity = Schema.Struct({
+  id: Schema.Finite,
+  login: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  noreplyEmail: Schema.String,
+});
+export type GitHubIdentity = typeof GitHubIdentity.Type;
 
-export interface TenantInstall {
-  readonly grant: OAuthGrant;
-  readonly tenantName: string;
-}
+export const TenantInstall = Schema.Struct({ grant: OAuthGrant, tenantName: Schema.String });
+export type TenantInstall = typeof TenantInstall.Type;
 
-export interface TenantGitHubLink {
-  readonly grant: OAuthGrant;
-  readonly identity: GitHubIdentity;
-}
+export const TenantGitHubLink = Schema.Struct({ grant: OAuthGrant, identity: GitHubIdentity });
+export type TenantGitHubLink = typeof TenantGitHubLink.Type;
 
 export interface ModelKey {
   readonly key: string;
@@ -87,17 +85,24 @@ export interface TenantRpc extends KvRpc {
 
 export type ProxyGrant = SessionGrant;
 
+/** Unsealed, for this one call: redacted values do not survive it. */
+export type SessionCredentialsEncoded = Readonly<Record<string, typeof SessionMcpCredential.Encoded>>;
+
+/** A call that cannot be made, or that failed, dies. */
+export type SessionLookup = (sessionKey: SessionKey) => SessionRpc;
+
 export interface SessionRpc {
-  /** Idempotent: a session that exists is returned. */
-  readonly start: (event: InboundEvent, origin: string) => Effect.Effect<StartResult>;
+  /** Idempotent: a session that exists is returned; a new message to it is a follow-up. */
+  readonly start: (event: SessionStarted, origin: string) => Effect.Effect<StartResult>;
   /** Idempotent by `messageId`. */
-  readonly prompt: (event: InboundEvent) => Effect.Effect<PromptResult>;
+  readonly prompt: (event: UserPrompted, credentials?: SessionCredentialsEncoded) => Effect.Effect<PromptResult>;
   /** `null` from any of these: no such session. */
   readonly stop: () => Effect.Effect<SessionView | null>;
   readonly resume: () => Effect.Effect<SessionView | null>;
   readonly status: () => Effect.Effect<SessionView | null>;
   readonly events: (after: number, limit: number) => Effect.Effect<EventPage | null>;
   readonly authorize: (token: string) => Effect.Effect<ProxyGrant | null>;
+  readonly audit: (calls: ReadonlyArray<Machine.McpCall>) => Effect.Effect<void>;
   /** Re-check timers and owed work, as the alarm does. */
   readonly sweep: () => Effect.Effect<void>;
 }

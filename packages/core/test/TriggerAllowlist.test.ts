@@ -42,6 +42,10 @@ describe("refuseTrigger", () => {
     for (const actor of [slack, github, linear]) expect(refuseTrigger(none, actor)).toBe("not_configured");
   });
 
+  test("no Slack team is any team", () => {
+    expect(refuseTrigger({ ...owner, slack: { teamIds: [], userIds: ["U1"] } }, slack)).toBe("not_configured");
+  });
+
   test("bots, strangers, other places and public repositories are refused", () => {
     expect(refuseTrigger(owner, { ...slack, isBot: true })).toBe("bot");
     expect(refuseTrigger(owner, { ...slack, userId: "U2" })).toBe("user");

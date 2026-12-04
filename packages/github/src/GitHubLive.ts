@@ -18,6 +18,7 @@ export const GITHUB_API_VERSION = "2026-03-10";
 /** Installation tokens are refreshed this long before they expire. */
 export const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
 
 // ---------------------------------------------------------------------------
@@ -85,12 +86,8 @@ export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never
           const text = yield* response.text.pipe(
             Effect.mapError((cause) => new GitHubError({ operation, status: response.status, message: cause.message })),
           );
-          let json: unknown = text;
-          try {
-            json = text.length === 0 ? null : JSON.parse(text);
-          } catch {
-            // leave as text
-          }
+          // Not JSON: described as the text it is.
+          const json: unknown = text.length === 0 ? null : Option.getOrElse(parseJson(text), () => text);
           if (options.allow404 && response.status === 404) return undefined;
           if (response.status < 200 || response.status >= 300) {
             return yield* new GitHubError({
@@ -193,14 +190,15 @@ export const layerGitHub = (settings: GitHubSettings): Layer.Layer<GitHub, never
             });
           }
           const now = yield* Clock.currentTimeMillis;
-          const grant: { -readonly [K in keyof OAuthGrant]: OAuthGrant[K] } = { accessToken: body.access_token };
-          if (body.refresh_token) grant.refreshToken = body.refresh_token;
-          if (body.expires_in !== undefined) grant.expiresAt = now + body.expires_in * 1000;
-          if (body.refresh_token_expires_in !== undefined) {
-            grant.refreshTokenExpiresAt = now + body.refresh_token_expires_in * 1000;
-          }
-          if (body.scope) grant.scope = body.scope;
-          return grant as OAuthGrant;
+          return {
+            accessToken: body.access_token,
+            ...(body.refresh_token ? { refreshToken: body.refresh_token } : {}),
+            ...(body.expires_in === undefined ? {} : { expiresAt: now + body.expires_in * 1000 }),
+            ...(body.refresh_token_expires_in === undefined
+              ? {}
+              : { refreshTokenExpiresAt: now + body.refresh_token_expires_in * 1000 }),
+            ...(body.scope ? { scope: body.scope } : {}),
+          } satisfies OAuthGrant;
         });
 
       const getAuthenticatedUser = (accessToken: string) =>

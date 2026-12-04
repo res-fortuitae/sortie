@@ -3,6 +3,7 @@
  * Everything here runs unchanged in workerd, Node and Bun.
  */
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const encoder = new TextEncoder();
@@ -32,9 +33,6 @@ export const timingSafeEqual = (a: string, b: string): boolean => {
   return diff === 0;
 };
 
-export const randomToken = (bytes = 32): string =>
-  toBase64Url(crypto.getRandomValues(new Uint8Array(bytes)));
-
 export const sha256Hex = (data: string): Effect.Effect<string> =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", encoder.encode(data))).pipe(Effect.map(toHex));
 
@@ -61,6 +59,10 @@ export const verifyHmacSha256Hex = (
   hmacSha256Hex(secret, data).pipe(
     Effect.map((expected) => timingSafeEqual(expected, signatureHex.trim().toLowerCase())),
   );
+
+/** A key for one purpose, independent of every other purpose's. */
+export const deriveKey = (secret: string, purpose: string): Effect.Effect<string> =>
+  hmacSha256Hex(secret, `sortie:key:${purpose}`);
 
 // ---------------------------------------------------------------------------
 // Envelope encryption for credentials at rest (AES-256-GCM, key from secret).
@@ -102,10 +104,12 @@ export const open = (secret: string, sealed: string): Effect.Effect<string, Seal
 // Signed, expiring links (settings pages, OAuth `state`).
 // ---------------------------------------------------------------------------
 
-export interface LinkClaims {
-  readonly [key: string]: string | number;
-  readonly exp: number;
-}
+export const LinkClaims = Schema.StructWithRest(Schema.Struct({ exp: Schema.Finite }), [
+  Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Finite])),
+]);
+export type LinkClaims = typeof LinkClaims.Type;
+
+const decodeClaims = Schema.decodeUnknownOption(Schema.fromJsonString(LinkClaims));
 
 export const signClaims = (secret: string, claims: LinkClaims): Effect.Effect<string> => {
   const payload = toBase64Url(encoder.encode(JSON.stringify(claims)));
@@ -115,12 +119,12 @@ export const signClaims = (secret: string, claims: LinkClaims): Effect.Effect<st
 export const verifyClaims = (
   secret: string,
   token: string,
-  now: number = Date.now(),
+  now: number,
 ): Effect.Effect<LinkClaims | undefined> =>
   Effect.gen(function* () {
     const [payload, sig] = token.split(".");
     if (!payload || !sig) return undefined;
     if (!(yield* verifyHmacSha256Hex(secret, payload, sig))) return undefined;
-    const claims = JSON.parse(decoder.decode(fromBase64Url(payload))) as LinkClaims;
-    return typeof claims.exp === "number" && claims.exp > now ? claims : undefined;
+    const claims = decodeClaims(decoder.decode(fromBase64Url(payload)));
+    return Option.getOrUndefined(Option.filter(claims, ({ exp }) => exp > now));
   });

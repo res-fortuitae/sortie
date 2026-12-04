@@ -22,7 +22,9 @@
     "@sortie/session": "workspace:*",
     "@sortie/mcp-proxy": "workspace:*",
     "@sortie/integration-slack": "workspace:*",
-    "@sortie/integration-github": "workspace:*"
+    "@sortie/integration-github": "workspace:*",
+    "@distilled.cloud/boat-dev": "1.0.0-rc.20",
+    "@sortie/client": "workspace:*"
   },
   "devDependencies": {
     "@sortie/testing": "workspace:*"

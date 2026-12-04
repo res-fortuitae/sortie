@@ -40,8 +40,6 @@ export const LinearIssue = Schema.Struct({
   title: opt(Schema.String),
   description: opt(Schema.String),
   url: opt(Schema.String),
-  /** `TeamChildWebhookPayload`. */
-  team: opt(Schema.Struct({ key: opt(Schema.String) })),
 });
 export type LinearIssue = typeof LinearIssue.Type;
 
@@ -164,7 +162,6 @@ const delegated = (issue: LinearIssue | undefined): string => {
 const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
   const session = event.agentSession;
   const issue = session.issue ?? undefined;
-  const team = issue?.team?.key ?? undefined;
   const issueId = session.issueId ?? issue?.id ?? undefined;
   const comment = session.comment ?? undefined;
   // Only what the person who started the session wrote is an instruction.
@@ -184,7 +181,7 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
       ...(issue?.url ? { url: issue.url } : {}),
       ...(issue?.identifier ? { identifier: issue.identifier } : {}),
     },
-    hints: { ...(Option.isSome(agent) ? { agent: agent.value } : {}), ...(team ? { team } : {}) },
+    hints: Option.isSome(agent) ? { agent: agent.value } : {},
     meta: {
       ...(issueId ? { issueId } : {}),
       // What `enrich` needs if a label names the agent instead.

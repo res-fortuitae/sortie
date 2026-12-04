@@ -4,7 +4,6 @@ import type {
   InboundResponse,
   Integration,
   Link,
-  OwnerSettings,
   Reporter,
   ReporterContext,
   SessionEvent,
@@ -122,7 +121,6 @@ const plain = (body: string): InboundResponse => ({ status: 200, contentType: "t
 /** The integration over an existing `SlackApi`. */
 export const layerSlackIntegration = (
   settings: Pick<SlackSettings, "signingSecret">,
-  owner: Pick<OwnerSettings["slack"], "teamIds">,
 ): Layer.Layer<SlackIntegration, never, SlackApi | SlackThreads | TriggerAllowlist | AgentRegistry> =>
   Layer.effect(
     SlackIntegration,
@@ -150,14 +148,12 @@ export const layerSlackIntegration = (
           );
 
       const mayTrigger = (actor: Actor): Effect.Effect<boolean> =>
-        owner.teamIds.includes(actor.teamId)
-          ? allowlist.check({ source: SOURCE, teamId: actor.teamId, userId: actor.userId, isBot: false }).pipe(
-              Effect.as(true),
-              Effect.catchTag("TriggerNotAllowed", (refused) =>
-                Effect.logInfo(`slack: ignored ${refused.userId}: ${refused.reason}`).pipe(Effect.as(false)),
-              ),
-            )
-          : Effect.logInfo(`slack: ignored team ${actor.teamId}`).pipe(Effect.as(false));
+        allowlist.check({ source: SOURCE, teamId: actor.teamId, userId: actor.userId, isBot: false }).pipe(
+          Effect.as(true),
+          Effect.catchTag("TriggerNotAllowed", (refused) =>
+            Effect.logInfo(`slack: ignored ${refused.userId} of ${actor.teamId}: ${refused.reason}`).pipe(Effect.as(false)),
+          ),
+        );
 
       // ── inbound ──
 
@@ -168,7 +164,7 @@ export const layerSlackIntegration = (
             duration: LOOKUP_TIMEOUT,
             orElse: () => Effect.fail(new IntegrationError({ integration: SOURCE, message: "timed out" })),
           }),
-          Effect.mapError(() => new InvalidWebhook({ reason: "thread lookup failed" })),
+          Effect.mapError(() => new InvalidWebhook({ reason: "thread lookup failed", code: "unavailable" })),
         );
 
       const started = (
@@ -186,6 +182,7 @@ export const layerSlackIntegration = (
           ...(command.repository === undefined ? {} : { repository: command.repository }),
         },
         meta: { channel: thread.channel, threadTs: thread.threadTs, messageTs, userId: actor.userId },
+        messageId: messageTs,
       });
 
       const said = (message: Extract<Incoming, { _tag: "Said" }>): Effect.Effect<ReadonlyArray<InboundEvent>, InvalidWebhook> =>
@@ -289,9 +286,8 @@ export const layerSlackIntegration = (
 
       const acknowledge = (event: SessionStarted) =>
         Effect.gen(function* () {
-          const { messageTs, userId } = event.meta;
+          const { userId } = event.meta;
           const thread = yield* threadOf(event);
-          yield* threads.open(event, { startedBy: messageTs ?? thread.threadTs });
           yield* api
             .setStatus(thread, "processing", { title: event.task.title, initiator: userId ?? event.requester.id })
             .pipe(within(EDGE_TIMEOUT, "agents.sessions.setStatus"), ignoreErrors("status not set"));
@@ -499,6 +495,5 @@ export const layerSlackIntegration = (
 /** Single workspace: the bot token comes from the settings. */
 export const layerSlack = (
   settings: SlackSettings,
-  owner: Pick<OwnerSettings["slack"], "teamIds">,
 ): Layer.Layer<SlackIntegration, never, HttpClient.HttpClient | SlackThreads | TriggerAllowlist | AgentRegistry> =>
-  layerSlackIntegration(settings, owner).pipe(Layer.provide(layerSlackApi(settings)));
+  layerSlackIntegration(settings).pipe(Layer.provide(layerSlackApi(settings)));

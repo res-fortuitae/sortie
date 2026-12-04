@@ -15,6 +15,7 @@
  * their name, so the bundle is never needed (or shipped) there.
  */
 import * as Boat from "@alchemy.run/boat";
+import type {} from "alchemy/Phase";
 import { agentToolingCommands, type SandboxType } from "@sortie/runner/Sandbox";
 import type { EnvironmentSnapshot } from "@sortie/runner/Environment";
 import * as Context from "effect/Context";
@@ -26,7 +27,8 @@ export class RunnerBundle extends Context.Service<RunnerBundle, { readonly comma
   "sortie/RunnerBundle",
 ) {}
 
-const atRuntime = () => (globalThis as { __ALCHEMY_RUNTIME__?: unknown }).__ALCHEMY_RUNTIME__ !== undefined;
+/** Folded to `true` by Alchemy's bundler, which matches exactly this expression: no cast, no alias. */
+const atRuntime = () => globalThis.__ALCHEMY_RUNTIME__ === true;
 
 /**
  * The runner layer's setup commands. At plan time they come from

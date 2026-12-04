@@ -7,7 +7,6 @@ import {
   type Ids,
   type Integration,
   IntegrationError,
-  InvalidWebhook,
   type Reporter,
 } from "@sortie/core";
 import * as Context from "effect/Context";
@@ -41,7 +40,8 @@ export const layerHttp = (
     Effect.map(makeDeliver(settings), (deliver) =>
       HttpIntegration.of({
         id: SOURCE,
-        decode: () => Effect.fail(new InvalidWebhook({ reason: "sessions are created at /v1/sessions", code: "malformed" })),
+        outboundOnly: true,
+        decode: () => Effect.succeed([]),
         // The answer to the create request was the acknowledgement.
         acknowledge: () => Effect.void,
         reporter: () => reporter,

@@ -11,7 +11,6 @@
     "effect": "^4.1.4",
     "@alchemy.run/boat": "2.0.0-beta.87",
     "alchemy": "2.0.0-beta.87",
-    "@sortie/runner": "workspace:*",
-    "@sortie/core": "workspace:*"
+    "@sortie/runner": "workspace:*"
   }
 }

@@ -8,6 +8,7 @@ import { loadSettings, QueueMessage } from "@sortie/core";
 import { environments } from "@sortie/environments";
 import { SessionSweeps, sweep } from "@sortie/session";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -19,12 +20,14 @@ import * as Stream from "effect/Stream";
 import { bindBoatCalls, layerBoatProvider, SandboxBindings } from "./Boat.ts";
 import { dispatch } from "./Dispatch.ts";
 import { layerRescueR2, RescueBucket } from "./Rescue.ts";
-import { Edge, handleRequest } from "./routes/index.ts";
-import { layerControlPlane } from "./Services.ts";
+import { PendingStarts } from "./PendingStarts.ts";
+import { Edge, handleRequest, layerEdge } from "./routes/index.ts";
+import { layerControlPlane, layerRegistries } from "./Services.ts";
 import SessionDO from "./SessionDO.ts";
 import { sessionLookup, tenantLookup } from "./Stubs.ts";
 import TenantDO from "./TenantDO.ts";
-import { requestUrl } from "./Upstream.ts";
+import { layerSlackThreads } from "./Threads.ts";
+import { layerHttpClient, requestUrl } from "./Upstream.ts";
 import { QueueUnavailable, WebhookSink } from "./Webhooks.ts";
 
 export const SWEEP_CRON = "*/5 * * * *";
@@ -59,18 +62,8 @@ export default Cloudflare.Worker(
           Effect.asVoid,
           Effect.provide(RuntimeContext.phantom),
         ),
-      later: (effect) =>
-        // The event's own services are there whenever an event is handled.
-        Effect.serviceOption(Cloudflare.WorkerExecutionContext).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => effect,
-              onSome: (execution) => execution.waitUntil(effect).pipe(Effect.provide(RuntimeContext.phantom)),
-            }),
-          ),
-        ),
     });
-    const edge = Layer.mergeAll(
+    const platform = Layer.mergeAll(
       Layer.succeed(Edge, { settings, sessions, tenants }),
       layerRescueR2(bucket),
       sink,
@@ -81,10 +74,21 @@ export default Cloudflare.Worker(
         boatEnvironment: settings.boat.environment,
       }),
     );
-    // Built once per isolate (installation tokens are cached inside).
+    // Built once per isolate (installation tokens are cached inside), by the first
+    // event that needs it. Never out of that event's own context: the handlers
+    // would go on seeing its request. Nor may its end take the build with it.
+    const ambient = yield* Effect.context<never>();
     const context = yield* Effect.cached(
-      Layer.build(edge.pipe(Layer.provideMerge(layerControlPlane(settings, tenants)))).pipe(
+      Layer.build(
+        layerEdge.pipe(
+          Layer.provideMerge(platform),
+          Layer.provideMerge(layerControlPlane(settings, tenants, layerSlackThreads(sessions))),
+          Layer.provideMerge(Layer.mergeAll(layerHttpClient, layerRegistries)),
+        ),
+      ).pipe(
         Scope.provide(Scope.makeUnsafe()),
+        Effect.updateContext((_: Context.Context<never>) => ambient),
+        Effect.uninterruptible,
       ),
     );
 
@@ -104,7 +108,13 @@ export default Cloudflare.Worker(
     // ── sweeper ──
     yield* Cloudflare.Workers.cron(SWEEP_CRON, () =>
       Effect.gen(function* () {
-        const report = yield* sweep.pipe(Effect.provide(yield* context));
+        const services = yield* context;
+        const report = yield* sweep.pipe(Effect.provide(services));
+        yield* PendingStarts.pipe(
+          Effect.flatMap(({ expire }) => expire),
+          Effect.catchCause((cause) => Effect.logError("sweeper: expiring pending starts failed", cause)),
+          Effect.provide(services),
+        );
         yield* Effect.logInfo(
           `sweeper: ${report.registered} registered, ${report.deleted.length} deleted, ${report.confirmed} confirmed`,
         );

@@ -1,8 +1,8 @@
 /** Build and sign the requests Slack sends to the app. */
 import { randomId } from "./http.ts";
 
-export const DEFAULT_SLACK_TEAM = "T_FAKE";
-export const DEFAULT_SLACK_BOT_USER = "U_FAKE_BOT";
+export const DEFAULT_SLACK_TEAM = "TFAKE";
+export const DEFAULT_SLACK_BOT_USER = "UFAKEBOT";
 
 export interface SlackRequest {
   readonly body: string;
@@ -20,7 +20,7 @@ export const slackEvent = (
     body: JSON.stringify({
       token: "deprecated",
       team_id: teamId,
-      api_app_id: "A_FAKE",
+      api_app_id: "AFAKE",
       type: "event_callback",
       event_id: options.eventId ?? randomId("Ev"),
       event_time: 1_700_000_000,
@@ -49,11 +49,11 @@ export const slackCommand = (
   formRequest({
     token: "deprecated",
     team_id: DEFAULT_SLACK_TEAM,
-    channel_id: "C_FAKE",
-    user_id: "U_FAKE",
+    channel_id: "CFAKE",
+    user_id: "UFAKE",
     command: "/agent",
     trigger_id: randomId("trigger."),
-    api_app_id: "A_FAKE",
+    api_app_id: "AFAKE",
     ...fields,
   });
 

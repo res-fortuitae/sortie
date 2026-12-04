@@ -2,7 +2,7 @@
  * Which tools a session sees and calls. Calls are read strictly: a message two
  * JSON parsers could read differently is refused rather than interpreted.
  */
-import { isMcpToolAllowed, type McpServerSpec } from "@sortie/core";
+import { isMcpToolAllowed, type McpDecision, type McpServerSpec } from "@sortie/core";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -41,10 +41,16 @@ export const rpcError = (id: RpcError["id"], code: number, message: string): Rpc
   error: { code, message },
 });
 
+/** One `tools/call` of the body; `denied` when the body is refused because of it or of another. */
+export interface Call {
+  readonly tool: string;
+  readonly decision: McpDecision;
+}
+
 export type Decision =
-  | { readonly _tag: "Forward" }
+  | { readonly _tag: "Forward"; readonly calls: ReadonlyArray<Call> }
   /** `reply` is absent when nothing in the body expects an answer. */
-  | { readonly _tag: "Deny"; readonly reply: RpcError | ReadonlyArray<RpcError> | undefined };
+  | { readonly _tag: "Deny"; readonly calls: ReadonlyArray<Call>; readonly reply: RpcError | ReadonlyArray<RpcError> | undefined };
 
 const Message = Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),
@@ -68,6 +74,7 @@ const Batch = Schema.NonEmptyArray(Message);
 const strict = { onExcessProperty: "error" } as const;
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const decodeBody = Schema.decodeUnknownOption(Batch, strict);
+const decodeName = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 const decodeToolCall = Schema.decodeUnknownOption(ToolCall, strict);
 
 /** Does any object of this (valid) JSON text name a key twice, escapes included? */
@@ -113,7 +120,17 @@ export const inspect = (policy: ToolPolicy, text: string): Result.Result<Decisio
   if (Option.isNone(body)) return invalid("envelope");
   const messages: ReadonlyArray<Message> = body.value;
   if (!messages.every(isEnvelope)) return invalid("envelope");
-  if (isUnrestricted(policy)) return Result.succeed({ _tag: "Forward" });
+
+  const called: Array<string> = [];
+  const callsAs = (decision: McpDecision): ReadonlyArray<Call> => called.map((tool) => ({ tool, decision }));
+  if (isUnrestricted(policy)) {
+    for (const message of messages) {
+      if (message.method?.toLowerCase() === TOOLS_CALL) {
+        called.push(Option.match(decodeName(message.params), { onNone: () => "(unreadable)", onSome: ({ name }) => name }));
+      }
+    }
+    return Result.succeed({ _tag: "Forward", calls: callsAs("allowed") });
+  }
 
   const denied = new Set<Message>();
   for (const message of messages) {
@@ -125,9 +142,10 @@ export const inspect = (policy: ToolPolicy, text: string): Result.Result<Decisio
     }
     const call = decodeToolCall(message.params);
     if (Option.isNone(call)) return invalid("tool-call");
+    called.push(call.value.name);
     if (!isAllowed(policy, call.value.name)) denied.add(message);
   }
-  if (denied.size === 0) return Result.succeed({ _tag: "Forward" });
+  if (denied.size === 0) return Result.succeed({ _tag: "Forward", calls: callsAs("allowed") });
 
   const replies = messages.flatMap((message) =>
     message.method === undefined || message.id === undefined
@@ -140,7 +158,7 @@ export const inspect = (policy: ToolPolicy, text: string): Result.Result<Decisio
           ),
         ],
   );
-  return Result.succeed({ _tag: "Deny", reply: batch && replies.length > 0 ? replies : replies[0] });
+  return Result.succeed({ _tag: "Deny", calls: callsAs("denied"), reply: batch && replies.length > 0 ? replies : replies[0] });
 };
 
 const ListResult = Schema.Struct({ result: Schema.Struct({ tools: Schema.Unknown }) });

@@ -17,7 +17,7 @@ const encryptionKey = Redacted.make("k");
 const key = SessionKey.make("s1");
 const sha = "a".repeat(40);
 
-const call = (method: string, url: string, init: { readonly body?: Uint8Array; readonly token?: string } = {}) =>
+const call = (method: string, url: string, init: { readonly body?: Uint8Array; readonly token?: string; readonly type?: string } = {}) =>
   handleRescue(
     {
       encryptionKey,
@@ -37,6 +37,8 @@ const call = (method: string, url: string, init: { readonly body?: Uint8Array; r
                     push: true,
                     costUsd: 0,
                     maxBudgetUsd: 1,
+                    mcp: {},
+                    depth: 0,
                   }
                 : null,
             ),
@@ -45,7 +47,10 @@ const call = (method: string, url: string, init: { readonly body?: Uint8Array; r
     HttpServerRequest.fromWeb(
       new Request(url, {
         method,
-        headers: init.token === undefined ? {} : { authorization: `Bearer ${init.token}` },
+        headers: {
+          "content-type": init.type ?? "application/octet-stream",
+          ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+        },
         ...(init.body === undefined ? {} : { body: init.body.slice().buffer }),
       }),
     ),
@@ -87,6 +92,7 @@ describe("rescue routes", () => {
         expect((yield* call("PUT", url, { body: bytes, token: "bad" })).status).toBe(401);
         expect((yield* call("PUT", url, { body: new Uint8Array(), token: "good" })).status).toBe(400);
         expect((yield* call("PUT", url, { body: new Uint8Array(Limits.maxRescueBytes + 1), token: "good" })).status).toBe(413);
+        expect((yield* call("PUT", url, { body: bytes, token: "good", type: "text/plain" })).status).toBe(415);
         expect((yield* call("POST", url, { token: "good", body: bytes })).status).toBe(405);
         expect(yield* (yield* RescueStore).list(key)).toEqual([]);
       }),

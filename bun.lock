@@ -13,8 +13,10 @@
         "effect": "^4.1.4",
       },
       "devDependencies": {
+        "@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
         "@cloudflare/workers-types": "^5.20261117.1",
         "@distilled.cloud/boat-dev": "1.0.0-rc.20",
+        "@distilled.cloud/cloudflare": "1.0.0-rc.20",
         "@types/bun": "^1.4.4",
         "typescript": "^7.0.2",
       },
@@ -38,7 +40,9 @@
       "dependencies": {
         "@alchemy.run/boat": "2.0.0-beta.87",
         "@alchemy.run/cloudflare": "2.0.0-beta.87",
+        "@distilled.cloud/boat-dev": "1.0.0-rc.20",
         "@sortie/agents": "workspace:*",
+        "@sortie/client": "workspace:*",
         "@sortie/core": "workspace:*",
         "@sortie/environments": "workspace:*",
         "@sortie/github": "workspace:*",
@@ -74,7 +78,6 @@
       "version": "0.1.0",
       "dependencies": {
         "@alchemy.run/boat": "2.0.0-beta.87",
-        "@sortie/core": "workspace:*",
         "@sortie/runner": "workspace:*",
         "alchemy": "2.0.0-beta.87",
         "effect": "^4.1.4",

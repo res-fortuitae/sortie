@@ -16,9 +16,10 @@ export interface SlackThread {
 export class SlackThreads extends Context.Service<
   SlackThreads,
   {
-    /** Called at the edge, before the start is queued: replies sent meanwhile must already match. */
-    readonly open: (ref: SessionRef, thread: SlackThread) => Effect.Effect<void, IntegrationError>;
-    /** A thread that was opened, or whose session exists (`meta.messageTs` is its `startedBy`). */
+    /**
+     * A thread whose session exists, or was accepted at the edge and not (yet)
+     * refused: replies sent before the session exists already match.
+     */
     readonly find: (ref: SessionRef) => Effect.Effect<Option.Option<SlackThread>, IntegrationError>;
   }
 >()("@sortie/integration-slack/SlackThreads") {}

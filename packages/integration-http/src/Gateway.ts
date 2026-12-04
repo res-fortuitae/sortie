@@ -1,5 +1,6 @@
 /** What the HTTP API needs of the session engine; the control plane implements it over its RPC. */
 import type {
+  AgentNotFound,
   ConcurrencyLimit,
   MessageAccepted,
   RepositoryNotAllowed,
@@ -9,7 +10,7 @@ import type {
   SessionView,
   Unavailable,
 } from "@sortie/client";
-import type { AgentName, SessionEvent, SessionKey, SessionStarted } from "@sortie/core";
+import type { AgentName, SessionEvent, SessionKey, SessionMcpCredential, SessionStarted } from "@sortie/core";
 import type { Requester } from "@sortie/core";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -27,6 +28,8 @@ export interface GatewayMessage {
   readonly author: Requester;
   readonly text: string;
   readonly messageId: string;
+  /** Fresh per-session MCP credentials, kept by the session until it ends. */
+  readonly credentials: Readonly<Record<string, SessionMcpCredential>>;
 }
 
 export interface GatewaySession {
@@ -51,7 +54,7 @@ export class SessionGateway extends Context.Service<
     /** Idempotent by `sessionKey`: an existing session answers its status and nothing starts. */
     readonly create: (
       request: GatewayCreate,
-    ) => Effect.Effect<SessionStatus, RepositoryNotAllowed | ConcurrencyLimit | Unavailable>;
+    ) => Effect.Effect<SessionStatus, AgentNotFound | RepositoryNotAllowed | ConcurrencyLimit | Unavailable>;
     /** Idempotent by `messageId`. */
     readonly message: (
       request: GatewayMessage,

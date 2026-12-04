@@ -207,6 +207,7 @@ export const layerGitHubIntegration = (
         Effect.gen(function* () {
           const meta = yield* decodeMeta(context.meta);
           const key = event.sessionKey;
+          if (event.body._tag === "McpCall") return;
           if (isProgress(event.body)) {
             const shown = (yield* Ref.get(stickies)).get(key);
             const now = yield* Clock.currentTimeMillis;

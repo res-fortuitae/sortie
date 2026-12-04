@@ -4,7 +4,7 @@
  * are readable from the Worker and from every Durable Object.
  *
  * Upstream URLs are configurable so `alchemy dev` can point them at the local
- * fakes in `dev/fakes.ts` instead of the real Linear / GitHub / Anthropic.
+ * fakes in `apps/fakes` instead of the real Linear / GitHub / Anthropic.
  */
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -109,6 +109,8 @@ export interface HttpSettings {
   readonly keys: readonly [HttpKey, ...ReadonlyArray<HttpKey>];
   /** Hosts callbacks may be posted to; empty allows none. */
   readonly callbackHosts: ReadonlyArray<string>;
+  /** Longest chain of sessions requesting sessions. */
+  readonly maxDepth: number;
 }
 
 /** Platform-native ids only: never logins, names or emails. */
@@ -125,6 +127,12 @@ export interface OwnerSettings {
 
 /** Key id used for `HTTP_INTEGRATION_SECRET`. */
 export const DEFAULT_HTTP_KEY_ID = "default";
+
+export const DEFAULT_MAX_DEPTH = 3;
+/** No setting allows a longer chain. */
+export const MAX_DEPTH = 10;
+
+const Depth = Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: MAX_DEPTH }));
 
 /** In order of preference: the first one signs callbacks. */
 const HttpKeys = Schema.Array(
@@ -163,13 +171,14 @@ const http: Config.Config<Option.Option<HttpSettings>> = Config.all({
   single: whenConfigured(["HTTP_INTEGRATION_SECRET"], secret("HTTP_INTEGRATION_SECRET")),
   keys: secretJson("HTTP_API_KEYS", HttpKeys),
   callbackHosts: list("HTTP_CALLBACK_HOSTS"),
+  maxDepth: Config.schema(Depth, "HTTP_MAX_DEPTH").pipe(Config.withDefault(DEFAULT_MAX_DEPTH)),
 }).pipe(
-  Config.map(({ single, keys, callbackHosts }) => {
+  Config.map(({ single, keys, callbackHosts, maxDepth }) => {
     const [first, ...rest]: ReadonlyArray<HttpKey> = [
       ...Option.getOrElse(keys, () => []),
       ...Option.toArray(single).map((value) => ({ id: DEFAULT_HTTP_KEY_ID, secret: value })),
     ];
-    return first === undefined ? Option.none() : Option.some({ keys: [first, ...rest], callbackHosts } satisfies HttpSettings);
+    return first === undefined ? Option.none() : Option.some({ keys: [first, ...rest], callbackHosts, maxDepth } satisfies HttpSettings);
   }),
 );
 
@@ -243,7 +252,6 @@ export const SettingsConfig = Config.all({
 
   anthropic: Config.all({
     apiUrl: url("ANTHROPIC_API_URL", "https://api.anthropic.com"),
-    model: url("AGENT_MODEL", "claude-opus-5-5"),
   }),
 });
 

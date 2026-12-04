@@ -25,13 +25,10 @@ export const Task = Schema.Struct({
 });
 export type Task = typeof Task.Type;
 
-/** Hints that pick the agent and, without one, the environment / repo. */
+/** What the trigger asked for besides the task. */
 export const RoutingHints = Schema.Struct({
   /** Requested agent name as typed (unvalidated); an unknown one is an error, never a fallback. */
   agent: Schema.optionalKey(Schema.String),
-  team: Schema.optionalKey(Schema.String),
-  labels: Schema.optionalKey(Schema.Array(Schema.String)),
-  environment: Schema.optionalKey(Schema.String),
   /** `owner/name`; must be allowed by the agent. */
   repository: Schema.optionalKey(Schema.String),
   /** Base branch override. */
@@ -58,6 +55,14 @@ export const InboundEvent = Schema.TaggedUnion({
     meta: Schema.Record(Schema.String, Schema.String),
     /** The requester's opaque metadata, echoed on every outbound event. */
     metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    /** Sessions between a person and this one; absent: a person started it. */
+    depth: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    /**
+     * Stable id of the message that asked. On an existing session a new one is
+     * a follow-up (a running agent is steered, an ended session runs again);
+     * without it every repeat is a redelivery.
+     */
+    messageId: Schema.optionalKey(Schema.String),
   },
   UserPrompted: {
     ...SessionRefFields,

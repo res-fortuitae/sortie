@@ -352,6 +352,24 @@ describe("no credential leaks", () => {
       }),
     ));
 
+  test("every tool call is recorded with its decision, and nothing else of it", () =>
+    run(() => json(pong), (h) =>
+      Effect.gen(function* () {
+        yield* h.reply(path("linear"), post(callOf("get_issue")));
+        yield* h.reply(path("linear"), post([callOf("get_issue"), callOf("delete_issue")]));
+        yield* h.reply(path("linear"), post(ping));
+        // Unrestricted servers are recorded as well.
+        yield* h.reply(path("open"), post(callOf("anything")));
+        expect(h.audited.map(({ server, tool, decision }) => `${server}/${tool} ${decision}`)).toEqual([
+          "linear/get_issue allowed",
+          "linear/get_issue denied",
+          "linear/delete_issue denied",
+          "open/anything allowed",
+        ]);
+        expect(Object.keys(h.audited[0] ?? {}).sort()).toEqual(["decision", "server", "tool"]);
+      }),
+    ));
+
   test("scrub: any chunking, overlaps and partial matches", async () => {
     const secret = "aabaabaac";
     const text = `aab${secret}aabaab${secret}${secret}aabaaba`;

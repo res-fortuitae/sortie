@@ -1,5 +1,4 @@
 import {
-  IdempotencyStore,
   type InboundEvent,
   type InboundRequest,
   type Integration,
@@ -11,15 +10,17 @@ import {
   SessionKey,
   type SessionStarted,
 } from "@sortie/core";
-import { layerIdempotencyMemory } from "@sortie/testing";
+import { layerIdempotencyMemory, makeMemoryStore } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 import { dispatch } from "../src/Dispatch.ts";
-import { handleWebhook, QueueUnavailable, WebhookSink } from "../src/Webhooks.ts";
+import { makePendingStarts, PendingStarts } from "../src/PendingStarts.ts";
+import { handleWebhook, QueueUnavailable, type WebhookServices, WebhookSink } from "../src/Webhooks.ts";
 import { sessionRpc } from "./Harness.ts";
 
 const started: SessionStarted = {
@@ -63,26 +64,26 @@ const world = (overrides: Partial<Integration> = {}) => {
               : Ref.update(queued, (all) => [...all, message]),
           ),
         ),
-      later: (effect) => effect,
     }),
+    Layer.effect(PendingStarts, Effect.map(makeMemoryStore, makePendingStarts)),
   );
   return {
     queued: Ref.get(queued),
     said: Ref.get(said),
     queueDown,
-    run: <A, E>(effect: Effect.Effect<A, E, Integrations | IdempotencyStore | WebhookSink>) =>
+    run: <A, E>(effect: Effect.Effect<A, E, WebhookServices>) =>
       Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.provide(TestClock.layer()))),
   };
 };
 
-const request = (delivery?: string): InboundRequest => ({
+const request = (delivery: string | undefined, body: string): InboundRequest => ({
   method: "POST",
   url: new URL("https://sortie.test/hooks/app"),
   headers: new Headers(delivery === undefined ? {} : { "x-delivery": delivery }),
-  body: "{}",
+  body,
 });
-const post = (delivery?: string, id = "app") =>
-  handleWebhook(id, request(delivery), "https://sortie.test").pipe(
+const post = (delivery?: string, id = "app", body = `{"of":"${delivery}"}`) =>
+  handleWebhook(id, request(delivery, body), "https://sortie.test").pipe(
     Effect.flatMap((response) => Effect.promise(async () => {
       const web = HttpServerResponse.toWeb(response);
       return { status: web.status, body: await web.text() };
@@ -94,13 +95,52 @@ describe("webhook edge", () => {
     const { run, queued, said } = world();
     await run(
       Effect.gen(function* () {
-        expect(yield* post("d1")).toEqual({ status: 200, body: '{"accepted":1}' });
-        expect((yield* post("d1")).body).toContain("duplicate");
-        expect((yield* post("d2")).body).toBe('{"accepted":1}');
+        // Nothing in the answer: Slack would show it.
+        expect(yield* post("d1")).toEqual({ status: 200, body: "" });
+        expect(yield* post("d1")).toEqual({ status: 200, body: "" });
+        expect((yield* post("d2")).status).toBe(200);
         expect((yield* queued).length).toBe(2);
         expect(yield* said).toEqual(["ack", "ack"]);
       }),
     );
+  });
+
+  test("a replay under another id is a repeat, and so is a re-signed retry under the same one", async () => {
+    const { run, queued } = world();
+    await run(
+      Effect.gen(function* () {
+        yield* post("d1", "app", "body");
+        yield* post("forged", "app", "body");
+        yield* post(undefined, "app", "body");
+        yield* post("d1", "app", "body with a new timestamp");
+        expect((yield* queued).length).toBe(1);
+        yield* TestClock.adjust("25 hours");
+        yield* post("d1", "app", "body");
+        expect((yield* queued).length).toBe(2);
+      }),
+    );
+  });
+
+  test("acknowledged before it is queued, and known as pending by then", async () => {
+    const order: Array<string> = [];
+    const { run, queued } = world({
+      acknowledge: () => Effect.sync(() => void order.push("ack")),
+    });
+    await run(
+      Effect.gen(function* () {
+        yield* post("d1");
+        expect(order).toEqual(["ack"]);
+        expect((yield* queued).length).toBe(1);
+        expect(Option.isSome(yield* (yield* PendingStarts).find(SessionKey.make("app_-t_-s")))).toBe(true);
+        yield* TestClock.adjust("11 minutes");
+        expect(Option.isSome(yield* (yield* PendingStarts).find(SessionKey.make("app_-t_-s")))).toBe(false);
+      }),
+    );
+  });
+
+  test("nothing to do is nothing to remember", async () => {
+    const { run } = world({ decode: () => Effect.succeed([]) });
+    expect(await run(post("d1"))).toEqual({ status: 200, body: "" });
   });
 
   test("a delivery that could not be queued is asked for again, and then taken", async () => {
@@ -134,7 +174,10 @@ describe("webhook edge", () => {
     expect(await unauthenticated.run(post())).toEqual({ status: 401, body: '{"error":"unauthenticated"}' });
     const malformed = world({ decode: () => Effect.fail(new InvalidWebhook({ reason: "no body", code: "malformed" })) });
     expect(await malformed.run(post())).toEqual({ status: 400, body: '{"error":"no body"}' });
+    const down = world({ decode: () => Effect.fail(new InvalidWebhook({ reason: "lookup", code: "unavailable" })) });
+    expect((await down.run(post())).status).toBe(503);
     expect((await world().run(post("d", "nope"))).status).toBe(404);
+    expect((await world({ outboundOnly: true }).run(post("d"))).status).toBe(404);
   });
 
   test("an integration that throws or hangs while acknowledging loses nothing", async () => {
@@ -160,12 +203,9 @@ describe("dispatch", () => {
         yield* dispatch((name) => {
           keys.push(name);
           return sessionRpc({
+            status: () => Effect.succeed(null),
             start: (event) =>
-              Effect.succeed({
-                _tag: "Rejected",
-                code: "unknown_agent",
-                message: `No agent named "${event._tag === "SessionStarted" ? event.hints.agent : ""}".`,
-              }),
+              Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: `No agent named "${event.hints.agent}".` }),
           });
         }, message(started));
         expect(yield* said).toEqual(['No agent named "nope".']);
@@ -174,11 +214,31 @@ describe("dispatch", () => {
     );
   });
 
-  test("a prompt that overtook its start is retried by the queue", async () => {
+  const none = () => sessionRpc({ prompt: () => Effect.succeed({ _tag: "UnknownSession" }), stop: () => Effect.succeed(null) });
+
+  test("a message to no session is dropped, and nothing is said", async () => {
+    const { run, said } = world();
+    await run(dispatch(none, message(prompted)));
+    await run(dispatch(none, message({ _tag: "StopRequested", source: "app", tenantId: "t", externalSessionId: "s" })));
+    expect(await run(said)).toEqual([]);
+  });
+
+  test("one that overtook its start is retried by the queue, until the start is refused", async () => {
     const { run } = world();
-    const error = await run(
-      Effect.flip(dispatch(() => sessionRpc({ prompt: () => Effect.succeed({ _tag: "UnknownSession" }) }), message(prompted))),
+    await run(
+      Effect.gen(function* () {
+        yield* (yield* PendingStarts).note(key, "m1");
+        expect((yield* Effect.flip(dispatch(none, message(prompted))))._tag).toBe("SessionNotStarted");
+        yield* dispatch(
+          () =>
+            sessionRpc({
+              status: () => Effect.succeed(null),
+              start: () => Effect.succeed({ _tag: "Rejected", code: "unknown_agent", message: "no" }),
+            }),
+          message(started),
+        );
+        yield* dispatch(none, message(prompted));
+      }),
     );
-    expect(error._tag).toBe("SessionNotStarted");
   });
 });

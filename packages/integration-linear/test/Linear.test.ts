@@ -199,12 +199,12 @@ describe("webhook decoding", () => {
         url: "https://linear.app/acme/issue/ENG-42",
         identifier: "ENG-42",
       },
-      hints: { team: "ENG" },
+      hints: {},
       meta: { issueId: "issue-1" },
     });
   });
 
-  test("enrich fetches labels over GraphQL into routing hints", async () => {
+  test("enrich reads labels over GraphQL; only agent labels count", async () => {
     const http = fakeHttp(labelsHandler(["backend", "repo:acme/api"]));
     const [decoded] = await decodeOk(createdEvent());
     if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
@@ -217,7 +217,7 @@ describe("webhook decoding", () => {
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]!.headers["authorization"]).toBe("Bearer tok-linear-org-1");
     expect(JSON.parse(http.requests[0]!.body)).toMatchObject({ variables: { id: "issue-1" } });
-    expect(enriched.hints).toEqual({ team: "ENG", labels: ["backend", "repo:acme/api"] });
+    expect(enriched.hints).toEqual({});
   });
 
   test("created with a minimal payload", async () => {
@@ -240,7 +240,7 @@ describe("webhook decoding", () => {
 
   test("created falls back to issue description", async () => {
     const [event] = await decodeOk(createdEvent({ promptContext: null }));
-    expect(event).toMatchObject({ task: { context: "It is broken" }, hints: { team: "ENG" } });
+    expect(event).toMatchObject({ task: { context: "It is broken" }, hints: {} });
   });
 
   const enrichWith = async (handler: Handler) => {
@@ -256,12 +256,12 @@ describe("webhook decoding", () => {
 
   test("unreadable labels refuse the session instead of running the default agent", async () => {
     const event = await enrichWith(() => json({ errors: [{ message: "nope", extensions: { userError: true } }] }, 400));
-    expect(event.hints).toEqual({ team: "ENG", agent: UNREADABLE_LABELS });
+    expect(event.hints).toEqual({ agent: UNREADABLE_LABELS });
   });
 
   test("enrich with no labels leaves hints alone", async () => {
     const event = await enrichWith(labelsHandler([]));
-    expect(event.hints).toEqual({ team: "ENG" });
+    expect(event.hints).toEqual({});
   });
 
   test("prompted → UserPrompted (content.body, activity user)", async () => {
@@ -313,8 +313,15 @@ describe("reporter", () => {
     const call = graphqlCall(requests[0]);
     expect(call.query).toContain("agentActivityCreate");
     expect(call.variables).toEqual({
-      input: { agentSessionId: "sess-1", content: { type: "thought", body: "Starting a sandbox for this task…" } },
+      input: {
+        id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
+        agentSessionId: "sess-1",
+        content: { type: "thought", body: "Starting a sandbox for this task…" },
+      },
     });
+    // Repeated when queueing failed: the same activity.
+    const again = await runOk((l) => l.acknowledge(started));
+    expect(graphqlCall(again.requests[0]).variables).toEqual(call.variables);
   });
 
   test("activity payloads", async () => {
@@ -553,7 +560,7 @@ describe("choosing the agent", () => {
 
   test("a label outranks the first word, which goes back into the instruction", async () => {
     const event = await start(mention("@Sortie check the parser"), ["bug", "agent:planner"]);
-    expect(event.hints).toEqual({ agent: "planner", team: "ENG", labels: ["bug", "agent:planner"] });
+    expect(event.hints).toEqual({ agent: "planner" });
     expect(event.task.body).toBe("check the parser");
   });
 
@@ -569,7 +576,7 @@ describe("choosing the agent", () => {
   });
 
   test("a delegation without labels leaves the choice to the default", async () => {
-    expect((await start(createdEvent())).hints).toEqual({ team: "ENG" });
+    expect((await start(createdEvent())).hints).toEqual({});
   });
 
   test("another person's comment is never the instruction", async () => {

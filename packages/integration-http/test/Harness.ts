@@ -58,6 +58,7 @@ export const K2 = key("k2");
 export const settings = (overrides: Partial<HttpApiSettings> = {}): HttpApiSettings => ({
   keys: [K1],
   callbackHosts: ["board.example"],
+  maxDepth: 3,
   owner: { id: "owner-1" },
   ...overrides,
 });

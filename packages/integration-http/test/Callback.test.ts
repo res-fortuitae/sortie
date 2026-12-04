@@ -33,6 +33,7 @@ const context = (meta: Record<string, string> = { callbackUrl: URL_WITH_TOKEN })
 const settings = (overrides: Partial<HttpSettings> = {}): HttpSettings => ({
   keys: [K1],
   callbackHosts: ["board.example"],
+  maxDepth: 3,
   ...overrides,
 });
 
@@ -284,8 +285,7 @@ test("there is no webhook and no unsequenced report", () =>
   run(() =>
     Effect.gen(function* () {
       const integration = yield* HttpIntegration;
-      const request = { method: "POST", url: new URL("https://w.test/hooks/http"), headers: new Headers(), body: "{}" };
-      expect(yield* Effect.flip(integration.decode(request))).toMatchObject({ code: "malformed" });
+      expect(integration.outboundOnly).toBe(true);
       expect(yield* Effect.flip(integration.reporter(context()).response("x"))).toMatchObject({ retryable: false });
     }),
   ));
