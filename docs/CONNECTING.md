@@ -53,9 +53,22 @@ Who may trigger, as platform ids (comma-separated, never names):
 
 ### Point it at your repository
 
-The shipped environments name `acme/sample` and `acme/docs`, and all three agents use `sample`. Set `repo`
-(and `workdir`) in `environments/sample/environment.ts`, or add an environment ([section 9](#9-agents-and-environments)),
-before the first run.
+The shipped environments name `acme/sample` and `acme/docs`, and all three agents use `sample` with
+`repositories: ["acme/*"]`. Before the first run, replace `acme` with your GitHub user or organisation in both
+places, and install the GitHub App on the repositories the agents may use.
+
+An agent works in one repository per session:
+
+| Trigger | Repository |
+|---|---|
+| GitHub | the repository of the issue or pull request |
+| Slack | `@sortie coder repo:owner/name …`, else the environment's |
+| Linear | `@App coder repo:owner/name …`, else the issue's `repo:owner/name` label, else the environment's |
+| HTTP API and Board | the `repository` field, else the environment's |
+
+The environment's repository is baked into its snapshot and starts fastest. Any other is cloned at start, so
+`setupCommands` run in it too: keep them generic, or give a repository with a different toolchain its own
+environment and agent.
 
 ### Deploy
 
@@ -209,7 +222,9 @@ A `Session` server's credential comes with the `/v1` request, per session; see [
 - `tools.builtin` is what exists, `tools.allow` what may run unprompted. Everything else is denied.
 - Editing tools need `git: { push: true }`; `openPullRequest` needs `push`.
 - Skills: `skills/<skill>/SKILL.md` with frontmatter `name` and `description`, imported with `?raw`.
-- `repositories` lists `owner/name` beyond the environment's own. A GitHub trigger in any other repository is refused.
+- `repositories` lists repositories beyond the environment's own: `owner/name`, or `owner/*` for every repository of
+  that owner. A trigger in any other repository is refused, and so is the agent source repository unless
+  `allowAgentSource` is set.
 - `repoConfig` defaults to `"none"`. Use `"text"` to quote root `CLAUDE.md` and `AGENTS.md` as untrusted context, or `"trusted"` to enable Claude project settings.
 - `allowAgentSource: true` explicitly gives the agent access to a checkout containing all deployed agent declarations. It defaults to false.
 - Optional: `result` schema, `handoffs`, `limits`, `auth`, `subagents`, `mcp`.

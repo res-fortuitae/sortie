@@ -20,7 +20,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type { LinearSettings } from "./Config.ts";
 import { decodeData, fail, makeApi } from "./Api.ts";
-import { decodeWebhook, labelAgents, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
+import { decodeWebhook, labelAgents, labelRepositories, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
 
 export class LinearIntegration extends Context.Service<LinearIntegration, Integration>()("LinearIntegration") {}
 
@@ -216,6 +216,16 @@ const withLabelAgent = (event: SessionStarted, labels: ReadonlyArray<string>): S
   return { ...event, task: { ...event.task, body }, hints: { ...event.hints, agent } };
 };
 
+/** A `repo:` label applies unless the prompt names the repository; several of them refuse the session. */
+const withLabelRepository = (event: SessionStarted, labels: ReadonlyArray<string>): SessionStarted => {
+  if (event.hints.repository !== undefined) return event;
+  const repositories = labelRepositories(labels);
+  const [repository] = repositories;
+  if (repository === undefined) return event;
+  const chosen = repositories.length > 1 ? `(the issue has several repo labels: ${repositories.join(", ")})` : repository;
+  return { ...event, hints: { ...event.hints, repository: chosen } };
+};
+
 const ViewerResult = Schema.Struct({
   viewer: Schema.Struct({ id: Schema.String }),
   organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
@@ -347,7 +357,7 @@ export const layerLinear = (
         });
 
       /**
-       * Pick the agent from the issue's labels. Without them a labelled issue
+       * Pick the agent (and repository) from the issue's labels. Without them a labelled issue
        * would run the default agent, so unreadable labels refuse the session
        * unless the prompt itself names the agent.
        */
@@ -358,10 +368,8 @@ export const layerLinear = (
           const token = yield* tokens.accessToken(SOURCE, event.tenantId);
           const data = yield* api.graphql(token, ISSUE_LABELS_QUERY, { id: issueId });
           const { issue } = yield* decodeData("issue labels", IssueLabelsResult)(data);
-          return withLabelAgent(
-            event,
-            issue.labels.nodes.map((l) => l.name),
-          );
+          const labels = issue.labels.nodes.map((l) => l.name);
+          return withLabelRepository(withLabelAgent(event, labels), labels);
         }).pipe(
           Effect.retry({ schedule: Schedule.exponential("500 millis"), times: 2, while: (error) => error.retryable !== false }),
           Effect.timeout(ISSUE_LABELS_TIMEOUT),

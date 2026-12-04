@@ -129,9 +129,13 @@ export interface Directive {
   readonly agent: Option.Option<string>;
   /** That word as written. */
   readonly word: string;
-  /** Everything after the agent. */
+  /** `repo:owner/name` right after the agent. */
+  readonly repository: Option.Option<string>;
+  /** Everything after the agent and repository. */
   readonly rest: string;
 }
+
+const REPOSITORY = /^repo:([\w.-]+\/[\w.-]+)(?=\s|$)\s*/i;
 
 /** `None`: the comment does not start by mentioning anyone. */
 export const parseDirective = (comment: string): Option.Option<Directive> => {
@@ -140,10 +144,13 @@ export const parseDirective = (comment: string): Option.Option<Directive> => {
   if (mention === null) return Option.none();
   const text = body.slice(mention[0].length).trim();
   const word = WORD.exec(text);
+  const afterWord = word === null ? text : text.slice(word[0].length);
+  const repository = REPOSITORY.exec(afterWord);
   return Option.some({
     agent: Option.map(Option.fromNullishOr(word?.[1]), (name) => name.toLowerCase()),
     word: word?.[0].trim() ?? "",
-    rest: word === null ? text : text.slice(word[0].length),
+    repository: Option.fromNullishOr(repository?.[1]),
+    rest: repository === null ? afterWord : afterWord.slice(repository[0].length),
   });
 };
 
@@ -152,6 +159,13 @@ const LABEL = /^agent:\s*(\S+)$/i;
 /** The agents the issue's `agent:<name>` labels name. */
 export const labelAgents = (labels: ReadonlyArray<string>): ReadonlyArray<string> => [
   ...new Set(labels.flatMap((label) => LABEL.exec(label.trim())?.[1]?.toLowerCase() ?? [])),
+];
+
+const REPOSITORY_LABEL = /^repo:\s*([\w.-]+\/[\w.-]+)$/i;
+
+/** The repositories the issue's `repo:owner/name` labels name. */
+export const labelRepositories = (labels: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...new Set(labels.flatMap((label) => REPOSITORY_LABEL.exec(label.trim())?.[1]?.toLowerCase() ?? [])),
 ];
 
 /** Ends a context block's title line, whatever the title holds. */
@@ -181,6 +195,7 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
   const own = session.creator && comment?.userId === session.creator.id ? (comment.body ?? "").trim() : "";
   const directive = parseDirective(own);
   const agent = Option.flatMap(directive, (value) => value.agent);
+  const repository = Option.flatMap(directive, (value) => value.repository);
   const asked = Option.match(directive, { onNone: () => own, onSome: (value) => value.rest });
   // Anyone who can file an issue writes its title: data, like its description.
   const title = oneLine(issue?.title ?? "");
@@ -198,7 +213,10 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
       ...(issue?.url ? { url: issue.url } : {}),
       ...(issue?.identifier ? { identifier: issue.identifier } : {}),
     },
-    hints: Option.isSome(agent) ? { agent: agent.value } : {},
+    hints: {
+      ...(Option.isSome(agent) ? { agent: agent.value } : {}),
+      ...(Option.isSome(repository) ? { repository: repository.value } : {}),
+    },
     meta: {
       ...(issueId ? { issueId } : {}),
       // What `enrich` needs if a label names the agent instead.

@@ -56,7 +56,7 @@ IDEMPOTENCY_KEY=try-1 ./sortie-api.sh POST /v1/sessions '{"agent":"planner","pro
 | Create field | |
 |---|---|
 | `agent`, `prompt` | required. `prompt` is instructions: put only trusted words in it |
-| `title`, `repository`, `baseBranch` | `repository` must be the environment's or in the agent's `repositories` |
+| `title`, `repository`, `baseBranch` | `repository` must be the environment's or covered by the agent's `repositories` (`owner/name` or `owner/*`) |
 | `requester`, `metadata` | `metadata` is echoed on every event |
 | `callback` | `{url, events?}`. `events` narrows progress; `turn_completed` and `session.*` always come |
 | `mcp`, `depth` | below |

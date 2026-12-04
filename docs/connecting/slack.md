@@ -22,7 +22,7 @@ The manifest asks for `app_mentions:read`, `assistant:write`, `channels:history`
 | `@sortie coder fix the flaky test` | Runs `coder` in that thread |
 | `coder fix the flaky test` in a DM | Same |
 | `/agent coder fix the flaky test` | Same, in a new thread. Slack does not allow slash commands inside threads |
-| `@sortie coder repo:owner/name …` | Another repository the agent lists |
+| `@sortie coder repo:owner/name …` | Runs in that repository, if the agent's `repositories` covers it (`owner/*` covers all of an owner's) |
 | a reply in the thread | Follow-up, no mention needed |
 | `stop`, or the stop button | Stops |
 

@@ -8,6 +8,8 @@ export default defineAgent({
   name: "reviewer",
   description: "Reviews the diff on the session branch. Read-only.",
   environment: "sample",
+  // The environment's repository by default; a trigger may name any other `acme` repository.
+  repositories: ["acme/*"],
   model: "opus",
   effort: "high",
   instructions,

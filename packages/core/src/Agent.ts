@@ -103,8 +103,11 @@ export const AgentSpec = Schema.Struct({
   /** Agents a result of this one may be handed to. */
   handoffs: Schema.Array(AgentName),
   git: Schema.Struct({ push: Schema.Boolean, openPullRequest: Schema.Boolean }),
-  /** `owner/name` overrides allowed beyond the environment's own repository. */
-  repositories: Schema.Array(pattern(/^[\w.-]+\/[\w.-]+$/)),
+  /**
+   * Repositories allowed beyond the environment's own: `owner/name`, or `owner/*` for every repository of that
+   * owner the GitHub App is installed on.
+   */
+  repositories: Schema.Array(pattern(/^[\w.-]+\/(?:[\w.-]+|\*)$/)),
   limits: AgentLimits,
 });
 export type AgentSpec = typeof AgentSpec.Type;
