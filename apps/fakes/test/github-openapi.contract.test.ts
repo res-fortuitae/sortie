@@ -8,6 +8,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { GitHubApi, layerGitHubApi } from "@sortie/github";
 import { loadGitHubOpenApiSubset, validateResponse } from "@sortie/github/testing/OpenApi";
 import * as OAuthDocs from "@sortie/github/testing/OAuthDocs";
 import { git, startFakeGitHub, type FakeGitHub } from "../src/index.ts";
@@ -38,7 +42,7 @@ const headers = (token?: string): Record<string, string> => ({
 });
 
 /** Calls the fake and asserts the response is documented + schema-valid. */
-const call = async (method: "GET" | "POST", path: string, token?: string, body?: unknown) => {
+const call = async (method: "GET" | "POST" | "PATCH", path: string, token?: string, body?: unknown) => {
   const url = new URL(path, github.url);
   const res = await fetch(url, {
     method,
@@ -172,5 +176,85 @@ describe("fake GitHub REST vs official description", () => {
       base: "main",
     });
     expect(forbidden.status).toBe(403);
+  });
+
+  test("conversations: comments, reactions, check runs, one pull request", async () => {
+    const { json: inst } = await call("GET", "/repos/acme/sample/installation", appJwt);
+    const mint = async (permissions: Record<string, string>) =>
+      (await call("POST", `/app/installations/${String(inst["id"])}/access_tokens`, appJwt, { repositories: ["sample"], permissions })).json[
+        "token"
+      ] as string;
+    const token = await mint({ issues: "write", pull_requests: "write", checks: "write" });
+    const readOnly = await mint({ issues: "read" });
+
+    const comment = await call("POST", "/repos/acme/sample/issues/12/comments", token, { body: "hello" });
+    expect(comment.status).toBe(201);
+    const id = String(comment.json["id"]);
+    expect((await call("PATCH", `/repos/acme/sample/issues/comments/${id}`, token, { body: "edited" })).json["body"]).toBe("edited");
+    expect((await call("GET", "/repos/acme/sample/issues/12/comments?per_page=100&page=1&since=2020-01-01T00:00:00Z", token)).json).toHaveLength(1);
+    expect((await call("GET", "/repos/acme/sample/issues/13/comments", token)).json).toHaveLength(0);
+    for (const path of ["issues/12", `issues/comments/${id}`, "pulls/comments/5"]) {
+      expect((await call("POST", `/repos/acme/sample/${path}/reactions`, token, { content: "eyes" })).status).toBe(201);
+      expect((await call("POST", `/repos/acme/sample/${path}/reactions`, token, { content: "eyes" })).status).toBe(200);
+    }
+
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const check = await call("POST", "/repos/acme/sample/check-runs", token, {
+      name: "Sortie",
+      head_sha: sha,
+      external_id: "k",
+      status: "in_progress",
+      output: { title: "t", summary: "s" },
+    });
+    expect(check.status).toBe(201);
+    const done = await call("PATCH", `/repos/acme/sample/check-runs/${String(check.json["id"])}`, token, { conclusion: "success" });
+    expect(done.json["status"]).toBe("completed");
+    const list = await call("GET", `/repos/acme/sample/commits/${sha}/check-runs?check_name=Sortie`, token);
+    expect(list.json["total_count"]).toBe(1);
+
+    expect((await call("GET", "/repos/acme/sample/pulls/1", token)).status).toBe(200);
+    expect((await call("GET", "/repos/acme/sample/pulls/99", token)).status).toBe(404);
+
+    // Permissions, narrowing and limits hold (403 and 404 are GitHub's generic answers).
+    const raw = (path: string, bearerToken: string) =>
+      fetch(`${github.url}/repos/${path}`, { method: "POST", headers: headers(bearerToken), body: JSON.stringify({ body: "x" }) });
+    expect((await raw("acme/sample/issues/12/comments", readOnly)).status).toBe(403);
+    expect((await raw("acme/other/issues/12/comments", token)).status).toBe(404);
+    github.state.rateLimited = 1;
+    const limited = await raw("acme/sample/issues/12/comments", token);
+    expect([limited.status, limited.headers.get("retry-after")]).toEqual([403, "1"]);
+  });
+
+  test("the real GitHubApi layer", async () => {
+    github.state.repositoryIds.set("acme/sample", 100001);
+    const { json: inst } = await call("GET", "/repos/acme/sample/installation", appJwt);
+    const pair = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const der = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
+    const api = layerGitHubApi({
+      appId: "424242",
+      appSlug: "fake-app",
+      privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`,
+      clientId: "c",
+      clientSecret: "s",
+      apiUrl: github.url,
+      webUrl: github.url,
+      gitUrl: github.url,
+    }).pipe(Layer.provide(FetchHttpClient.layer));
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubApi;
+        const repo = { installationId: Number(inst["id"]), repositoryId: 100001, owner: "acme", name: "sample" };
+        const comment = yield* gh.createComment(repo, 40, "hi");
+        yield* gh.updateComment(repo, comment.id, "hello");
+        yield* gh.react(repo, { _tag: "Issue", number: 40 }, "eyes");
+        const listed = yield* gh.listComments(repo, 40, { page: 1 });
+        return { listed, bot: yield* gh.botUserId(repo) };
+      }).pipe(Effect.provide(api)),
+    );
+    expect(result.listed.map((c) => [c.body, c.authorId])).toEqual([["hello", result.bot]]);
   });
 });

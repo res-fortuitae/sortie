@@ -32,8 +32,10 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { decodeWebhook, LinearIntegration, layerLinear, MAX_SKEW_MS, OAUTH_SCOPES } from "../src/index.ts";
+import { allowing } from "./Owner.ts";
 import { fakeHttp } from "./FakeHttp.ts";
 
+const owner = allowing("user-1");
 const SECRET = "lin_wh_contract_secret";
 const NOW = Date.UTC(2026, 10, 18, 12, 0, 0);
 
@@ -314,7 +316,7 @@ describe("OAuth install vs Linear's docs", () => {
         return l.install!.authorizeUrl({ redirectUri: "https://worker.test/install/linear/callback", state: "st" });
       }).pipe(
         Effect.provide(
-          layerLinear(settings).pipe(Layer.provide(Layer.merge(fakeHttp(() => new Response(null, { status: 500 })).layer, tokens))),
+          layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(fakeHttp(() => new Response(null, { status: 500 })).layer, tokens, owner))),
         ),
       ),
     );

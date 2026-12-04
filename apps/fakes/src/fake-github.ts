@@ -10,6 +10,12 @@
  *   GET  /users/:login                              (e.g. my-app[bot])
  *   GET  /repos/:o/:r/pulls?head=o:branch&state=open
  *   POST /repos/:o/:r/pulls
+ *   GET  /repos/:o/:r/pulls/:n
+ *   GET|POST /repos/:o/:r/issues/:n/comments        any issue number exists
+ *   PATCH /repos/:o/:r/issues/comments/:id
+ *   POST /repos/:o/:r/issues/:n/reactions, …/issues/comments/:id/reactions, …/pulls/comments/:id/reactions
+ *   GET  /repos/:o/:r/commits/:sha/check-runs
+ *   POST /repos/:o/:r/check-runs   PATCH /repos/:o/:r/check-runs/:id
  * OAuth
  *   GET  /login/oauth/authorize                     302 → redirect_uri?code=…&state=…
  *   POST /login/oauth/access_token                  code | grant_type=refresh_token
@@ -18,6 +24,8 @@
  *   POST /:o/:r.git/git-upload-pack | git-receive-pack
  * Inspection
  *   GET  /__fake/pulls   GET /__fake/refs/:o/:r   GET /__fake/tokens
+ *   GET  /__fake/comments   GET /__fake/check-runs   GET /__fake/reactions
+ *   POST /__fake/rate-limit {requests}   answer the next comment/check/reaction calls with 403
  *   POST /__fake/repos {owner,name}   POST /__fake/reset
  */
 import { join } from "node:path";
@@ -25,7 +33,10 @@ import { mkdirSync } from "node:fs";
 import { bearer, json, randomId, readParams, redirect, serve, type FakeServer, type ListenOptions } from "./http.ts";
 import { ensureRepo, git, httpBackend, listBranches, repoExists } from "./git.ts";
 import {
+  checkRun,
   githubTime,
+  issueComment,
+  reaction,
   installation as installationJson,
   privateUser,
   publicUser,
@@ -44,6 +55,7 @@ export type IssuedToken =
       readonly owner: string;
       /** Repo names (lower-case) the token may access. */
       readonly repositories: ReadonlyArray<string>;
+      readonly permissions: Readonly<Record<string, string>>;
       readonly expiresAt: number;
     }
   | { readonly kind: "user"; readonly login: string; readonly expiresAt: number };
@@ -58,11 +70,47 @@ export interface FakePull {
   readonly base: string;
   readonly draft: boolean;
   readonly headSha: string;
+  /** Owner of the fork the head is in. */
+  readonly fork?: string;
   readonly baseSha: string;
   state: "open" | "closed";
   readonly html_url: string;
   readonly author: string;
   readonly created_at: string;
+}
+
+interface InRepo {
+  readonly owner: string;
+  readonly repo: string;
+}
+
+export interface FakeComment extends InRepo {
+  readonly id: number;
+  readonly issue: number;
+  body: string;
+  readonly author: { readonly id: number; readonly login: string; readonly type: "User" | "Bot" };
+  readonly createdAt: number;
+  updatedAt: number;
+}
+
+export interface FakeReaction extends InRepo {
+  readonly id: number;
+  /** `issues/12`, `issues/comments/555` or `pulls/comments/556`. */
+  readonly subject: string;
+  readonly content: string;
+}
+
+export interface FakeCheckRun extends InRepo {
+  readonly id: number;
+  readonly name: string;
+  readonly headSha: string;
+  readonly externalId: string | null;
+  status: string;
+  conclusion: string | null;
+  title: string | null;
+  summary: string | null;
+  readonly startedAt: number;
+  completedAt: number | null;
 }
 
 export interface FakeGitHubState {
@@ -74,6 +122,13 @@ export interface FakeGitHubState {
   /** Live refresh tokens (single use). */
   refreshTokens: Set<string>;
   pulls: FakePull[];
+  comments: FakeComment[];
+  reactions: FakeReaction[];
+  checkRuns: FakeCheckRun[];
+  /** Calls still to be answered with a rate limit. */
+  rateLimited: number;
+  /** `owner/name` (lower case) → repository id. */
+  repositoryIds: Map<string, number>;
   installations: Map<string, number>;
   readonly user: { readonly id: number; readonly login: string; readonly name: string; readonly email: string };
   readonly botUserId: number;
@@ -152,6 +207,11 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     codes: new Set(),
     refreshTokens: new Set(),
     pulls: [],
+    comments: [],
+    reactions: [],
+    checkRuns: [],
+    rateLimited: 0,
+    repositoryIds: new Map(),
     installations: new Map(),
     user: { id: 1001, login: "octo-fake", name: "Octo Fake", email: "octo-fake@example.com" },
     botUserId: 41898282,
@@ -172,6 +232,16 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if (id === undefined) {
       id = 50000 + state.installations.size + 1;
       state.installations.set(key, id);
+    }
+    return id;
+  };
+
+  const repositoryId = (owner: string, repo: string) => {
+    const key = `${owner}/${repo}`.toLowerCase();
+    let id = state.repositoryIds.get(key);
+    if (id === undefined) {
+      id = 100001 + state.repositoryIds.size;
+      state.repositoryIds.set(key, id);
     }
     return id;
   };
@@ -215,8 +285,12 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       pr.author === state.user.login ? userInfo() : { id: state.botUserId, login: pr.author, type: "Bot", name: null },
     owner: ownerAccount(pr.owner),
     repo: pr.repo,
-    repoId: 100000 + installationId(pr.owner),
-    head: { ref: pr.head, sha: pr.headSha },
+    repoId: repositoryId(pr.owner, pr.repo),
+    head: {
+      ref: pr.head,
+      sha: pr.headSha,
+      ...(pr.fork === undefined ? {} : { repo: { owner: ownerAccount(pr.fork), name: pr.repo, id: repositoryId(pr.fork, pr.repo) } }),
+    },
     base: { ref: pr.base, sha: pr.baseSha },
   });
 
@@ -288,6 +362,146 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     });
   };
 
+  let nextId = 9000;
+
+  const handleConversation = async (request: Request, url: URL, owner: string, repo: string, rest: string, baseUrl: string): Promise<Response> => {
+    const { method } = request;
+    const issued = validToken(bearer(request));
+    if (!issued) return unauthorized();
+    if (!repoExists(gitRoot, owner, repo) || !canAccessRepo(issued, owner, repo)) return notFound();
+    const pull = /^pulls\/(\d+)$/.exec(rest);
+    if (method === "GET" && pull) {
+      const found = state.pulls.find(
+        (p) => p.owner.toLowerCase() === owner.toLowerCase() && p.repo.toLowerCase() === repo.toLowerCase() && p.number === Number(pull[1]),
+      );
+      return found ? json(pullRequest(baseUrl, baseUrl, pullInfo(found))) : notFound();
+    }
+    if (state.rateLimited > 0) {
+      state.rateLimited--;
+      return json({ message: "You have exceeded a secondary rate limit.", documentation_url: DOCS }, 403, { "retry-after": "1" });
+    }
+    const may = (...permissions: ReadonlyArray<string>) =>
+      issued.kind === "user" || permissions.some((name) => issued.permissions[name] === "write");
+    const now = Date.now();
+    const author =
+      issued.kind === "user"
+        ? { id: state.user.id, login: state.user.login, type: "User" as const }
+        : { id: state.botUserId, login: "fake-app[bot]", type: "Bot" as const };
+    const info = { owner: ownerAccount(owner), name: repo, id: repositoryId(owner, repo) };
+    const inRepo = (item: InRepo) => item.owner === owner && item.repo === repo;
+    const body: Record<string, unknown> = method === "GET" ? {} : ((await request.json().catch(() => ({}))) as Record<string, unknown>);
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    const commentJson = (c: FakeComment) =>
+      issueComment(baseUrl, baseUrl, {
+        ...info,
+        commentId: c.id,
+        issueNumber: c.issue,
+        body: c.body,
+        author: c.author,
+        createdAt: githubTime(c.createdAt),
+        updatedAt: githubTime(c.updatedAt),
+      });
+    let m: RegExpExecArray | null;
+
+    if ((m = /^(issues\/\d+|issues\/comments\/\d+|pulls\/comments\/\d+)\/reactions$/.exec(rest)) && method === "POST") {
+      const subject = m[1] ?? "";
+      if (!may(subject.startsWith("pulls/") ? "pull_requests" : "issues", "pull_requests")) return forbidden();
+      const existing = state.reactions.find((r) => inRepo(r) && r.subject === subject && r.content === body["content"]);
+      const made = existing ?? { owner, repo, id: nextId++, subject, content: text(body["content"]) };
+      if (!existing) state.reactions.push(made);
+      return json(reaction(baseUrl, baseUrl, { id: made.id, user: author, content: made.content, createdAt: githubTime(now) }), existing ? 200 : 201);
+    }
+    if ((m = /^issues\/(\d+)\/comments$/.exec(rest))) {
+      const issue = Number(m[1]);
+      if (method === "GET") {
+        const since = Date.parse(url.searchParams.get("since") ?? "");
+        const perPage = Number(url.searchParams.get("per_page") ?? 30);
+        const page = Number(url.searchParams.get("page") ?? 1);
+        const all = state.comments.filter((c) => inRepo(c) && c.issue === issue && (Number.isNaN(since) || c.updatedAt >= since));
+        return json(all.slice((page - 1) * perPage, page * perPage).map(commentJson));
+      }
+      if (method === "POST") {
+        if (!may("issues", "pull_requests")) return forbidden();
+        if (text(body["body"]) === "" || text(body["body"]).length > 65536) {
+          return validationFailed([{ resource: "IssueComment", field: "body", code: "invalid" }]);
+        }
+        const comment: FakeComment = { owner, repo, id: nextId++, issue, body: text(body["body"]), author, createdAt: now, updatedAt: now };
+        state.comments.push(comment);
+        console.log(`[fake-github] comment ${owner}/${repo}#${issue}: ${comment.body.slice(0, 200)}`);
+        const shape = commentJson(comment);
+        return json(shape, 201, { location: shape.url });
+      }
+    }
+    if ((m = /^issues\/comments\/(\d+)$/.exec(rest)) && method === "PATCH") {
+      if (!may("issues", "pull_requests")) return forbidden();
+      const comment = state.comments.find((c) => inRepo(c) && c.id === Number(m?.[1]));
+      if (!comment) return notFound();
+      comment.body = text(body["body"]);
+      comment.updatedAt = now;
+      return json(commentJson(comment));
+    }
+    const checkJson = (c: FakeCheckRun) =>
+      checkRun(baseUrl, baseUrl, {
+        ...info,
+        checkRunId: c.id,
+        checkName: c.name,
+        headSha: c.headSha,
+        externalId: c.externalId,
+        status: c.status,
+        conclusion: c.conclusion,
+        startedAt: githubTime(c.startedAt),
+        completedAt: c.completedAt === null ? null : githubTime(c.completedAt),
+        title: c.title,
+        summary: c.summary,
+      });
+    const applyCheck = (c: FakeCheckRun) => {
+      const output = (body["output"] ?? {}) as Record<string, unknown>;
+      c.status = text(body["status"]) || c.status;
+      if (typeof body["conclusion"] === "string") {
+        c.status = "completed";
+        c.conclusion = body["conclusion"];
+        c.completedAt = now;
+      }
+      if (typeof output["title"] === "string") c.title = output["title"];
+      if (typeof output["summary"] === "string") c.summary = output["summary"];
+      return c;
+    };
+    if ((m = /^commits\/([^/]+)\/check-runs$/.exec(rest)) && method === "GET") {
+      const name = url.searchParams.get("check_name");
+      const runs = state.checkRuns.filter((c) => inRepo(c) && c.headSha === m?.[1] && (!name || c.name === name));
+      return json({ total_count: runs.length, check_runs: runs.map(checkJson) });
+    }
+    if (rest === "check-runs" && method === "POST") {
+      // "Write permission for the REST API to interact with checks is only available to GitHub Apps."
+      if (issued.kind === "user" || !may("checks")) return forbidden();
+      if (!text(body["name"]) || !text(body["head_sha"])) {
+        return validationFailed([{ resource: "CheckRun", field: text(body["name"]) ? "head_sha" : "name", code: "missing_field" }]);
+      }
+      const created = applyCheck({
+        owner,
+        repo,
+        id: nextId++,
+        name: text(body["name"]),
+        headSha: text(body["head_sha"]),
+        externalId: text(body["external_id"]) || null,
+        status: "queued",
+        conclusion: null,
+        title: null,
+        summary: null,
+        startedAt: now,
+        completedAt: null,
+      });
+      state.checkRuns.push(created);
+      return json(checkJson(created), 201);
+    }
+    if ((m = /^check-runs\/(\d+)$/.exec(rest)) && method === "PATCH") {
+      if (issued.kind === "user" || !may("checks")) return forbidden();
+      const found = state.checkRuns.find((c) => inRepo(c) && c.id === Number(m?.[1]));
+      return found ? json(checkJson(applyCheck(found))) : notFound();
+    }
+    return notFound();
+  };
+
   const handleGit = async (request: Request, url: URL) => {
     const match = /^\/([^/]+)\/([^/]+?)(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack|HEAD|objects\/.*)$/.exec(
       url.pathname,
@@ -317,6 +531,13 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
 
     // ---- inspection -----------------------------------------------------
     if (method === "GET" && path === "/__fake/pulls") return json(state.pulls);
+    if (method === "GET" && path === "/__fake/comments") return json(state.comments);
+    if (method === "GET" && path === "/__fake/reactions") return json(state.reactions);
+    if (method === "GET" && path === "/__fake/check-runs") return json(state.checkRuns);
+    if (method === "POST" && path === "/__fake/rate-limit") {
+      state.rateLimited = Number((await readParams(request))["requests"] ?? 1);
+      return json({ ok: true });
+    }
     if (method === "GET" && path === "/__fake/tokens") {
       return json([...state.tokens].map(([token, info]) => ({ token, ...info })));
     }
@@ -336,6 +557,10 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       state.codes.clear();
       state.refreshTokens.clear();
       state.pulls = [];
+      state.comments = [];
+      state.reactions = [];
+      state.checkRuns = [];
+      state.rateLimited = 0;
       return json({ ok: true });
     }
 
@@ -394,7 +619,7 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       const id = Number(m[1]);
       const owner = [...state.installations].find(([, v]) => v === id)?.[0];
       if (!owner) return notFound();
-      let body: { repositories?: unknown; permissions?: unknown } = {};
+      let body: { repositories?: unknown; repository_ids?: unknown; permissions?: unknown } = {};
       try {
         const text = await request.text();
         if (text) body = JSON.parse(text) as typeof body;
@@ -403,15 +628,18 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
       }
       const repositories = Array.isArray(body.repositories)
         ? body.repositories.filter((r): r is string => typeof r === "string").map((r) => r.toLowerCase())
-        : [];
+        : [...state.repositoryIds]
+            .filter(([key, repoId]) => key.startsWith(`${owner}/`) && Array.isArray(body.repository_ids) && body.repository_ids.includes(repoId))
+            .map(([key]) => key.slice(owner.length + 1));
+      const permissions = (body.permissions ?? { contents: "write", pull_requests: "write" }) as Record<string, string>;
       const token = longToken("ghs_fake_");
       const expiresAt = Date.now() + ttl;
-      state.tokens.set(token, { kind: "installation", installationId: id, owner, repositories, expiresAt });
+      state.tokens.set(token, { kind: "installation", installationId: id, owner, repositories, permissions, expiresAt });
       return json(
         {
           token,
           expires_at: githubTime(expiresAt),
-          permissions: body.permissions ?? { contents: "write", pull_requests: "write" },
+          permissions,
           repository_selection: "selected",
         },
         201,
@@ -434,6 +662,12 @@ export const startFakeGitHub = (options: FakeGitHubOptions): FakeGitHub => {
     if ((m = /^\/repos\/([^/]+)\/([^/]+)\/pulls$/.exec(path)) && (method === "GET" || method === "POST")) {
       const [, owner = "", repo = ""] = m;
       return handlePulls(request, url, owner, repo, baseUrl);
+    }
+
+    const conversation = /^\/repos\/([^/]+)\/([^/]+)\/((?:issues|pulls|commits|check-runs)(?:\/.*)?)$/.exec(path);
+    if (conversation) {
+      const [, owner = "", repo = "", rest = ""] = conversation;
+      return handleConversation(request, url, owner, repo, rest, baseUrl);
     }
 
     // ---- git smart-HTTP ---------------------------------------------------

@@ -17,7 +17,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Crypto, TenantTokens } from "@sortie/core";
-import type { InboundEvent, Integration, Reporter, LinearSettings } from "@sortie/core";
+import type { InboundEvent, Integration, LinearSettings, Reporter, SessionEventBody } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -39,6 +39,8 @@ import {
 } from "graphql";
 import type { GraphQLField, GraphQLObjectType, GraphQLOutputType, OperationDefinitionNode } from "graphql";
 import { AgentSessionEvent, decodeWebhook, GRAPHQL_DOCUMENTS, LinearIntegration, layerLinear } from "../src/index.ts";
+import { eventOf, handoff } from "./Events.ts";
+import { allowing } from "./Owner.ts";
 import { fakeHttp, json } from "./FakeHttp.ts";
 import type { Captured, Handler } from "./FakeHttp.ts";
 
@@ -78,6 +80,8 @@ const settings: LinearSettings = {
   authorizeUrl: "http://linear.test/oauth/authorize",
 };
 
+const owner = allowing("user-1");
+
 const tokensLayer = Layer.succeed(TenantTokens)({
   accessToken: (source, tenantId) => Effect.succeed(`tok-${source}-${tenantId}`),
 });
@@ -113,7 +117,7 @@ const schemaBackedLinear = () => {
     Effect.runPromise(
       Effect.gen(function* () {
         return yield* f(yield* LinearIntegration);
-      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.merge(http.layer, tokensLayer))))),
+      }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner))))),
     );
   return { sent, run };
 };
@@ -140,7 +144,7 @@ const minimalCreated = () => ({
   webhookId: "wh-1",
   webhookTimestamp: Date.now(),
   createdAt: new Date().toISOString(),
-  agentSession: { id: "sess-1", issueId: "issue-1" },
+  agentSession: { id: "sess-1", issueId: "issue-1", creator: { id: "user-1" } },
 });
 
 /** Drive every code path that talks GraphQL; return what was sent. */
@@ -173,6 +177,22 @@ const exerciseAll = async () => {
     }),
   );
   await drive((r) => r.addLink({ label: "Pull request", url: "https://github.com/acme/api/pull/1" }));
+  const pullRequest = { number: 1, url: "https://github.com/acme/api/pull/1" };
+  const bodies: ReadonlyArray<SessionEventBody> = [
+    { _tag: "Thought", text: "hm", ephemeral: true },
+    { _tag: "Action", tool: "Bash", parameter: "ls" },
+    { _tag: "Action", tool: "Bash", parameter: "ls", result: "a" },
+    { _tag: "Message", text: "more follows" },
+    { _tag: "Warning", text: "careful" },
+    { _tag: "RateLimited", text: "wait", resetsAt: null },
+    { _tag: "Link", label: "PR", url: pullRequest.url },
+    { _tag: "AuthRequired", url: "https://worker.test/s", providerName: "GitHub", text: "Connect" },
+    { _tag: "TurnCompleted", text: "done", isError: false, handoff: handoff({ pullRequest }) },
+    { _tag: "Completed", handoff: handoff({ pullRequest }) },
+    { _tag: "Failed", handoff: handoff({ outcome: "failed", pushed: false }) },
+    { _tag: "Stopped", handoff: handoff({ outcome: "stopped" }) },
+  ];
+  for (const [i, body] of bodies.entries()) await linear.run((l) => l.deliver!(eventOf(i + 1, body), context));
   const installed = await linear.run((l) =>
     l.install!.complete({ redirectUri: "https://worker.test/oauth/linear/callback", code: "c" }),
   );
@@ -233,6 +253,7 @@ describe("variables and responses", () => {
       if (input["ephemeral"] !== undefined) expect(["thought", "action"]).toContain(type as string);
       // "Use auth or select only with an elicitation"; "stop is reserved for user prompts".
       if (input["signal"] === "auth" || input["signal"] === "select") expect(type).toBe("elicitation");
+      if (input["signal"] === "continue") expect(type).toBe("response");
       expect(input["signal"]).not.toBe("stop");
       if (input["signal"] === "auth") {
         const metadata = input["signalMetadata"] as Record<string, unknown>;
@@ -240,6 +261,27 @@ describe("variables and responses", () => {
         for (const key of Object.keys(metadata)) expect(metadataDescription).toContain(key);
       }
     }
+  });
+});
+
+describe("agentSessionUpdate", () => {
+  test("plans and links match the rules the schema documents", async () => {
+    const inputs = (await exerciseAll()).sent
+      .filter((s) => s.query === GRAPHQL_DOCUMENTS.AGENT_SESSION_UPDATE)
+      .map((s) => s.variables["input"] as Record<string, unknown>);
+    const plans = inputs.flatMap((input) => (input["plan"] === undefined ? [] : [input["plan"] as ReadonlyArray<object>]));
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.length).toBeGreaterThanOrEqual(1);
+      expect(plan.length).toBeLessThanOrEqual(100);
+      // "Each entry must contain only content (1 to 10,000 characters) and status (…)."
+      for (const entry of plan) {
+        expect(Object.keys(entry).sort()).toEqual(["content", "status"]);
+        expect(["pending", "inProgress", "completed", "canceled"]).toContain((entry as { status: string }).status);
+      }
+    }
+    // "Cannot be combined with externalUrls."
+    for (const input of inputs) expect(input).not.toHaveProperty("externalUrls");
   });
 });
 

@@ -43,26 +43,11 @@ export const CLAUDE_AGENT_SDK_VERSION = "0.3.326";
 /** Boat machine sizes (vCPU / RAM): small 2/4 GB, default 4/8 GB, large 8/16 GB, xlarge 16/32 GB. */
 export type SandboxType = "small" | "default" | "large" | "xlarge";
 
-export const RUNNER_SYSTEM_PROMPT_APPEND = `
-You are running unattended inside an isolated sandbox on behalf of a teammate who delegated a task to you.
-- The repository is already checked out on the session branch. Work on that branch; do not switch, create, rebase or reset branches.
-- Keep changes focused on the task. Prefer small, reviewable commits with clear messages if you commit; uncommitted changes are committed for you.
-- Do NOT run \`git push\` and do not open pull requests — the runner commits, pushes and opens the pull request after each turn.
-- Never print, store or commit credentials or environment variables.
-- Run the project's tests/linters when they exist and are fast, and fix what you broke.
-- When you are done, reply with a short summary of what you changed, how you verified it, and anything left for a human to decide.
-`.trim();
+/** Where the runner writes agents' plugin directories, outside every repository. */
+export const AGENT_PLUGINS_DIR = `${SORTIE_DIR}/agents`;
 
-/** Environment of the runner process (and so of the agent it spawns). */
-export const AGENT_ENV: Readonly<Record<string, string>> = {
-  // The claude binary refuses bypassPermissions as root unless this is set.
-  IS_SANDBOX: "1",
-  DISABLE_AUTOUPDATER: "1",
-  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-  DISABLE_TELEMETRY: "1",
-  GIT_TERMINAL_PROMPT: "0",
-  NODE_ENV: "production",
-};
+/** The agent process's own Claude config, so no baked-in login or settings is ever used. */
+export const CLAUDE_CONFIG_DIR = `${SORTIE_DIR}/claude`;
 
 const APT = "sudo env DEBIAN_FRONTEND=noninteractive apt-get";
 
@@ -89,8 +74,8 @@ export const agentToolingCommands = (sdkVersion: string = CLAUDE_AGENT_SDK_VERSI
  */
 export const runnerStartCommand = (): string => `exec ${TINI_PATH} -s -g -- node ${RUNNER_ENTRY}`;
 
-/** The runner process's environment. */
+/** The runner process's environment. It never holds a credential. */
 export const runnerEnv = (port: number = RUNNER_PORT): Readonly<Record<string, string>> => ({
-  ...AGENT_ENV,
+  GIT_TERMINAL_PROMPT: "0",
   PORT: String(port),
 });

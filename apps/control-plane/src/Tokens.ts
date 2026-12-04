@@ -12,6 +12,7 @@ import { IntegrationError, tenantKey, TenantTokens } from "@sortie/core";
 import type { InstallFlow, OAuthGrant } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { TenantRpc } from "./Rpc.ts";
@@ -48,7 +49,7 @@ export const freshAccessToken = <E>(options: FreshTokenOptions<E>): Effect.Effec
     for (let attempt = 0; attempt < LEASE_POLL_TIMES; attempt++) {
       const grant = yield* options.read;
       if (!grant) return yield* Effect.fail(options.missing());
-      const now = Date.now();
+      const now = yield* Clock.currentTimeMillis;
       if (!needsRefresh(grant, now) || !grant.refreshToken) {
         if (isUsable(grant, now)) return grant.accessToken;
         return yield* Effect.fail(options.missing());

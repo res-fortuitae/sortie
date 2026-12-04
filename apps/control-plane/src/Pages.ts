@@ -13,6 +13,7 @@
  */
 import type { Integrations, Settings } from "@sortie/core";
 import type { GitHub } from "@sortie/github";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -47,12 +48,12 @@ const formFields = (request: HttpServerRequest) =>
     Effect.orElseSucceed(() => new URLSearchParams()),
   );
 
-/** Anthropic keys look like `sk-ant-…`; refuse claude.ai subscription tokens. */
+/** API keys (`api_key` agents only); the subscription token belongs on `/admin`. */
 export const validateAnthropicKey = (key: string): string | undefined => {
   const trimmed = key.trim();
   if (trimmed.length < 20) return "That does not look like an Anthropic API key.";
   if (/^sk-ant-oat/i.test(trimmed)) {
-    return "claude.ai subscription (OAuth) tokens are not allowed; create an API key in the Anthropic Console.";
+    return "That is a Claude subscription token. The owner adds it on /admin; here goes an API key from the Anthropic Console.";
   }
   if (/\s/.test(trimmed)) return "API keys cannot contain spaces.";
   return undefined;
@@ -96,7 +97,7 @@ export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
 
       if (action === "install" && request.method === "GET") {
         if (!install) return problem(`${id} has no install flow.`, 404);
-        const state = yield* Links.sign(secret, "install", { source: id, exp: Date.now() + Links.OAUTH_STATE_TTL_MS });
+        const state = yield* Links.sign(secret, "install", { source: id, exp: (yield* Clock.currentTimeMillis) + Links.OAUTH_STATE_TTL_MS });
         return HttpServerResponse.redirect(install.authorizeUrl({ redirectUri, state }));
       }
 
@@ -114,7 +115,7 @@ export const handlePages = (deps: PagesDeps, request: HttpServerRequest) => {
         const tenant = deps.tenants(id, tenantId);
         yield* tenant.saveInstall({ grant, tenantName });
         const status = yield* tenant.status();
-        const adminToken = yield* Links.sign(secret, "admin", { source: id, tenantId, exp: Date.now() + Links.ADMIN_LINK_TTL_MS });
+        const adminToken = yield* Links.sign(secret, "admin", { source: id, tenantId, exp: (yield* Clock.currentTimeMillis) + Links.ADMIN_LINK_TTL_MS });
         return respond(
           "Installed",
           html`<p class="ok">The agent is installed in <strong>${tenantName}</strong>.</p>
@@ -152,7 +153,8 @@ ${workspaceKeyForm(adminToken, id, status)}`,
   // ── /settings ──
 
   const githubLinkUrl = (claims: Links.UserClaims) =>
-    Links.sign(secret, "github", { ...claims, exp: Date.now() + Links.OAUTH_STATE_TTL_MS }).pipe(
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => Links.sign(secret, "github", { ...claims, exp: now + Links.OAUTH_STATE_TTL_MS })),
       Effect.map((state) => deps.github.userAuthorizeUrl({ redirectUri: `${base}/github/callback`, state })),
     );
 
@@ -168,7 +170,7 @@ ${workspaceKeyForm(adminToken, id, status)}`,
   <input type="hidden" name="t" value="${token}" />
   <p><strong>Personal Anthropic API key</strong>
   ${status.hasPersonalKey ? raw('<span class="ok">(set)</span>') : raw('<span class="muted">(not set)</span>')}</p>
-  <p class="muted">Overrides the workspace key${status.hasWorkspaceKey ? "" : " (none is set)"} for sessions you start. Create one in the Anthropic Console; claude.ai subscription tokens are not allowed.</p>
+  <p class="muted">Overrides the workspace key${status.hasWorkspaceKey ? "" : " (none is set)"} for sessions you start. Only agents that bill an API key use it; create one in the Anthropic Console.</p>
   <input type="password" name="key" placeholder="sk-ant-api03-…" autocomplete="off" />
   <button name="action" value="set">Save key</button>
   ${status.hasPersonalKey ? raw('<button class="secondary" name="action" value="clear">Remove</button>') : false}
@@ -251,7 +253,7 @@ ${workspaceKeyForm(adminToken, id, status)}`,
     yield* resumeIfWaiting(claims.sessionKey);
     const settingsToken = yield* Links.sign(secret, "settings", {
       ...claims,
-      exp: Date.now() + Links.SETTINGS_LINK_TTL_MS,
+      exp: (yield* Clock.currentTimeMillis) + Links.SETTINGS_LINK_TTL_MS,
     });
     return yield* settingsPage(
       settingsToken,

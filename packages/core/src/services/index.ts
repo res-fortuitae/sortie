@@ -1,4 +1,5 @@
 export * from "./AgentRegistry.ts";
+export * from "./CredentialCooldowns.ts";
 export * from "./CredentialVault.ts";
 export * as DurableStore from "./DurableStore.ts";
 export * from "./EventOutbox.ts";

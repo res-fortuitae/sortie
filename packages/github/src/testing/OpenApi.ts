@@ -7,7 +7,7 @@
  * Supported: `$ref` (local), `type` (incl. `integer`), `nullable`, `enum`,
  * `properties`, `required`, `additionalProperties` (boolean | schema), `items`,
  * `oneOf` (exactly one; `discriminator.mapping` honoured), `anyOf`, `allOf`,
- * `format` (`date-time`, `uri`, `email`, `int64`). Everything else (`title`,
+ * `maxLength`, `maxItems`, `format` (`date-time`, `uri`, `email`, `int64`). Everything else (`title`,
  * `default`, …) is annotation-only and ignored.
  */
 
@@ -55,6 +55,8 @@ const KNOWN_KEYWORDS = new Set([
   "allOf",
   "discriminator",
   "format",
+  "maxLength",
+  "maxItems",
   // annotations
   "title",
   "default",
@@ -112,6 +114,13 @@ export const validate = (doc: OpenApiDocument, schema: JsonSchema, value: unknow
   }
   const formatError = checkFormat(schema["format"], value);
   if (formatError) errors.push(`${at}: ${formatError}`);
+  for (const [keyword, over] of [
+    ["maxLength", typeof value === "string"],
+    ["maxItems", Array.isArray(value)],
+  ] as const) {
+    const max = schema[keyword];
+    if (over && typeof max === "number" && (value as string | unknown[]).length > max) errors.push(`${at}: over ${keyword} ${max}`);
+  }
 
   if (isRecord(value)) {
     const properties = isRecord(schema["properties"]) ? (schema["properties"] as { readonly [k: string]: JsonSchema }) : undefined;

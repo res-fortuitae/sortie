@@ -4,14 +4,14 @@
  *   bun run apps/fakes/src/send-linear-webhook.ts \
  *     --url http://localhost:1337/hooks/linear --secret "$LINEAR_WEBHOOK_SECRET" \
  *     --action created --session sess_1 --org org_fake \
- *     [--text "Do the thing"] [--team ENG] [--identifier ENG-1] [--title "…"]
+ *     [--text "Do the thing"] [--team ENG] [--identifier ENG-1] [--title "…"] [--comment "@Sortie reviewer …"] [--user user_fake_1]
  */
 import { parseArgs } from "node:util";
 import { sendLinearWebhook, type WebhookAction } from "./linear-webhook.ts";
 
 const usage =
   "usage: send-linear-webhook --url <worker>/hooks/linear --secret <secret> --action created|prompted|stop " +
-  "--session <id> --org <orgId> [--text …] [--team ENG] [--identifier ENG-1] [--title …]";
+  "--session <id> --org <orgId> [--text …] [--team ENG] [--identifier ENG-1] [--title …] [--comment …] [--user …]";
 
 const main = async () => {
   const { values } = parseArgs({
@@ -25,6 +25,8 @@ const main = async () => {
       team: { type: "string" },
       identifier: { type: "string" },
       title: { type: "string" },
+      comment: { type: "string" },
+      user: { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -46,6 +48,8 @@ const main = async () => {
     ...(values.team !== undefined ? { team: values.team } : {}),
     ...(values.identifier !== undefined ? { identifier: values.identifier } : {}),
     ...(values.title !== undefined ? { title: values.title } : {}),
+    ...(values.comment !== undefined ? { comment: values.comment } : {}),
+    ...(values.user !== undefined ? { creator: { id: values.user, name: values.user, email: `${values.user}@example.com` } } : {}),
   });
   console.log(`${response.status} ${response.statusText}`);
   const text = await response.text();

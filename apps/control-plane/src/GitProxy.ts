@@ -77,6 +77,7 @@ export const handleGit = (deps: GitProxyDeps, request: HttpServerRequest) =>
       if (read._tag === "Failure") return text(413, rejectionBody("request body too large"));
       body = read.success;
       if (service === "git-receive-pack") {
+        if (!grant.push) return text(403, rejectionBody(`agent ${grant.agent} may not push`));
         const inspected = headers.get("content-encoding")?.toLowerCase() === "gzip" ? yield* gunzip(body) : body;
         const decision = decidePush(inspected, grant.branch, Limits.maxPushBytes);
         if (!decision.ok) {

@@ -8,6 +8,7 @@
  *   GET  /__fake/activities?sessionId=…
  *   GET  /__fake/session-updates?sessionId=…
  *   GET  /__fake/graphql     every GraphQL request received
+ *   POST /__fake/rate-limit {requests}   answer the next calls with 429
  *   POST /__fake/reset
  */
 import { bearer, json, randomId, readParams, redirect, serve, type FakeServer, type ListenOptions } from "./http.ts";
@@ -44,6 +45,8 @@ export interface FakeLinearState {
   graphql: RecordedGraphql[];
   /** access token → refresh token issued with it. */
   tokens: Map<string, string>;
+  /** Calls still to be answered with 429. */
+  rateLimited: number;
   /** issue id → label names served by `issue(id) { labels { nodes { name } } }` (unknown issues: none). */
   issueLabels: Map<string, ReadonlyArray<string>>;
   organization: { readonly id: string; readonly name: string; readonly urlKey: string };
@@ -72,12 +75,57 @@ const firstField = (query: string): string | undefined => {
   return /^\s*(\w+)/.exec(body)?.[1];
 };
 
+const invalidInput = (message: string) =>
+  json({ errors: [{ message, extensions: { type: "invalid input", code: "INPUT_ERROR", userError: true } }] });
+
+const isText = (value: unknown): boolean => typeof value === "string" && value.length > 0;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** The rules the schema documents on `AgentActivityCreateInput`. */
+const activityProblem = (input: Record<string, unknown>): string | undefined => {
+  const content = input["content"];
+  if (!isRecord(content)) return "content must be an object";
+  const type = content["type"];
+  if (input["id"] !== undefined && !(typeof input["id"] === "string" && UUID_V4.test(input["id"]))) return "id must be a UUID v4";
+  if (type === "action") {
+    if (!isText(content["action"]) || typeof content["parameter"] !== "string") return "action needs action and parameter";
+  } else if (type === "thought" || type === "response" || type === "error" || type === "elicitation") {
+    if (!isText(content["body"])) return `${type} needs a body`;
+  } else return `unknown activity type ${String(type)}`;
+  if (input["ephemeral"] === true && type !== "thought" && type !== "action") return "only thought and action can be ephemeral";
+  const signal = input["signal"];
+  if (signal === "continue" && type !== "response") return "continue needs a response";
+  if ((signal === "auth" || signal === "select") && (type !== "elicitation" || !isRecord(input["signalMetadata"]))) {
+    return `${signal} needs an elicitation and signalMetadata`;
+  }
+  return signal === undefined || ["continue", "auth", "select"].includes(String(signal)) ? undefined : `signal ${String(signal)} not allowed`;
+};
+
+const PLAN_STATUSES = ["pending", "inProgress", "completed", "canceled"];
+
+/** The rules the schema documents on `AgentSessionUpdateInput`. */
+const sessionUpdateProblem = (input: Record<string, unknown>): string | undefined => {
+  const plan = input["plan"];
+  if (plan !== undefined && plan !== null) {
+    if (!Array.isArray(plan) || plan.length < 1 || plan.length > 100) return "plan must have 1 to 100 entries";
+    const valid = plan.every(
+      (entry) => isRecord(entry) && Object.keys(entry).length === 2 && isText(entry["content"]) && PLAN_STATUSES.includes(String(entry["status"])),
+    );
+    if (!valid) return "plan entries need exactly content and status";
+  }
+  if (input["externalUrls"] !== undefined && (input["addedExternalUrls"] !== undefined || input["removedExternalUrls"] !== undefined)) {
+    return "externalUrls cannot be combined with addedExternalUrls or removedExternalUrls";
+  }
+  return undefined;
+};
+
 export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => {
   const state: FakeLinearState = {
     activities: [],
     sessionUpdates: [],
     graphql: [],
     tokens: new Map(),
+    rateLimited: 0,
     issueLabels: new Map(),
     organization: {
       id: options.organizationId ?? "org_fake",
@@ -107,12 +155,25 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
       );
     }
 
+    if (state.rateLimited > 0) {
+      state.rateLimited--;
+      return json({ errors: [{ message: "Rate limit exceeded", extensions: { code: "RATELIMITED", type: "ratelimited" } }] }, 429, {
+        "retry-after": "1",
+        "x-ratelimit-requests-limit": "5000",
+        "x-ratelimit-requests-remaining": "0",
+        "x-ratelimit-requests-reset": String(Date.now() + 1000),
+      });
+    }
+
     if (query.includes("agentActivityCreate")) {
       const input = firstRecord(variables["input"], variables) ?? {};
+      const rejected = activityProblem(input);
+      if (rejected) return invalidInput(rejected);
+      if (state.activities.some((a) => a.id === input["id"])) return invalidInput("Entity already exists");
       const sessionId = typeof input["agentSessionId"] === "string" ? input["agentSessionId"] : "";
       if (!sessionId) return json({ errors: [{ message: "agentSessionId is required" }] });
       const activity: RecordedActivity = {
-        id: randomId("activity_"),
+        id: typeof input["id"] === "string" ? input["id"] : randomId("activity_"),
         sessionId,
         content: input["content"],
         ephemeral: input["ephemeral"] === true,
@@ -129,6 +190,8 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
     if (query.includes("agentSessionUpdate")) {
       const id = typeof variables["id"] === "string" ? variables["id"] : "";
       const input = firstRecord(variables["input"]) ?? {};
+      const rejected = sessionUpdateProblem(input);
+      if (rejected) return invalidInput(rejected);
       state.sessionUpdates.push({ sessionId: id, input, createdAt: now() });
       return json({ data: { agentSessionUpdate: { success: true, agentSession: { id } } } });
     }
@@ -205,7 +268,11 @@ export const startFakeLinear = (options: FakeLinearOptions = {}): FakeLinear => 
       }
       case "GET /__fake/graphql":
         return json(state.graphql);
+      case "POST /__fake/rate-limit":
+        state.rateLimited = Number((await readParams(request))["requests"] ?? 1);
+        return json({ ok: true });
       case "POST /__fake/reset":
+        state.rateLimited = 0;
         state.activities = [];
         state.sessionUpdates = [];
         state.graphql = [];

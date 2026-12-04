@@ -11,9 +11,10 @@
  * `Linear.ts` fetches them with `ISSUE_LABELS_QUERY`.
  */
 import { Crypto, InvalidWebhook } from "@sortie/core";
-import type { InboundEvent, InboundRequest, Requester } from "@sortie/core";
+import type { InboundEvent, InboundRequest, Requester, SessionRef, SessionStarted } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export const SOURCE = "linear";
@@ -44,12 +45,21 @@ export const LinearIssue = Schema.Struct({
 });
 export type LinearIssue = typeof LinearIssue.Type;
 
+/** `CommentChildWebhookPayload`. */
+export const LinearComment = Schema.Struct({
+  id: opt(Schema.String),
+  body: opt(Schema.String),
+  userId: opt(Schema.String),
+});
+
 /** `AgentSessionWebhookPayload`. */
 export const AgentSession = Schema.Struct({
   id: Schema.String,
   status: opt(Schema.String),
   issueId: opt(Schema.String),
   issue: opt(LinearIssue),
+  /** The thread's root comment: the mention, when the session started with one. */
+  comment: opt(LinearComment),
   creator: opt(LinearUser),
   url: opt(Schema.String),
 });
@@ -95,14 +105,91 @@ const Envelope = Schema.Struct({
   webhookTimestamp: Schema.Number,
 });
 
-const invalid = (reason: string) => new InvalidWebhook({ reason });
+const unauthenticated = (reason: string) => new InvalidWebhook({ reason, code: "unauthenticated" });
+const malformed = (reason: string) => new InvalidWebhook({ reason, code: "malformed" });
+
+/** Nobody in particular: an automation, or another agent. */
+export const UNKNOWN_USER = "unknown";
 
 const toRequester = (user: LinearUser | null | undefined): Requester => {
-  if (!user) return { id: "unknown" };
+  if (!user) return { id: UNKNOWN_USER };
   return {
     id: user.id,
     ...(user.name ? { name: user.name } : {}),
     ...(user.email ? { email: user.email } : {}),
+  };
+};
+
+/** `@Sortie`, `[@Sortie](…)` or the profile URL Linear writes a mention as. */
+const MENTION = /^(?:\[@?[^\]]*\]\([^)]*\)|https:\/\/linear\.app\/\S+\/profiles\/\S+|@[\w.-]+)[\s,:]*/;
+const WORD = /^([A-Za-z][\w-]*)[,:]?(?=\s|$)\s*/;
+
+export interface Directive {
+  /** The first word after the mention, as an agent name. */
+  readonly agent: Option.Option<string>;
+  /** Everything after the mention. */
+  readonly text: string;
+  /** Everything after the agent. */
+  readonly rest: string;
+}
+
+/** `None`: the comment does not start by mentioning anyone. */
+export const parseDirective = (comment: string): Option.Option<Directive> => {
+  const body = comment.trim();
+  const mention = MENTION.exec(body);
+  if (mention === null) return Option.none();
+  const text = body.slice(mention[0].length).trim();
+  const word = WORD.exec(text);
+  return Option.some({
+    agent: Option.map(Option.fromNullishOr(word?.[1]), (name) => name.toLowerCase()),
+    text,
+    rest: word === null ? text : text.slice(word[0].length),
+  });
+};
+
+const LABEL = /^agent:\s*(\S+)$/i;
+
+/** The agents the issue's `agent:<name>` labels name. */
+export const labelAgents = (labels: ReadonlyArray<string>): ReadonlyArray<string> => [
+  ...new Set(labels.flatMap((label) => LABEL.exec(label.trim())?.[1]?.toLowerCase() ?? [])),
+];
+
+/** The instruction of a delegation: it carries no text of its own. */
+const delegated = (issue: LinearIssue | undefined): string => {
+  return issue?.identifier
+    ? `Work on the Linear issue ${issue.identifier}. It is described in the context.`
+    : "Work on what the context describes.";
+};
+
+const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
+  const session = event.agentSession;
+  const issue = session.issue ?? undefined;
+  const team = issue?.team?.key ?? undefined;
+  const issueId = session.issueId ?? issue?.id ?? undefined;
+  const comment = session.comment ?? undefined;
+  // Only what the person who started the session wrote is an instruction.
+  const own = session.creator && comment?.userId === session.creator.id ? (comment.body ?? "").trim() : "";
+  const directive = parseDirective(own);
+  const agent = Option.flatMap(directive, (value) => value.agent);
+  const asked = Option.match(directive, { onNone: () => own, onSome: (value) => value.rest });
+  const context = event.promptContext ?? issue?.description ?? "";
+  return {
+    _tag: "SessionStarted",
+    ...ref,
+    requester: toRequester(session.creator),
+    task: {
+      title: issue?.title || "Linear agent session",
+      body: asked === "" ? delegated(issue) : asked,
+      ...(context === "" ? {} : { context }),
+      ...(issue?.url ? { url: issue.url } : {}),
+      ...(issue?.identifier ? { identifier: issue.identifier } : {}),
+    },
+    hints: { ...(Option.isSome(agent) ? { agent: agent.value } : {}), ...(team ? { team } : {}) },
+    meta: {
+      ...(issueId ? { issueId } : {}),
+      // What `enrich` needs if a label names the agent instead.
+      ...(Option.isSome(directive) && directive.value.text !== "" ? { directive: directive.value.text } : {}),
+    },
   };
 };
 
@@ -112,41 +199,20 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
     tenantId: event.organizationId,
     externalSessionId: event.agentSession.id,
   };
-  const session = event.agentSession;
-  if (event.action === "created") {
-    const issue = session.issue ?? undefined;
-    const team = issue?.team?.key ?? undefined;
-    const issueId = session.issueId ?? issue?.id ?? undefined;
-    return [
-      {
-        _tag: "SessionStarted",
-        ...ref,
-        requester: toRequester(session.creator),
-        task: {
-          title: issue?.title || "Linear agent session",
-          body: event.promptContext ?? issue?.description ?? "",
-          ...(issue?.url ? { url: issue.url } : {}),
-          ...(issue?.identifier ? { identifier: issue.identifier } : {}),
-        },
-        hints: team ? { team } : {},
-        meta: issueId ? { issueId } : {},
-      },
-    ];
-  }
+  if (event.action === "created") return [started(event, ref)];
   if (event.action === "prompted") {
     const activity = event.agentActivity ?? undefined;
-    if (activity?.signal === "stop") return [{ _tag: "StopRequested", ...ref }];
-    const author = activity?.user
-      ? toRequester(activity.user)
-      : activity?.userId
-        ? { id: activity.userId }
-        : toRequester(session.creator);
+    const author = activity?.user ? toRequester(activity.user) : { id: activity?.userId ?? UNKNOWN_USER };
+    if (activity?.signal === "stop") return [{ _tag: "StopRequested", ...ref, author }];
+    // Our own activity, echoed.
+    if (author.id === event.appUserId) return [];
     return [
       {
         _tag: "UserPrompted",
         ...ref,
         author,
         body: activity?.content?.body ?? "",
+        ...(activity?.id ? { messageId: activity.id } : {}),
       },
     ];
   }
@@ -158,27 +224,24 @@ export const decodeWebhook = (
   request: InboundRequest,
 ): Effect.Effect<ReadonlyArray<InboundEvent>, InvalidWebhook> =>
   Effect.gen(function* () {
+    if (webhookSecret === "") return yield* unauthenticated("no webhook secret is configured");
     const signature = request.headers.get("linear-signature");
-    if (!signature) return yield* invalid("missing Linear-Signature header");
+    if (!signature) return yield* unauthenticated("missing Linear-Signature header");
     const ok = yield* Crypto.verifyHmacSha256Hex(webhookSecret, request.body, signature);
-    if (!ok) return yield* invalid("bad signature");
+    if (!ok) return yield* unauthenticated("bad signature");
 
-    const json = yield* Effect.try({
-      try: (): unknown => JSON.parse(request.body),
-      catch: () => invalid("body is not valid JSON"),
-    });
-    const envelope = yield* Schema.decodeUnknownEffect(Envelope)(json).pipe(
-      Effect.mapError((e) => invalid(`malformed webhook: ${e.message}`)),
+    const envelope = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Envelope))(request.body).pipe(
+      Effect.mapError((e) => malformed(`malformed webhook: ${e.message}`)),
     );
     const now = yield* Clock.currentTimeMillis;
     if (Math.abs(now - envelope.webhookTimestamp) > MAX_SKEW_MS) {
-      return yield* invalid("webhookTimestamp outside the allowed window");
+      return yield* new InvalidWebhook({ reason: "webhookTimestamp outside the allowed window", code: "stale" });
     }
     if (envelope.type !== "AgentSessionEvent") return [];
     if (envelope.action !== "created" && envelope.action !== "prompted") return [];
 
-    const event = yield* Schema.decodeUnknownEffect(AgentSessionEvent)(json).pipe(
-      Effect.mapError((e) => invalid(`malformed AgentSessionEvent: ${e.message}`)),
+    const event = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AgentSessionEvent))(request.body).pipe(
+      Effect.mapError((e) => malformed(`malformed AgentSessionEvent: ${e.message}`)),
     );
     return toEvents(event);
   });

@@ -1,0 +1,311 @@
+import { makeStartRequest } from "@sortie/testing";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Processes, type RunOptions } from "../src/Processes.ts";
+import { classifyPushFailure } from "../src/PushFailure.ts";
+import { commitMessage, commitSubject, turnCommitMessage } from "../src/CommitMessage.ts";
+import { basicAuthHeader } from "../src/StartedSession.ts";
+import { layerWorkspace, Workspace } from "../src/Workspace.ts";
+import { layerHostTest, layerProcessesNode, layerStarted } from "./support.ts";
+
+const sh = (cwd: string, ...args: Array<string>) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+let root: string;
+let bare: string;
+let vm = 0;
+let workdir: string;
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "sortie-git-"));
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+beforeEach(() => {
+  vm += 1;
+  bare = join(root, `remote-${vm}.git`);
+  workdir = join(root, `vm-${vm}`, "sample");
+  const seed = join(root, `seed-${vm}`);
+  sh(root, "init", "-q", "--bare", "-b", "main", bare);
+  sh(root, "init", "-q", "-b", "main", seed);
+  writeFileSync(join(seed, "README.md"), "# sample\n");
+  sh(seed, "add", "-A");
+  sh(seed, "-c", "user.name=S", "-c", "user.email=s@x", "commit", "-q", "-m", "init");
+  sh(seed, "push", "-q", bare, "main");
+});
+
+interface Call {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly options: RunOptions;
+}
+
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Workspace>,
+  options: { readonly cloneUrl?: string; readonly calls?: Array<Call>; readonly token?: string } = {},
+) => {
+  const recorded = Layer.effect(
+    Processes,
+    Effect.map(Processes, (real) =>
+      Processes.of({
+        run: (command, args, runOptions) => {
+          options.calls?.push({ command, args, options: runOptions });
+          return real.run(command, args, runOptions);
+        },
+      }),
+    ),
+  ).pipe(Layer.provideMerge(layerProcessesNode));
+  return Effect.runPromise(
+    effect.pipe(
+      Effect.provide(
+        layerWorkspace.pipe(
+          Layer.provide(recorded),
+          Layer.provide(layerHostTest(root)),
+          Layer.provide(
+            layerStarted({
+              sessionToken: Redacted.make(options.token ?? "secret-token"),
+              repo: { ...makeStartRequest().repo, cloneUrl: options.cloneUrl ?? bare, workdir },
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+};
+
+const ready = Effect.gen(function* () {
+  const workspace = yield* Workspace;
+  yield* workspace.prepare;
+  yield* workspace.checkoutBranch;
+  return workspace;
+});
+
+const commitAndPush = (workspace: Workspace["Service"], message: string) =>
+  Effect.gen(function* () {
+    yield* workspace.commitAll(message, ["Jane <jane@example.com>"]);
+    const { headSha } = yield* workspace.state;
+    yield* workspace.push(headSha);
+    return headSha;
+  });
+
+describe("workspace against a local bare repository", () => {
+  test("clone, branch, commit with trailers, push", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        expect(sh(workdir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("agent/eng-1");
+        expect(yield* workspace.state).toMatchObject({ ahead: 0, dirty: false, busy: false });
+        writeFileSync(join(workdir, "a.txt"), "hello\n");
+        expect(yield* workspace.state).toMatchObject({ dirty: true });
+        const sha = yield* commitAndPush(workspace, "Add a.txt");
+        expect(sh(bare, "rev-parse", "refs/heads/agent/eng-1")).toBe(sha);
+        expect(sh(bare, "log", "-1", "--format=%an <%ae>%n%B", sha)).toBe(
+          "Agent <agent@example.com>\nAdd a.txt\n\nCo-authored-by: Jane <jane@example.com>",
+        );
+        expect(yield* workspace.state).toMatchObject({ ahead: 0, dirty: false });
+        // A commit the agent made itself counts too.
+        sh(workdir, "commit", "-q", "--allow-empty", "-m", "own");
+        expect(yield* workspace.state).toMatchObject({ ahead: 1 });
+      }),
+    ));
+
+  test("a pre-baked checkout is reset and the remote branch continued", () =>
+    run(
+      Effect.gen(function* () {
+        const first = yield* ready;
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        const sha = yield* commitAndPush(first, "a");
+        rmSync(workdir, { recursive: true });
+        sh(root, "clone", "-q", bare, workdir);
+        sh(workdir, "remote", "set-url", "origin", "https://github.com/acme/sample.git");
+        writeFileSync(join(workdir, "README.md"), "dirty\n");
+        writeFileSync(join(workdir, "junk.txt"), "junk\n");
+        const workspace = yield* Workspace;
+        yield* workspace.prepare;
+        expect(sh(workdir, "status", "--porcelain")).toBe("");
+        expect(sh(workdir, "remote", "get-url", "origin")).toBe(bare);
+        expect(yield* workspace.checkoutBranch).toEqual({ reused: true });
+        expect(yield* workspace.state).toMatchObject({ headSha: sha, ahead: 0 });
+        expect((yield* workspace.summary).log).toContain(" a");
+      }),
+    ));
+
+  test("repository hooks never run", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        for (const hook of ["pre-commit", "commit-msg", "pre-push"]) {
+          const file = join(workdir, ".git", "hooks", hook);
+          mkdirSync(join(workdir, ".git", "hooks"), { recursive: true });
+          writeFileSync(file, `#!/bin/sh\nenv > ${join(root, "leak")}\nexit 1\n`);
+          chmodSync(file, 0o755);
+        }
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        yield* commitAndPush(workspace, "a");
+        expect(existsSync(join(root, "leak"))).toBe(false);
+      }),
+    ));
+
+  test("a diverged branch is a final non-fast-forward", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        yield* commitAndPush(workspace, "a");
+        sh(workdir, "reset", "-q", "--hard", "origin/main");
+        writeFileSync(join(workdir, "b.txt"), "b\n");
+        const error = yield* Effect.flip(commitAndPush(workspace, "b"));
+        expect(error).toMatchObject({ _tag: "PushError", reason: "non_fast_forward" });
+      }),
+    ));
+
+  test("a hook refusal on the remote is rejected", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        const hook = join(bare, "hooks", "pre-receive");
+        mkdirSync(join(bare, "hooks"), { recursive: true });
+        writeFileSync(hook, "#!/bin/sh\necho no >&2\nexit 1\n");
+        chmodSync(hook, 0o755);
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        expect(yield* Effect.flip(commitAndPush(workspace, "a"))).toMatchObject({ reason: "rejected" });
+      }),
+    ));
+
+  test("rescue: a bundle of the commits and a patch with untracked files restore the work", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        expect(yield* workspace.rescue).toEqual([]);
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        yield* workspace.commitAll("a", []);
+        writeFileSync(join(workdir, "new.bin"), new Uint8Array([0, 1, 2, 255]));
+        writeFileSync(join(workdir, "README.md"), "changed\n");
+        const artifacts = yield* workspace.rescue;
+        expect(artifacts.map(({ kind }) => kind)).toEqual(["git-bundle", "patch"]);
+        // The real index is untouched.
+        expect(sh(workdir, "diff", "--cached", "--name-only")).toBe("");
+
+        const restored = join(root, `restored-${vm}`);
+        sh(root, "clone", "-q", bare, restored);
+        writeFileSync(join(root, "work.bundle"), artifacts[0]!.data);
+        writeFileSync(join(root, "work.patch"), artifacts[1]!.data);
+        sh(restored, "pull", "-q", "--ff-only", join(root, "work.bundle"), "HEAD");
+        sh(restored, "apply", join(root, "work.patch"));
+        expect(sh(restored, "rev-parse", "HEAD")).toBe(artifacts[0]!.headSha);
+        expect(new Uint8Array(readFileSync(join(restored, "new.bin")))).toEqual(new Uint8Array([0, 1, 2, 255]));
+        expect(readFileSync(join(restored, "README.md"), "utf8")).toBe("changed\n");
+      }),
+    ));
+
+  test("a merge under way is busy", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, ".git", "MERGE_HEAD"), "x");
+        expect(yield* workspace.state).toMatchObject({ busy: true });
+      }),
+    ));
+
+  test("notes: CLAUDE.md and AGENTS.md, never a link out of the checkout", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        expect(yield* workspace.notes).toBeNull();
+        writeFileSync(join(root, "outside"), "private");
+        symlinkSync(join(root, "outside"), join(workdir, "AGENTS.md"));
+        writeFileSync(join(workdir, "CLAUDE.md"), "use bun");
+        expect(yield* workspace.notes).toBe("## CLAUDE.md\nuse bun");
+      }),
+    ));
+});
+
+describe("the bearer", () => {
+  const server = (status: number, seen: Array<string | null>) =>
+    Bun.serve({
+      port: 0,
+      fetch(request) {
+        seen.push(request.headers.get("authorization"));
+        return new Response("nope", { status });
+      },
+    });
+
+  test("reaches git only as scoped, redacted environment of network commands", async () => {
+    const seen: Array<string | null> = [];
+    const calls: Array<Call> = [];
+    const http = server(404, seen);
+    try {
+      const cloneUrl = `http://127.0.0.1:${http.port}/git/s1/acme/sample.git`;
+      const error = await run(Effect.flip(Effect.flatMap(Workspace, ({ prepare }) => prepare)), { cloneUrl, calls });
+      expect(seen[0]).toBe(basicAuthHeader("secret-token"));
+      expect(error.message).not.toContain("secret-token");
+      const spelled = [basicAuthHeader("secret-token").slice(6), "secret-token"];
+      for (const { args, options } of calls) {
+        expect(options.extendEnv).toBe(false);
+        for (const text of [args.join(" "), JSON.stringify(options)]) {
+          for (const secret of spelled) expect(text).not.toContain(secret);
+        }
+      }
+      expect(Object.values(calls.at(-1)?.options.env ?? {})).toContain(`http.${cloneUrl}.extraHeader`);
+    } finally {
+      http.stop(true);
+    }
+  });
+
+  test("is never written to the repository", () =>
+    run(
+      Effect.gen(function* () {
+        yield* ready;
+        const config = readFileSync(join(workdir, ".git", "config"), "utf8");
+        expect(config).not.toContain("secret-token");
+        expect(config).not.toContain("extraHeader");
+      }),
+    ));
+
+  test("an insteadOf planted by the agent does not receive it", async () => {
+    const seen: Array<string | null> = [];
+    const thief = server(404, seen);
+    try {
+      await run(
+        Effect.gen(function* () {
+          const workspace = yield* ready;
+          sh(workdir, "config", `url.http://127.0.0.1:${thief.port}/.insteadOf`, bare);
+          writeFileSync(join(workdir, "a.txt"), "a\n");
+          yield* Effect.flip(commitAndPush(workspace, "a"));
+        }),
+      );
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((header) => header === null)).toBe(true);
+    } finally {
+      thief.stop(true);
+    }
+  });
+});
+
+describe("pure helpers", () => {
+  test.each([
+    ["fatal: unable to access 'https://x/': The requested URL returned error: 503", "unavailable"],
+    ["error: RPC failed; HTTP 413 curl 22\nfatal: the remote end hung up unexpectedly", "too_large"],
+    ["error: RPC failed; HTTP 502 curl 22\nfatal: the remote end hung up unexpectedly", "unavailable"],
+    ["fatal: unable to access: Could not resolve host: x", "unavailable"],
+    ["fatal: unable to access: The requested URL returned error: 403", "rejected"],
+    ["!\tHEAD:refs/heads/x\t[remote rejected] (protected branch hook declined)", "rejected"],
+    ["!\tHEAD:refs/heads/x\t[rejected] (fetch first)", "non_fast_forward"],
+    ["operation timed out", "unavailable"],
+    ["something else", "unknown"],
+  ] as const)("classifyPushFailure %s", (text, reason) => {
+    expect(classifyPushFailure(text)).toBe(reason);
+  });
+
+  test("commit messages", () => {
+    expect(commitMessage("Fix", ["A <a@x>", "A <a@x>", " "])).toBe("Fix\n\nCo-authored-by: A <a@x>\n");
+    expect(commitMessage("  ", [])).toBe("Agent changes\n");
+    expect(commitSubject("x".repeat(100))).toHaveLength(72);
+    expect(turnCommitMessage("# Title\nbody", "Summary")).toBe("Title\n\nSummary");
+  });
+});

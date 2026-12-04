@@ -15,8 +15,6 @@ import * as Schema from "effect/Schema";
 export const Limits = {
   /** Session lifetime per sandbox (the DO deadline; Boat's `autoStop` adds a grace). */
   maxSessionSeconds: 4 * 60 * 60,
-  /** Delete the sandbox after this long without runner activity or prompts. */
-  idleSeconds: 30 * 60,
   /** Fail a session whose sandbox does not become ready within this window. */
   provisionTimeoutSeconds: 5 * 60,
   maxBudgetUsd: 20,
@@ -235,16 +233,12 @@ export const SettingsConfig = Config.all({
     environment: text("BOAT_ENVIRONMENT"),
   }),
 
-  /**
-   * Optional caps on every environment's session limits (seconds). Unset in
-   * normal use; the local e2e test shortens them to exercise idle/deadline
-   * cleanup without waiting 30 minutes.
-   */
+  /** Opens `/admin` (HTTP Basic, any user name). Unset: the page does not exist. */
+  adminPassword: whenConfigured(["ADMIN_PASSWORD"], secret("ADMIN_PASSWORD")),
+
+  /** Optional cap on every session's VM lifetime (seconds). */
   limitOverrides: Config.all({
-    idleSeconds: Config.Int("SESSION_IDLE_SECONDS").pipe(Config.option),
     maxSessionSeconds: Config.Int("SESSION_MAX_SECONDS").pipe(Config.option),
-    /** Inbound keepalive period cap (never above the 5-minute default or maxIdle/3). */
-    keepaliveSeconds: Config.Int("SESSION_KEEPALIVE_SECONDS").pipe(Config.option),
   }),
 
   anthropic: Config.all({

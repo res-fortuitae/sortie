@@ -1,95 +1,90 @@
 /**
- * The agent seam. The runner only talks to an `AgentRunner`; Claude (via the
- * Claude Agent SDK, see `ClaudeRunner.ts`) is one implementation, and another
- * agent (e.g. opencode) can replace it by providing a different Layer.
+ * The agent seam. The session only talks to an `AgentRunner`; Claude (see
+ * `ClaudeRunner.ts`) is one implementation.
  */
-import type { AgentAuth } from "@sortie/core";
+import {
+  type AgentAuth,
+  type AgentBundle,
+  type McpEndpoint,
+  type RateLimitStatus,
+  type SessionErrorCode,
+  SessionErrorCode as SessionErrorCodeSchema,
+} from "@sortie/core";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
+import type * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
-/** Normalized, agent-agnostic events. They map 1:1 onto `RunnerEvent`s. */
+export interface TurnEnded {
+  readonly text: string;
+  readonly isError: boolean;
+  /** Running totals of the agent session. */
+  readonly costUsd: number;
+  readonly numTurns: number;
+  readonly structured?: Schema.Json;
+  readonly code?: SessionErrorCode;
+}
+
+export interface AgentRateLimit {
+  readonly status: RateLimitStatus;
+  readonly limitType?: string;
+  /** Epoch ms. */
+  readonly resetsAt?: number;
+  /** Usage is being paid for beyond the plan. */
+  readonly usingOverage: boolean;
+}
+
+/** Normalized, agent-agnostic events. */
 export type AgentEvent =
-  | {
-      readonly _tag: "Thought";
-      readonly text: string;
-      /** `true` for reasoning/thinking that need not be persisted by the source app. */
-      readonly ephemeral: boolean;
-    }
-  | {
-      readonly _tag: "Action";
-      readonly tool: string;
-      /** A short human summary of the tool input (command, path, pattern…). */
-      readonly parameter: string;
-      /** Present once the tool finished (truncated). */
-      readonly result?: string;
-    }
-  | {
-      readonly _tag: "TurnCompleted";
-      readonly text: string;
-      readonly isError: boolean;
-      /** Running total for the whole session (not per turn). */
-      readonly costUsd: number;
-      readonly numTurns: number;
-    }
-  | { readonly _tag: "Failed"; readonly message: string };
+  | { readonly _tag: "Thought"; readonly text: string; readonly ephemeral: boolean }
+  | { readonly _tag: "Action"; readonly tool: string; readonly parameter: string; readonly result?: string }
+  | { readonly _tag: "Usage"; readonly costUsd: number; readonly numTurns: number }
+  | ({ readonly _tag: "RateLimit" } & AgentRateLimit)
+  | ({ readonly _tag: "TurnEnded" } & TurnEnded);
 
-export const AgentEvent = {
-  thought: (text: string, ephemeral: boolean): AgentEvent => ({ _tag: "Thought", text, ephemeral }),
-  action: (tool: string, parameter: string, result?: string): AgentEvent =>
-    result === undefined
-      ? { _tag: "Action", tool, parameter }
-      : { _tag: "Action", tool, parameter, result },
-  turnCompleted: (fields: {
-    readonly text: string;
-    readonly isError: boolean;
-    readonly costUsd: number;
-    readonly numTurns: number;
-  }): AgentEvent => ({ _tag: "TurnCompleted", ...fields }),
-  failed: (message: string): AgentEvent => ({ _tag: "Failed", message }),
-} as const;
+/** The agent would not use the credential the session was given. Nothing may run. */
+export class AgentAuthMismatch extends Schema.TaggedError<AgentAuthMismatch>()("AgentAuthMismatch", {
+  message: Schema.String,
+}) {}
 
-export class AgentError extends Data.TaggedError("AgentError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export class AgentFailure extends Schema.TaggedError<AgentFailure>()("AgentFailure", {
+  message: Schema.String,
+  code: Schema.optionalKey(SessionErrorCodeSchema),
+}) {}
+
+export type AgentError = AgentAuthMismatch | AgentFailure;
 
 export interface AgentStartOptions {
-  /** The first user prompt. */
-  readonly prompt: string;
-  /** Working directory (the repository checkout). */
-  readonly cwd: string;
-  readonly model: string;
-  /** Appended to the agent's default system prompt. */
-  readonly systemPromptAppend: string;
-  /** The subscription token, or the control plane's LLM proxy. */
+  readonly bundle: AgentBundle;
   readonly auth: AgentAuth;
+  readonly model: string;
+  /** The repository checkout. */
+  readonly cwd: string;
+  readonly systemPromptAppend: string;
+  /** Text of the repository's own notes, to be quoted as untrusted. */
+  readonly repoNotes: string | null;
+  readonly mcp: ReadonlyArray<McpEndpoint>;
+  /** Bearer of the MCP endpoints. */
+  readonly sessionToken: Redacted.Redacted<string>;
   readonly maxBudgetUsd: number;
   readonly maxTurns: number;
-  /** Extra environment for the agent process (merged over `process.env`). */
-  readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface AgentSessionHandle {
-  /**
-   * Every event of the session, across all turns. The stream ends when the
-   * session is closed (or the agent process exits).
-   */
+  /** Every event of the session across its turns; ends when the agent exits. */
   readonly events: Stream.Stream<AgentEvent, AgentError>;
-  /** Push a follow-up user message into the running session. */
+  /** Start a turn. Each prompt is answered by one `TurnEnded`. */
   readonly prompt: (text: string) => Effect.Effect<void>;
-  /** Interrupt the current turn (the session stays open for more prompts). */
+  /** Interrupt the current turn; the session stays open. */
   readonly interrupt: Effect.Effect<void>;
-  /** End the session: no more input, the agent process shuts down. */
-  readonly close: Effect.Effect<void>;
 }
 
 export class AgentRunner extends Context.Service<
   AgentRunner,
   {
-    /** Start a session. Closed automatically when the scope closes. */
+    /** Start a session; the agent process ends with the scope. */
     readonly start: (
       options: AgentStartOptions,
     ) => Effect.Effect<AgentSessionHandle, AgentError, Scope.Scope>;

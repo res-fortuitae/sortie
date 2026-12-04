@@ -1,11 +1,13 @@
 import {
   AgentRegistry,
   type AgentBundle,
+  CredentialCooldowns,
   CredentialVault,
   Crypto,
   IdempotencyStore,
   Ids,
   Limits,
+  makeCredentialCooldowns,
   makeCredentialVault,
   makeIdempotencyStore,
   NoSessionSlot,
@@ -66,6 +68,11 @@ export const layerCredentialVaultMemory = (options: Partial<VaultOptions> = {}):
       }),
     ),
   );
+
+export const layerCredentialCooldownsMemory: Layer.Layer<CredentialCooldowns> = Layer.effect(
+  CredentialCooldowns,
+  Effect.map(makeMemoryStore, makeCredentialCooldowns),
+);
 
 export const layerRescueMemory = (maxBytes: number = Limits.maxRescueBytes): Layer.Layer<RescueStore> =>
   Layer.effect(

@@ -11,9 +11,7 @@
 import type * as Cloudflare from "@alchemy.run/cloudflare";
 import { tenantKey } from "@sortie/core";
 import type * as Effect from "effect/Effect";
-import type RegistryDO from "./RegistryDO.ts";
-import { REGISTRY_NAME } from "./RegistryDO.ts";
-import type { RegistryRpc, SessionRpc, TenantRpc } from "./Rpc.ts";
+import type { SessionRpc, TenantRpc } from "./Rpc.ts";
 import type TenantDO from "./TenantDO.ts";
 import type { TenantLookup } from "./Tokens.ts";
 
@@ -41,15 +39,11 @@ const stub = <Shape>(namespace: Cloudflare.DurableObject<Shape>, name: string): 
   });
 
 export const _checkTenant = (shape: RpcOf<TenantDO>): TenantRpc => shape;
-export const _checkRegistry = (shape: RpcOf<RegistryDO>): RegistryRpc => shape;
 
 export const tenantLookup =
   (namespace: Cloudflare.DurableObject<TenantDO>): TenantLookup =>
   (source, tenantId) =>
     stub(namespace, tenantKey(source, tenantId));
-
-export const registryStub = (namespace: Cloudflare.DurableObject<RegistryDO>): RegistryRpc =>
-  stub(namespace, REGISTRY_NAME);
 
 /** Generic so `SessionDO.ts` can use it without importing itself. */
 export const sessionLookup =

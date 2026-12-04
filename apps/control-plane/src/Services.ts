@@ -1,15 +1,29 @@
 /**
  * The runtime services every control-plane host (Worker, SessionDO) builds:
- * the integration registry + `TenantTokens`, the GitHub App client, the agent
- * registry and an `HttpClient` (workerd `fetch`).
+ * integrations, agents, the GitHub App client, and the deployment-wide stores.
  */
-import { layerAgents } from "@sortie/agents";
-import type { Settings } from "@sortie/core";
-import { layerGitHub, type GitHubSettings } from "@sortie/github";
+import { layerAgents, layerMcp } from "@sortie/agents";
+import {
+  type AgentRegistry,
+  type Ids,
+  type Integrations,
+  layerIds,
+  layerTriggerAllowlist,
+  type McpServerRegistry,
+  type Settings,
+  type TenantTokens,
+  type TriggerAllowlist,
+} from "@sortie/core";
+import { type GitHub, type GitHubSettings, layerGitHub } from "@sortie/github";
+import { RescueLinks } from "@sortie/session";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { IntegrationsLive } from "./Integrations.ts";
+import { layerOwnerStores, ownerStore, type OwnerStores } from "./OwnerStores.ts";
+import { layerRescueLinks } from "./Rescue.ts";
 import type { TenantLookup } from "./Tokens.ts";
 
 export const githubSettings = (settings: Settings): GitHubSettings => ({
@@ -23,7 +37,31 @@ export const githubSettings = (settings: Settings): GitHubSettings => ({
   gitUrl: settings.github.gitUrl,
 });
 
-export const ControlPlaneServices = (settings: Settings, tenants: TenantLookup) =>
-  Layer.mergeAll(IntegrationsLive(settings, tenants), layerGitHub(githubSettings(settings)), Layer.orDie(layerAgents)).pipe(
+export type ControlPlaneServices =
+  | Integrations
+  | TenantTokens
+  | GitHub
+  | AgentRegistry
+  | McpServerRegistry
+  | TriggerAllowlist
+  | Ids
+  | OwnerStores
+  | RescueLinks
+  | HttpClient.HttpClient;
+
+export const layerControlPlane = (settings: Settings, tenants: TenantLookup): Layer.Layer<ControlPlaneServices> =>
+  IntegrationsLive(settings, tenants).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        layerGitHub(githubSettings(settings)),
+        // A bad declaration is a build error, not a runtime state.
+        Layer.orDie(layerAgents),
+        layerMcp,
+        layerTriggerAllowlist(settings.owner),
+        layerIds.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+        layerOwnerStores(settings, ownerStore(tenants)),
+        layerRescueLinks(settings.encryptionKey, settings.publicUrl),
+      ),
+    ),
     Layer.provideMerge(FetchHttpClient.layer),
   );
