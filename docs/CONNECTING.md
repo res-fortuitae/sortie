@@ -1,8 +1,7 @@
 # Connecting sortie
 
-Do sections 0 to 2 first, then any of the triggers. Nothing in this guide has been run against a live
-account. **Unverified** marks what rests on vendor documentation or inference only; everything else was
-checked against this repository's code.
+Do sections 0 to 2 first, then any of the triggers. Production setup progress and live checks are recorded in [PRODUCTION-SETUP-PLAN.md](PRODUCTION-SETUP-PLAN.md).
+**Unverified** marks what rests on vendor documentation or inference only.
 
 | | Trigger | Guide |
 |---|---|---|
@@ -31,8 +30,8 @@ after a change, deploy again.
 | Optional group | Variables | When unset |
 |---|---|---|
 | Admin page | `ADMIN_PASSWORD` (`openssl rand -base64 24`) | `/admin` is 404, and no app can be installed |
-| Claude | `CLAUDE_CODE_OAUTH_TOKEN` | A token must be stored on `/admin` |
-| Boat | `BOAT_ENVIRONMENT` | VMs use the account's default Boat environment, with whatever network policy it has |
+| Claude | `CLAUDE_CODE_OAUTH_TOKEN` | `subscription` agents need a token on `/admin`; `boat` agents use Boat-managed credentials |
+| Boat | `BOAT_ENVIRONMENT` | Required for `boat` agents; other modes use the default environment with credential injection disabled |
 | GitHub trigger | `GITHUB_WEBHOOK_SECRET` | `/hooks/github` is 404 |
 | Linear | `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` (all or none) | `/hooks/linear` is 404 |
 | Slack | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (both or none) | `/hooks/slack` is 404 |
@@ -53,9 +52,9 @@ Who may trigger, as platform ids (comma-separated, never names):
 
 ### Point it at your repository
 
-The shipped environments name `acme/sample` and `acme/docs`, and all three agents use `sample` with
-`repositories: ["acme/*"]`. Before the first run, replace `acme` with your GitHub user or organisation in both
-places, and install the GitHub App on the repositories the agents may use.
+The shipped environments target `res-fortuitae/sortie`; all three agents allow `res-fortuitae/*`.
+For another organization, update both the environments and agent repository patterns, and install
+the GitHub App on the repositories the agents may use.
 
 An agent works in one repository per session:
 
@@ -106,12 +105,17 @@ account, but VMs are real. Linear events must be signed by the fake and allowed:
    ```
 
    Minted keys cannot outlive it: replace the key and deploy again before it expires, or VMs stop starting.
+   The Worker gets a narrower key. It includes `network.write` because Boat requires it when
+   applying the session environment network policy to a saved snapshot, even when that policy
+   is tighter. That key is never injected into session VMs.
+
    It is used at deploy only. `BOAT_ORG` selects an organization. Alternative to the variable:
    `bunx alchemy profile edit --add Boat`.
 3. Create a dedicated environment for session VMs, with an outbound allowlist and no inbound:
 
    ```sh
-   boat env new sortie --safe-for-third-parties true
+   boat env new sortie --safe-for-third-parties false
+   boat env set sortie --github false --secrets false --boat-credentials false --agents-credentials true
    boat env set sortie --network allow --inbound boat-only \
      --allow <worker-host> \
      --allow api.anthropic.com
@@ -131,11 +135,13 @@ account, but VMs are real. Linear events must be signed by the fake and allowed:
 4. Keep the AI proxy off: `boat ai proxy` shows it, `boat ai proxy off` turns it off. sortie never uses it;
    it costs a daily fee plus a fee per request.
 
-sortie creates VMs with no account environment (`noEnv`), no snapshots, no monitoring, and an auto-stop
-7 minutes after the session's deadline, then deletes them.
+Sortie disables account credential injection (`noEnv`) unless the agent explicitly uses `auth: "boat"`.
+Boat-authenticated agents require a named environment configured as described below. Session VMs
+have no snapshots or monitoring, auto-stop 7 minutes after the deadline, and are then deleted.
 
-Snapshot builders do not use `BOAT_ENVIRONMENT`: they run in the account's **default** environment. If that one
-has a policy, it must allow the Ubuntu mirrors, `registry.npmjs.org` and, for `sample`, `bun.sh` and `github.com`.
+The shipped snapshot builders use the dedicated `sortie-build` environment with all credential sources
+disabled. It needs access to Ubuntu mirrors, `registry.npmjs.org`, `bun.sh` and `github.com`.
+`BOAT_ENVIRONMENT` selects the session environment, not the build environment.
 
 **Unverified:** that the two hosts suffice for Claude Code on a subscription token (nonessential
 traffic is disabled, other sign-in hosts are possible; watch the first run), the `on.boat.dev` runner port with
@@ -143,6 +149,29 @@ traffic is disabled, other sign-in hosts are possible; watch the first run), the
 copes if not).
 
 ## 2. Claude
+
+### Boat-managed subscription (this production deployment)
+
+Agents configured with `auth: "boat"` use the Claude subscription connected in Boat Settings.
+No `CLAUDE_CODE_OAUTH_TOKEN` is required in the deployment file. Boat supplies the login to
+new VMs; Sortie passes it only to the isolated Claude SDK process.
+
+The session Boat environment must enable **agent credentials only**, with GitHub, Boat,
+secret-file and variable injection disabled. `safeForThirdParties` must be off to allow that
+specific injection. Set `BOAT_ENVIRONMENT` explicitly. The `sortie` environment is configured
+this way for this deployment.
+
+Boat's `noEnv` flag is permanent for snapshot descendants. The shipped production snapshot
+configurations build in `sortie-build`, a dedicated environment with **all credential sources
+disabled**, using `noEnv: false`. Create that environment before deploying. The checked-in Bun
+patch exposes these build options in the pinned Alchemy Boat provider; ordinary snapshots
+still default to `noEnv: true`. Do not build these snapshots in an environment containing
+credentials, and do not reuse a protected snapshot as their base.
+
+See [Boat AI credentials](https://docs.boat.dev/ai-credentials) and
+[integrated agent keys](https://docs.boat.dev/integrated-agents/keys).
+
+### Explicit subscription token (alternative)
 
 ```sh
 claude setup-token     # on your own machine; prints a one-year sk-ant-oat… token

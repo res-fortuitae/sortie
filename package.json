@@ -31,5 +31,8 @@
     "typescript": "^7.0.2",
     "@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
     "@distilled.cloud/cloudflare": "1.0.0-rc.20"
+  },
+  "patchedDependencies": {
+    "@alchemy.run/boat@2.0.0-beta.87": "patches/@alchemy.run%2Fboat@2.0.0-beta.87.patch"
   }
 }

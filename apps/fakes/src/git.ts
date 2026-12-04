@@ -185,6 +185,7 @@ export class GitRepos extends Context.Service<
     readonly ensure: (owner: string, name: string, options?: RepoOptions) => Effect.Effect<boolean, GitFailed>;
     /** `{ branch: sha }`. */
     readonly branches: (owner: string, name: string) => Effect.Effect<Readonly<Record<string, string>>, GitFailed>;
+    readonly defaultBranch: (owner: string, name: string) => Effect.Effect<string, GitFailed>;
     readonly serve: (request: CgiRequest) => Effect.Effect<HttpServerResponse.HttpServerResponse, GitFailed>;
   }
 >()("@sortie/fakes/GitRepos") {}
@@ -239,6 +240,8 @@ const layerGitReposOn = (root: string): Layer.Layer<GitRepos, never, GitCli | Fi
               ),
             ),
           ),
+        defaultBranch: (owner, name) =>
+          git.must(["symbolic-ref", "--short", "HEAD"], { cwd: pathOf(owner, name) }).pipe(Effect.map((out) => out.trim())),
         serve: (request) => git.cgi(root, request),
       });
     }),

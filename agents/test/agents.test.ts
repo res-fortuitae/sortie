@@ -54,10 +54,11 @@ describe("declared agents", () => {
     }
   });
 
-  test("repository configuration and source access require opt-in", () => {
+  test("production agents cover the organization including the opted-in agent source", () => {
     for (const { spec } of bundles) {
       expect(spec.repoConfig).toBe("none");
-      expect(spec.allowAgentSource ?? false).toBe(false);
+      expect(spec.repositories).toEqual(["res-fortuitae/*"]);
+      expect(spec.allowAgentSource).toBe(true);
     }
   });
 

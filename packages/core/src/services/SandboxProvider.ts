@@ -37,6 +37,8 @@ export interface CreateSandbox {
   readonly environmentId: string;
   /** The provider ends the VM after this long whatever happens (the backstop). */
   readonly autoStopSeconds: number;
+  /** Receive model credentials from the explicitly configured Boat environment. */
+  readonly boatCredentials?: boolean;
 }
 
 /** An accepted, irreversible deletion. `operationId: null`: there was nothing left to delete. */

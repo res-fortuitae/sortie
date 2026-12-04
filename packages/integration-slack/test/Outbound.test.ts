@@ -51,6 +51,14 @@ describe("answers", () => {
     expect(progress).toMatchObject({ channel: "C1", ts: "1700000000.000200", parse: "none" });
     expect(JSON.stringify(progress)).not.toContain("sortie_stop");
   });
+  test("serialized results use readable text before Slack escaping", async () => {
+    const structured = { summary: "Read **README** <safe>.", testsRun: ["Read the file"], followUps: [] };
+    const requests = await sent({ _tag: "TurnCompleted", text: JSON.stringify(structured), isError: false, handoff: { ...handoff, structured } });
+    const [answer] = calls(requests, "chat.postMessage");
+    expect(answer?.["text"]).toContain("Read *README* &lt;safe&gt;.");
+    expect(answer?.["text"]).toContain("Tests run");
+    expect(answer?.["text"]).not.toContain('"summary"');
+  });
   test("a question suspends the session", async () => {
     const requests = await sent({ _tag: "TurnCompleted", text: "Which?", isError: false, handoff: { ...handoff, outcome: "needs_input" } });
     expect(statuses(requests)).toEqual(["suspended"]);

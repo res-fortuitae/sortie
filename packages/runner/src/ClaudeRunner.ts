@@ -44,7 +44,7 @@ interface ReadState {
 
 const secretsOf = ({ auth, sessionToken }: AgentStartOptions): ReadonlyArray<string> => [
   Redacted.value(sessionToken),
-  auth._tag === "oauth" ? Redacted.value(auth.token) : Redacted.value(auth.key),
+  ...(auth._tag === "boat" ? [] : [auth._tag === "oauth" ? Redacted.value(auth.token) : Redacted.value(auth.key)]),
 ];
 
 export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | AgentPlugin | Host> = Layer.effect(
@@ -54,8 +54,16 @@ export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | Agen
     const plugin = yield* AgentPlugin;
     const host = yield* Host;
 
-    const start = (options: AgentStartOptions) =>
+    const start = (request: AgentStartOptions) =>
       Effect.gen(function* () {
+        let options = request;
+        if (request.auth._tag === "boat") {
+          const token = host.boatOAuthToken;
+          if (token === undefined) {
+            return yield* new AgentAuthMismatch({ message: "Boat did not supply a Claude subscription credential. Enable agent credentials on the session environment and use a snapshot built without noEnv." });
+          }
+          options = { ...request, auth: { _tag: "oauth", token } };
+        }
         const { builtinTools, query } = yield* sdk.load;
         const pluginDir = yield* plugin.write(options.bundle);
         const redact = redactText(secretsOf(options));

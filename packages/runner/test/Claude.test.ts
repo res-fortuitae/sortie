@@ -335,6 +335,7 @@ interface Fake {
 const runnerOver = (
   respond: (prompt: SDKUserMessage) => ReadonlyArray<SDKMessage>,
   initialized: { readonly account: object; readonly hooks_applied?: boolean } = { account: {} },
+  boatOAuthToken?: string,
 ) => {
   const fake: Fake = { seen: [], options: undefined, closed: 0, interrupts: 0 };
   const layer = Layer.succeed(ClaudeSdk, ClaudeSdk.of({
@@ -370,7 +371,7 @@ const runnerOver = (
         Effect.provide(
           layerClaudeRunner.pipe(
             Layer.provide(Layer.mergeAll(layer, layerAgentPlugin)),
-            Layer.provide(layerHostTest(root)),
+            Layer.provide(layerHostTest(root, boatOAuthToken)),
             Layer.provide(NodeServices.layer),
           ),
         ),
@@ -383,6 +384,21 @@ const launch = (options: AgentStartOptions = start()) =>
   AgentRunner.pipe(Effect.flatMap((runner) => runner.start(options)));
 
 describe("layerClaudeRunner", () => {
+  test("Boat authentication uses only the injected subscription and keeps isolated config", async () => {
+    const { fake, run } = runnerOver(() => [], { account: { apiProvider: "firstParty", apiKeySource: "none" } }, "boat-oauth");
+    await run(launch(start({ auth: { _tag: "boat" } })));
+    expect(fake.options?.env?.["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("boat-oauth");
+    expect(fake.options?.env?.["CLAUDE_CONFIG_DIR"]).toBe(`${root}/claude`);
+    expect(fake.options?.env?.["ANTHROPIC_API_KEY"]).toBeUndefined();
+  });
+
+  test("Boat authentication fails before model startup when injection is missing", async () => {
+    const { fake, run } = runnerOver(() => []);
+    const error = await run(launch(start({ auth: { _tag: "boat" } })).pipe(Effect.flip));
+    expect(error._tag).toBe("AgentAuthMismatch");
+    expect(fake.options).toBeUndefined();
+  });
+
   test("turns in one query; skills on disk outside the repository; closed with the scope", async () => {
     const { fake, run } = runnerOver((message) => [init(), assistant([]), result(`re: ${message.message.content}`)]);
     const events = await run(

@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import { AGENT_PLUGINS_DIR, CLAUDE_CONFIG_DIR } from "./Sandbox.ts";
 
 /** The only variables a child process may inherit. */
@@ -16,6 +17,8 @@ export class Host extends Context.Service<
     readonly env: Readonly<Record<string, string>>;
     readonly pluginsDir: string;
     readonly claudeConfigDir: string;
+    /** Only used by agents explicitly configured with Boat authentication. */
+    readonly boatOAuthToken?: Redacted.Redacted<string> | undefined;
     /** Overrides the `claude` binary bundled with the SDK. */
     readonly claudeExecutable: Option.Option<string>;
   }
@@ -36,6 +39,7 @@ export const layerHost: Layer.Layer<Host, Config.ConfigError> = Layer.effect(
       env: Object.fromEntries(entries.flat()),
       pluginsDir: AGENT_PLUGINS_DIR,
       claudeConfigDir: CLAUDE_CONFIG_DIR,
+      boatOAuthToken: Option.getOrUndefined(yield* Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN").pipe(Config.option)),
       claudeExecutable: yield* Config.String("CLAUDE_CODE_EXECUTABLE").pipe(Config.option),
     });
   }),

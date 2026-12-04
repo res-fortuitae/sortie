@@ -105,9 +105,9 @@ export const awaitTooling = (programs: ReadonlyArray<string> = [TINI_PATH, "node
  * `-g` signal the whole group) adopts and reaps every orphan the agent's
  * tools leave behind — Node never `wait()`s for grandchildren.
  */
-export const runnerStartCommand = (): string => `exec ${TINI_PATH} -s -g -- node ${RUNNER_ENTRY}`;
+export const runnerStartCommand = (): string => `exec bash -lc 'exec ${TINI_PATH} -s -g -- node ${RUNNER_ENTRY}'`;
 
-/** The runner process's environment. It never holds a credential. */
+/** Explicit runner overrides. A login shell supplies Boat credentials for Boat-auth agents. */
 export const runnerEnv = (port: number = RUNNER_PORT): Readonly<Record<string, string>> => ({
   GIT_TERMINAL_PROMPT: "0",
   PORT: String(port),

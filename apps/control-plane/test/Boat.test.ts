@@ -40,7 +40,7 @@ interface Answer {
   readonly body?: string;
 }
 
-const provide = (calls: Partial<BoatCalls>, http: (url: string, body: string) => Answer = () => ({ status: 200 })) => {
+const provide = (calls: Partial<BoatCalls>, http: (url: string, body: string) => Answer = () => ({ status: 200 }), boatEnvironment: Option.Option<string> = Option.some("sortie")) => {
   const unused = () => Effect.die(new Error("unused"));
   const seen: Array<{ readonly url: string; readonly cookie: string | undefined }> = [];
   const client = HttpClient.make((request, url) =>
@@ -64,7 +64,7 @@ const provide = (calls: Partial<BoatCalls>, http: (url: string, body: string) =>
       ...calls,
     },
     environments: new Map([["sample", { sandboxType: "small" }]]),
-    boatEnvironment: Option.some("sortie"),
+    boatEnvironment,
   }).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
   return {
     seen,
@@ -101,6 +101,19 @@ describe("create", () => {
         },
       ],
     ]);
+  });
+
+  test("only explicit Boat authentication enables environment credentials", async () => {
+    const calls: Array<unknown> = [];
+    const boat = provide({ create: (_environmentId, options) => Effect.sync(() => (calls.push(options), sandbox())) });
+    await boat.run((provider) => provider.create({ ...create, boatCredentials: true }));
+    expect(calls[0]).toMatchObject({ noEnv: false, environment: "sortie", snapshots: false, monitoring: false });
+  });
+
+  test("Boat authentication requires an explicit environment", async () => {
+    const boat = provide({}, undefined, Option.none());
+    const error = await boat.run((provider) => Effect.flip(provider.create({ ...create, boatCredentials: true })));
+    expect(error._tag).toBe("SandboxRejected");
   });
 
   test("of an unknown environment calls nothing", async () => {

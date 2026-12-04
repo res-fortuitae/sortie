@@ -1,3 +1,4 @@
+import { resultMarkdown } from "@sortie/core/ResultText";
 import { Crypto, IntegrationError, sessionKey, TenantTokens, TriggerAllowlist } from "@sortie/core";
 import type {
   HandoffResult,
@@ -170,11 +171,11 @@ const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSessionId
         },
       };
     case "TurnCompleted":
-      return prose(body.isError ? "error" : "response", body.text);
+      return prose(body.isError ? "error" : "response", body.isError ? body.text : resultMarkdown(body.text, body.handoff.structured));
     case "Failed":
       return prose("error", body.handoff.error?.message ?? (body.handoff.summary.trim() || "The session failed."));
     case "Stopped":
-      return prose("response", body.handoff.summary.trim() || "Stopped.");
+      return prose("response", resultMarkdown(body.handoff.summary, body.handoff.structured).trim() || "Stopped.");
     // `Link` is on the session; the last TurnCompleted already carried the answer.
     case "Link":
     case "Completed":

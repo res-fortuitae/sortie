@@ -56,7 +56,7 @@ export const toolResultText = (content: unknown): string =>
 
 /** Why the account the CLI reports is not the one this session must use. */
 export const accountMismatch = (auth: AgentAuth, account: AccountInfo): string | undefined => {
-  if (auth._tag !== "oauth") return undefined;
+  if (auth._tag === "api_key") return undefined;
   if (account.apiProvider !== undefined && account.apiProvider !== "firstParty") {
     return `expected the Claude subscription, got provider ${account.apiProvider}`;
   }
@@ -72,7 +72,7 @@ export const accountMismatch = (auth: AgentAuth, account: AccountInfo): string |
 export const messageMismatch = (auth: AgentAuth, verified: boolean, message: SDKMessage): string | undefined => {
   if (message.type === "system" && message.subtype === "init") {
     if (message.permissionMode === "bypassPermissions") return "the agent runs without permission checks";
-    const expected = auth._tag === "oauth" ? "none" : "ANTHROPIC_API_KEY";
+    const expected = auth._tag !== "api_key" ? "none" : "ANTHROPIC_API_KEY";
     return message.apiKeySource === expected
       ? undefined
       : `expected apiKeySource ${expected}, got ${String(message.apiKeySource)}`;

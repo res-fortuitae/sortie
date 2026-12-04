@@ -5,6 +5,7 @@
  *
  * REST
  *   GET  /repos/:o/:r/installation                  (Bearer App JWT)
+ *   GET  /repos/:o/:r                               (Bearer installation token)
  *   POST /app/installations/:id/access_tokens       (Bearer App JWT) → ghs_fake_…
  *   GET  /user                                      (Bearer user token ghu_fake_…)
  *   GET  /users/:login                              (e.g. my-app[bot])
@@ -48,6 +49,7 @@ import {
   publicUser,
   pullRequest,
   pullRequestSimple,
+  repository,
   type PullInfo,
   type UserInfo,
 } from "./github-shapes.ts";
@@ -728,6 +730,12 @@ const makeFakeGitHub = (options: FakeGitHubOptions): Effect.Effect<PreparedFake,
         ),
 
         // ---- the App and its installations
+        route("GET", REPO, within(notFound, ({ params: { owner = "", repo = "" } }) =>
+          Effect.map(orDie(repos.defaultBranch(owner, repo)), (branch) => (current, request) => [
+            json(repository(request.baseUrl, request.baseUrl, ownerAccount(current, owner), repo,
+              repositoryId(current, owner, repo), branch, true)), current,
+          ]),
+        )),
         route(
           "GET",
           `${REPO}/installation`,

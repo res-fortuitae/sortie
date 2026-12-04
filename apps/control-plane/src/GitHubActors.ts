@@ -1,7 +1,7 @@
 /** What the session engine needs of GitHub and of the tenant's credentials. */
 import { DurableStore, PullRequestFailed, type PullRequestRef, PullRequests, sessionKey } from "@sortie/core";
 import { GitHub, type GitHubError } from "@sortie/github";
-import { gitIdentity, GitIdentities, ModelKeys } from "@sortie/session";
+import { gitIdentity, GitIdentities, ModelKeys, RepositoryBranches, RepositoryLookupFailed } from "@sortie/session";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -10,6 +10,16 @@ import { EncryptionKey, GitHubAppName, PublicOrigin } from "./Config.ts";
 import { settingsUrl } from "./Links.ts";
 import { Tenants } from "./Rpc.ts";
 import { githubUserToken } from "./Tokens.ts";
+
+export const layerRepositoryBranches: Layer.Layer<RepositoryBranches, never, GitHub> = Layer.effect(
+  RepositoryBranches,
+  Effect.map(GitHub, (github) => RepositoryBranches.of({
+    defaultBranch: (repo) => github.defaultBranch(repo).pipe(
+      Effect.timeout("10 seconds"),
+      Effect.mapError(() => new RepositoryLookupFailed({ message: "Repository metadata is unavailable." })),
+    ),
+  })),
+);
 
 /** Opens as the requester when they linked GitHub, else (or when that fails) as the app. */
 export const layerPullRequests: Layer.Layer<PullRequests, never, GitHub | Tenants> = Layer.effect(

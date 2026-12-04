@@ -159,7 +159,9 @@ export const buildStartRequest = (options: {
   const { record, bundle } = options;
   const urls = vmUrls(options.vmOrigin, record.key, record.repo);
   const auth: AgentAuth =
-    options.oauthToken === null
+    record.auth === "boat"
+      ? { _tag: "boat" }
+      : options.oauthToken === null
       ? { _tag: "api_key", baseUrl: urls.llmBaseUrl, key: options.token }
       : { _tag: "oauth", token: options.oauthToken };
   return {

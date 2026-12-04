@@ -1,0 +1,98 @@
+diff --git a/lib/ApiKey.d.ts b/lib/ApiKey.d.ts
+index c9ae195995680d5391dc9301b68c1459d92a6913..372448acd7fb188bbc56e033e2db7904c3f85f5d 100644
+--- a/lib/ApiKey.d.ts
++++ b/lib/ApiKey.d.ts
+@@ -17,7 +17,8 @@ export type ApiKeyPreset = "read-only" | "full-sandbox" | "ci" | "admin";
+  * webhooks and keys.
+  * @see https://docs.boat.dev/api-keys/scopes
+  */
+-export type ApiKeyAction = "sandbox.create" | "sandbox.read" | "sandbox.update" | "sandbox.stop" | "sandbox.resume" | "sandbox.fork" | "sandbox.delete" | "sandbox.delete-own" | "agent.prompt" | "exec" | "file.read" | "file.write" | "ssh" | "desktop" | "host" | "snapshot.read" | "snapshot.write" | "environment.read" | "environment.write" | "account.read" | "account.admin" | "*";
++export type ApiKeyAction = "sandbox.create" | "sandbox.read" | "sandbox.update" | "sandbox.stop" | "sandbox.resume" | "sandbox.fork" | "sandbox.delete" | "sandbox.delete-own" | "agent.prompt" | "exec" | "file.read" | "file.write" | "ssh" | "desktop" | "network.write"
++  | "host" | "snapshot.read" | "snapshot.write" | "environment.read" | "environment.write" | "account.read" | "account.admin" | "*";
+ export interface ApiKeyProps {
+     /**
+      * Key name. If omitted, a unique name is generated from the stack, stage
+diff --git a/lib/Snapshot.d.ts b/lib/Snapshot.d.ts
+index d254032deb4a5f372b622a2b8c9eb2fd26fa4f59..f0bb7454ae71a80845fffafecfea06850872b3b7 100644
+--- a/lib/Snapshot.d.ts
++++ b/lib/Snapshot.d.ts
+@@ -11,6 +11,10 @@ export interface SnapshotBase {
+     setupHash?: string;
+ }
+ export interface SnapshotProps {
++  /** Named Boat environment for the build sandbox. */
++  environment?: string;
++  /** Disable credential injection permanently for this snapshot lineage. Defaults to true. */
++  noEnv?: boolean;
+     /**
+      * Shell commands run in order before the snapshot is saved: clone a
+      * repository, install dependencies, warm a cache. A non-zero exit fails
+diff --git a/lib/Snapshot.js b/lib/Snapshot.js
+index 2e0574478211cfbe3501442e81e75fe39822afd7..7366f7f7a183affbb7ebfd3cd4d05e0ff14157d5 100644
+--- a/lib/Snapshot.js
++++ b/lib/Snapshot.js
+@@ -68,6 +68,8 @@ const setupHashOf = (props) => Effect.map(sha256Object({
+     env: props.env ?? {},
+     cwd: props.cwd ?? null,
+     type: props.type ?? "default",
++      noEnv: props.noEnv ?? true,
++      environment: props.environment ?? null,
+ }), (hash) => hash.slice(0, 16));
+ const observeSnapshot = (name) => boat.getSavedSnapshot({ name }).pipe(Effect.map((got) => got.snapshot), Effect.catchTag("NotFound", () => Effect.undefined));
+ const toAttributes = (snapshot, setupHash) => ({
+@@ -86,7 +88,8 @@ const quote = (value) => `'${value.replaceAll("'", `'"'"'`)}'`;
+ const takeSnapshot = Effect.fn(function* (id, name, props) {
+     const labels = yield* ownershipLabels(id);
+     return yield* Effect.acquireUseRelease(boat.createSandbox({
+-        noEnv: true,
++        noEnv: props.noEnv ?? true,
++      ...(props.environment === undefined ? {} : { environment: props.environment }),
+         ttlSeconds: 1800,
+         ...(props.type === undefined ? {} : { type: props.type }),
+         ...(props.from === undefined ? {} : { from: props.from.name }),
+diff --git a/src/ApiKey.ts b/src/ApiKey.ts
+index cc44e1d9a1cd4945df639db1d7d12d7369dfa8c8..d855bd61daf71404b6e44f9c7e31583cdcd39401 100644
+--- a/src/ApiKey.ts
++++ b/src/ApiKey.ts
+@@ -37,6 +37,7 @@ export type ApiKeyAction =
+   | "file.write"
+   | "ssh"
+   | "desktop"
++  | "network.write"
+   | "host"
+   | "snapshot.read"
+   | "snapshot.write"
+diff --git a/src/Snapshot.ts b/src/Snapshot.ts
+index e0662e7a4a2c7a3f5dd500d2476db6ae92b30f89..b04e4d473b842d710b6c1691237515e2f3379964 100644
+--- a/src/Snapshot.ts
++++ b/src/Snapshot.ts
+@@ -20,6 +20,10 @@ export interface SnapshotBase {
+ }
+ 
+ export interface SnapshotProps {
++  /** Named Boat environment for the build sandbox. */
++  environment?: string;
++  /** Disable credential injection permanently for this snapshot lineage. Defaults to true. */
++  noEnv?: boolean;
+   /**
+    * Shell commands run in order before the snapshot is saved: clone a
+    * repository, install dependencies, warm a cache. A non-zero exit fails
+@@ -138,6 +142,8 @@ const setupHashOf = (props: SnapshotProps) =>
+       env: props.env ?? {},
+       cwd: props.cwd ?? null,
+       type: props.type ?? "default",
++      noEnv: props.noEnv ?? true,
++      environment: props.environment ?? null,
+     }),
+     (hash) => hash.slice(0, 16),
+   );
+@@ -167,7 +173,8 @@ const takeSnapshot = Effect.fn(function* (id: string, name: string, props: Snaps
+   const labels = yield* ownershipLabels(id);
+   return yield* Effect.acquireUseRelease(
+     boat.createSandbox({
+-      noEnv: true,
++      noEnv: props.noEnv ?? true,
++      ...(props.environment === undefined ? {} : { environment: props.environment }),
+       ttlSeconds: 1800,
+       ...(props.type === undefined ? {} : { type: props.type }),
+       ...(props.from === undefined ? {} : { from: props.from.name }),

@@ -1,3 +1,4 @@
+import { resultMarkdown } from "@sortie/core/ResultText";
 import { AgentRegistry, IntegrationError, InvalidWebhook, reportEvent, TriggerAllowlist } from "@sortie/core";
 import { clampEvent } from "@sortie/core/EventLimits";
 import type {
@@ -463,7 +464,7 @@ const layerSlackIntegration = (
             return settleStatus(context, body.handoff.outcome === "needs_input" ? "suspended" : "active").pipe(
               Effect.andThen(
                 postAll(context, seq, [
-                  ...texts(body.text, "Done."),
+                  ...texts(resultMarkdown(body.text, body.handoff.structured), "Done."),
                   ...(pr === null ? [] : [withLinks(`Pull request #${pr.number}`, [{ label: "Open pull request", url: pr.url }])]),
                 ]),
               ),
@@ -472,7 +473,7 @@ const layerSlackIntegration = (
           }
           case "Stopped":
             return settleStatus(context, "active").pipe(
-              Effect.andThen(postAll(context, seq, texts(body.handoff.summary, "Stopped."))),
+              Effect.andThen(postAll(context, seq, texts(resultMarkdown(body.handoff.summary, body.handoff.structured), "Stopped."))),
               Effect.andThen(rest(context, "Stopped. Reply here to continue.")),
               Effect.andThen(forget(key(context))),
             );

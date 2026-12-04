@@ -22,7 +22,7 @@ export const command = (state: SessionState, value: ControlCommand): SessionStat
 export const errorInfo = (code: SessionErrorCode, message: string): SessionErrorInfo => ({ code, message });
 
 export const credentialOf = (record: Pick<SessionRecord, "auth" | "source" | "tenantId">): string =>
-  record.auth === "subscription" ? "claude" : `api_key:${record.source}:${record.tenantId}`;
+  record.auth !== "api_key" ? "claude" : `api_key:${record.source}:${record.tenantId}`;
 
 export const handoffResult = (
   record: SessionRecord,
@@ -41,7 +41,7 @@ export const handoffResult = (
   pullRequest: record.pullRequest,
   rescue: record.rescue,
   structured: record.structured,
-  cost: { usd: record.costUsd, turns: record.turns, estimated: record.auth === "subscription" },
+  cost: { usd: record.costUsd, turns: record.turns, estimated: record.auth !== "api_key" },
   durationSeconds: Math.round((now - (record.startedAt ?? record.createdAt)) / 1000),
   vms: record.provisions,
   error,

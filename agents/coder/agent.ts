@@ -9,8 +9,10 @@ export default defineAgent({
   name: "coder",
   description: "Implements a task on the session branch and verifies it.",
   environment: "sample",
-  // The environment's repository by default; a trigger may name any other `acme` repository.
-  repositories: ["acme/*"],
+  // The environment's repository by default; a trigger may name any other `res-fortuitae` repository.
+  repositories: ["res-fortuitae/*"],
+  allowAgentSource: true,
+  auth: "boat",
   model: "sonnet",
   effort: "medium",
   instructions,

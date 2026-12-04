@@ -107,6 +107,14 @@ export const layerGitHubOnApp: Layer.Layer<GitHub, never, GitHubApp> = Layer.eff
 
     return GitHub.of({
       installationToken: (repo) => app.token(scopeOf(repo)),
+      defaultBranch: (repo) =>
+        app.token(scopeOf(repo)).pipe(
+          Effect.flatMap(({ token }) =>
+            call("defaultBranch", Schema.Struct({ default_branch: Schema.NonEmptyString }), token,
+              HttpClientRequest.get(`${apiUrl}${repoPath(repo)}`)),
+          ),
+          Effect.map(({ default_branch }) => default_branch),
+        ),
       userAuthorizeUrl: ({ redirectUri, state }) => {
         const params = new URLSearchParams({ client_id: settings.clientId, redirect_uri: redirectUri, state });
         return `${webUrl}/login/oauth/authorize?${params.toString()}`;

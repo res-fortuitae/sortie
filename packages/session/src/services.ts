@@ -22,6 +22,16 @@ export class EnvironmentCatalog extends Context.Service<
   { readonly get: (id: string) => SessionEnvironment | undefined }
 >()("@sortie/session/EnvironmentCatalog") {}
 
+export class RepositoryLookupFailed extends Schema.TaggedError<RepositoryLookupFailed>()("RepositoryLookupFailed", {
+  message: Schema.String,
+}) {}
+
+/** Resolves a selected repository's default branch without assuming the environment's branch. */
+export class RepositoryBranches extends Context.Service<
+  RepositoryBranches,
+  { readonly defaultBranch: (repo: Pick<RepoRef, "owner" | "name">) => Effect.Effect<string, RepositoryLookupFailed> }
+>()("@sortie/session/RepositoryBranches") {}
+
 export class SessionSettings extends Context.Service<
   SessionSettings,
   {

@@ -1,4 +1,4 @@
-/** What people ask of a session. Only commits; the lanes do the work. */
+/** What people ask of a session. Resolve repository selection, then commit; the lanes run it. */
 import {
   AgentRegistry,
   type AgentBundle,
@@ -16,9 +16,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { effectiveLimits } from "../Limits.ts";
 import * as Machine from "../Machine.ts";
-import { branchName, followUpText } from "../Prompt.ts";
+import { branchName, followUpText, isBranchName } from "../Prompt.ts";
 import { LIVE, type SessionState } from "../Record.ts";
-import { EnvironmentCatalog, SessionSettings } from "../services.ts";
+import { EnvironmentCatalog, RepositoryBranches, SessionSettings } from "../services.ts";
 import { RunCredentials, type SessionCredentials } from "./Credentials.ts";
 import { resolveRepository } from "./Repository.ts";
 import { type Op, SessionCommit } from "./SessionCommit.ts";
@@ -56,7 +56,7 @@ const reject = (code: SessionErrorCode, message: string): StartResult => ({ _tag
 export const layerSessionRequests: Layer.Layer<
   SessionRequests,
   never,
-  SessionCommit | SessionViews | RunCredentials | AgentRegistry | EnvironmentCatalog | SessionSettings
+  SessionCommit | SessionViews | RunCredentials | AgentRegistry | EnvironmentCatalog | RepositoryBranches | SessionSettings
 > = Layer.effect(
   SessionRequests,
   Effect.gen(function* () {
@@ -65,6 +65,7 @@ export const layerSessionRequests: Layer.Layer<
     const runCredentials = yield* RunCredentials;
     const agents = yield* AgentRegistry;
     const environments = yield* EnvironmentCatalog;
+    const branches = yield* RepositoryBranches;
     const settings = yield* SessionSettings;
     const source = Option.getOrUndefined(settings.agentSourceRepository)?.trim().toLowerCase();
     const isAgentSource = ({ owner, name }: RepoRef) => source === `${owner}/${name}`.toLowerCase();
@@ -106,10 +107,16 @@ export const layerSessionRequests: Layer.Layer<
         if (environment === undefined) {
           return reject("internal", `Agent "${bundle.success.spec.name}" names an unknown environment.`);
         }
-        const repo = resolveRepository(bundle.success, environment, event.hints);
+        let repo = resolveRepository(bundle.success, environment, event.hints);
         if ("refused" in repo) return reject("repository_not_allowed", repo.refused);
         if (isAgentSource(repo) && bundle.success.spec.allowAgentSource !== true) {
           return reject("repository_not_allowed", sourceRefusal(bundle.success, repo));
+        }
+        if (event.hints.repository !== undefined && event.hints.baseBranch === undefined) {
+          const resolved = yield* branches.defaultBranch(repo).pipe(Effect.result);
+          if (resolved._tag === "Failure") return reject("internal", "Could not resolve the repository's default branch. Please retry.");
+          if (!isBranchName(resolved.success)) return reject("repository_not_allowed", "The repository's default branch is invalid.");
+          repo = { ...repo, baseBranch: resolved.success };
         }
         if (repo.baseBranch === branchName(event.task, event.externalSessionId)) {
           return reject("repository_not_allowed", `"${repo.baseBranch}" is the session's own branch; it cannot be its base.`);

@@ -23,6 +23,7 @@ import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import { Timing } from "../src/Limits.ts";
 import { untrustedContext } from "../src/Prompt.ts";
+import { RepositoryLookupFailed } from "../src/services.ts";
 import {
   both,
   CredentialVault,
@@ -132,6 +133,33 @@ describe("a session", () => {
 });
 
 describe("start rules", () => {
+  test("a selected repository uses its real default branch", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start(startEvent({ hints: { repository: "acme/other" } }));
+      expect((yield* session.record).repo.baseBranch).toBe("master");
+      const request = (yield* (yield* TestSandboxes).started)[0]!.request;
+      expect(request.repo.baseBranch).toBe("master");
+    }), { agents: [makeAgentBundle({ repositories: ["acme/*"] })], defaultBranch: () => Effect.succeed("master") }));
+
+  test("an explicit base branch wins without a metadata lookup", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start(startEvent({ hints: { repository: "acme/other", baseBranch: "release" } }));
+      expect((yield* session.record).repo.baseBranch).toBe("release");
+    }), {
+      agents: [makeAgentBundle({ repositories: ["acme/*"] })],
+      defaultBranch: () => Effect.die("explicit base must skip metadata"),
+    }));
+
+  test("failed metadata lookup never silently falls back to main", () =>
+    scenario((session) => Effect.gen(function* () {
+      expect(yield* session.start(startEvent({ hints: { repository: "acme/other" } }))).toMatchObject({
+        _tag: "Rejected", code: "internal",
+      });
+      expect(yield* session.call((engine) => engine.view)).toBeNull();
+    }), {
+      agents: [makeAgentBundle({ repositories: ["acme/*"] })],
+      defaultBranch: () => Effect.fail(new RepositoryLookupFailed({ message: "unavailable" })),
+    }));
   const refused = (event: ReturnType<typeof startEvent>, code: string, agents?: Parameters<typeof scenario>[1]) =>
     scenario(
       (session) =>
@@ -886,6 +914,16 @@ describe("handoffs", () => {
 });
 
 describe("credentials", () => {
+  test("a Boat agent provisions without a control-plane model credential", () =>
+    scenario(
+      (session) => Effect.gen(function* () {
+        yield* session.start();
+        yield* session.running;
+        const sandboxes = yield* TestSandboxes;
+        expect((yield* sandboxes.started)[0]?.request.agent.auth).toEqual({ _tag: "boat" });
+      }),
+      { token: false, agents: [makeAgentBundle({ auth: "boat" })] },
+    ));
   test("without a token the session needs credentials, and starts once there is one", () =>
     both(
       (session) =>

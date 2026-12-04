@@ -56,14 +56,14 @@ const github: { installed: boolean; mints: number; asked: number; refused: numbe
 const githubAnswer = async (request: Request, pathname: string): Promise<Response | undefined> => {
   if (!github.installed) return undefined;
   switch (`${request.method} ${pathname}`) {
-    case "GET /repos/acme/sample/installation":
+    case "GET /repos/res-fortuitae/sortie/installation":
       github.asked += 1;
       await github.gate;
       return Response.json({ id: 7 });
     case "POST /app/installations/7/access_tokens":
       github.mints += 1;
       return Response.json({ token: `ghs_${github.mints}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
-    case "GET /acme/sample.git/info/refs":
+    case "GET /res-fortuitae/sortie.git/info/refs":
       return github.refused-- > 0 ? new Response("no", { status: 401 }) : new Response("refs");
     default:
       return undefined;
@@ -181,6 +181,7 @@ const start = Effect.gen(function* () {
     BOAT_SANDBOXES_KEY: JSON.stringify({ _tag: "Redacted", value: "boat-key" }),
     BOAT_API_BASE_URL: boatServer.url.origin,
     BOAT_ORG: "",
+    BOAT_ENVIRONMENT: "sortie",
     // As Alchemy binds the attributes of resources.
     SessionEvents_queueName: QUEUE,
     DeadEvents_queueName: DEAD,
@@ -303,7 +304,7 @@ describe("in workerd", () => {
     const token = Redacted.value(request!.sessionToken);
     expect(request!.sessionKey).toContain(sessionId.replace("_", "_5f"));
 
-    expect(JSON.parse(boat.created[0] ?? "")).toMatchObject({ from: "sample-runner", noEnv: true, snapshots: false, monitoring: false });
+    expect(JSON.parse(boat.created[0] ?? "")).toMatchObject({ from: "sample-runner", noEnv: false, snapshots: false, monitoring: false });
     expect(boat.created.join()).not.toContain(SECRETS.claude);
 
     // The runner's control channel, over the Durable Object's hibernatable socket.
@@ -429,7 +430,7 @@ describe("in workerd", () => {
 
   describe("the git proxy, while a token is minted", () => {
     const refs = (signal: AbortSignal = AbortSignal.timeout(20_000)) =>
-      fetch(`${origin}/git/${boat.request!.sessionKey}/acme/sample.git/info/refs?service=git-upload-pack`, {
+      fetch(`${origin}/git/${boat.request!.sessionKey}/res-fortuitae/sortie.git/info/refs?service=git-upload-pack`, {
         headers: { authorization: `Basic ${btoa(`x:${Redacted.value(boat.request!.sessionToken)}`)}` },
         signal,
       }).then(async (response) => `${response.status} ${await response.text()}`);

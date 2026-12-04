@@ -11,9 +11,12 @@ import { RescueKind, SessionErrorCode } from "./Handoff.ts";
 /**
  * The Claude credential. `oauth` is the owner's subscription token and lives
  * only in this request and the agent process's environment; `api_key` points
- * at the LLM proxy, whose key is the session bearer.
+ * at the LLM proxy, whose key is the session bearer. `boat` asks the runner
+ * to use the subscription injected by its Boat environment.
  */
 export const AgentAuth = Schema.TaggedUnion({
+  /** The Boat environment supplies the Claude subscription inside the VM. */
+  boat: {},
   oauth: { token: Schema.RedactedFromValue(Schema.NonEmptyString) },
   api_key: {
     /** `https://…/llm/<sessionKey>` — Anthropic-compatible proxy. */

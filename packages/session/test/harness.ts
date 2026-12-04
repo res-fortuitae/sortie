@@ -62,6 +62,8 @@ import {
   GitIdentities,
   ModelKeys,
   RescueLinks,
+  RepositoryBranches,
+  RepositoryLookupFailed,
   SealFailed,
   SessionSecrets,
   SessionSettings,
@@ -148,6 +150,7 @@ const layerWorld: Layer.Layer<World | Integrations | PullRequests> = Layer.effec
 ).pipe((layer) => Layer.provide(layer, Layer.empty));
 
 const layerPlatform = (options: Options) => Layer.mergeAll(
+  Layer.succeed(RepositoryBranches, { defaultBranch: (repo) => options.defaultBranch?.(repo) ?? Effect.succeed("main") }),
   Layer.succeed(EnvironmentCatalog, { get: (id) => (id === "sample" ? environment : undefined) }),
   Layer.succeed(SessionSettings, { vmOrigin: Option.some("https://vm.test"), maxSessionSeconds: Option.none(), agentSourceRepository: Option.fromNullishOr(options.agentSourceRepository) }),
   Layer.succeed(GitIdentities, {
@@ -185,6 +188,7 @@ export type Infra =
   | EnvironmentCatalog
   | SessionSettings
   | GitIdentities
+  | RepositoryBranches
   | ModelKeys
   | SessionSecrets
   | RescueLinks
@@ -192,6 +196,7 @@ export type Infra =
   | McpServerRegistry;
 
 export interface Options {
+  readonly defaultBranch?: (repo: { readonly owner: string; readonly name: string }) => Effect.Effect<string, RepositoryLookupFailed>;
   readonly agents?: readonly [AgentBundle, ...ReadonlyArray<AgentBundle>];
   readonly slots?: number;
   readonly agentSourceRepository?: string;

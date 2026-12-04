@@ -708,6 +708,17 @@ describe("deliver", () => {
     ]);
   });
 
+  test("structured agent results are readable Markdown, not serialized JSON", async () => {
+    const structured = { status: "done", summary: "Read **README.md**.\nThe project is sortie.", testsRun: ["Checked README"], followUps: ["Review the PR"] };
+    const { requests } = await deliver(eventOf(5, {
+      _tag: "TurnCompleted", text: JSON.stringify(structured) + "\n\nPull request: https://github.com/a/b/pull/3", isError: false,
+      handoff: handoff({ structured, pullRequest: { number: 3, url: "https://github.com/a/b/pull/3" } }),
+    }));
+    expect(inputs(requests).at(-1)).toMatchObject({ content: { type: "response", body:
+      "Read **README.md**.\nThe project is sortie.\n\n### Tests run\n\n- Checked README\n\n### Follow-ups\n\n- Review the PR\n\nPull request: https://github.com/a/b/pull/3"
+    } });
+  });
+
   test("a redelivery sends the same activity id and an existing one counts as delivered", async () => {
     const event = eventOf(5, { _tag: "TurnCompleted", text: "done", isError: false, handoff: handoff() });
     const a = await deliver(event);

@@ -59,15 +59,25 @@ export interface AgentSnapshotOptions {
    * code as the name) instead of a fresh sandbox.
    */
   readonly from?: Boat.SnapshotBase;
+  /** Build in a dedicated environment with every credential source disabled;
+   * descendants may then opt into Boat-managed authentication. */
+  readonly buildEnvironment?: string;
 }
 
 /** The runner snapshot of environment `id` (see the module docs). */
 export const agentSnapshot = (id: string, options: AgentSnapshotOptions = {}): EnvironmentSnapshot => {
   const type = options.type ?? "default";
+  // This environment has every credential source disabled. Keeping noEnv off
+  // allows runtime descendants to opt into Boat's managed Claude login.
+  // noEnv:true permanently disables injection for the entire snapshot lineage.
+  const build = options.buildEnvironment === undefined
+    ? {}
+    : { noEnv: false, environment: options.buildEnvironment };
   const tooling = Boat.Snapshot(`${id}Tooling`, {
+    ...build,
     run: [...agentToolingCommands(), ...(options.setup ?? [])],
     type,
     ...(options.from !== undefined ? { from: options.from } : {}),
   });
-  return Boat.Snapshot(`${id}Runner`, { from: tooling, type, run: runnerCommands });
+  return Boat.Snapshot(`${id}Runner`, { ...build, from: tooling, type, run: runnerCommands });
 };

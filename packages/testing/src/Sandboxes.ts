@@ -58,7 +58,7 @@ export class TestSandboxes extends Context.Service<
 >()("@sortie/testing/TestSandboxes") {}
 
 const sameOptions = (a: CreateSandbox, b: CreateSandbox) =>
-  a.sessionKey === b.sessionKey && a.environmentId === b.environmentId && a.autoStopSeconds === b.autoStopSeconds;
+  a.sessionKey === b.sessionKey && a.environmentId === b.environmentId && a.autoStopSeconds === b.autoStopSeconds && a.boatCredentials === b.boatCredentials;
 
 /** Take the head of a scripted failure queue. */
 const shift = <K extends "createFailures" | "startFailures" | "terminateFailures" | "lostCreates">(

@@ -140,7 +140,7 @@ export const layerSessionViews: Layer.Layer<SessionViews, never, SessionCommit |
             repo: record.repo,
             branch: record.branch,
             pullRequest: record.pullRequest,
-            cost: { usd: record.costUsd, turns: record.turns, estimated: record.auth === "subscription" },
+            cost: { usd: record.costUsd, turns: record.turns, estimated: record.auth !== "api_key" },
             createdAt: record.createdAt,
             startedAt: record.startedAt,
             updatedAt: record.updatedAt,

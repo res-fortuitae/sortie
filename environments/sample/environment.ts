@@ -1,14 +1,14 @@
 import type { EnvironmentSpec } from "@sortie/runner/Environment";
 import { SampleSnapshot } from "./snapshot.ts";
 
-/** `acme/sample`, served by the local fake GitHub. */
+/** Default production repository, with generic Bun + Node tooling for the organization. */
 export const sampleEnvironment: EnvironmentSpec = {
   id: "sample",
-  description: "Sample repository (acme/sample) on a Bun + Node sandbox.",
+  description: "Organization repositories on a Bun + Node sandbox (default: res-fortuitae/sortie).",
   snapshot: SampleSnapshot,
   sandboxType: "small",
-  repo: { owner: "acme", name: "sample", baseBranch: "main" },
-  workdir: "/home/user/workspace/sample",
+  repo: { owner: "res-fortuitae", name: "sortie", baseBranch: "main" },
+  workdir: "/home/user/workspace/sortie",
   setupCommands: [],
   limits: {
     maxSessionSeconds: 4 * 60 * 60,

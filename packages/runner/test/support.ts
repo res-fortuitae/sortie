@@ -1,3 +1,4 @@
+import * as Redacted from "effect/Redacted";
 import type { ControlCommand, RunnerEvent, StartRequest } from "@sortie/core";
 import { makeStartRequest } from "@sortie/testing";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -222,11 +223,12 @@ export const layerProcessesFake = Layer.succeed(Processes, {
 
 export const layerProcessesNode = layerProcesses.pipe(Layer.provideMerge(NodeServices.layer));
 
-export const layerHostTest = (root: string) =>
+export const layerHostTest = (root: string, boatOAuthToken?: string) =>
   Layer.succeed(Host, {
     env: { PATH: process.env["PATH"] ?? "", HOME: root },
     pluginsDir: `${root}/plugins`,
     claudeConfigDir: `${root}/claude`,
+    ...(boatOAuthToken === undefined ? {} : { boatOAuthToken: Redacted.make(boatOAuthToken) }),
     claudeExecutable: Option.none(),
   });
 

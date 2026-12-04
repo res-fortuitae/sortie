@@ -50,6 +50,7 @@ test("@sortie/github works end to end against the fake", async () => {
       const repo = { owner: "acme", name: "sample" };
       const { token } = yield* gh.installationToken(repo);
       const again = yield* gh.installationToken(repo);
+      const defaultBranch = yield* gh.defaultBranch(repo);
       const bot = yield* gh.botIdentity({ owner: "acme", name: "sample" });
 
       // Push a branch with the installation token so a PR can be opened.
@@ -77,12 +78,13 @@ test("@sortie/github works end to end against the fake", async () => {
       const user = yield* gh.getAuthenticatedUser(grant.accessToken);
       const refreshed = yield* gh.refreshUserToken(grant.refreshToken!);
       const reuse = yield* Effect.flip(gh.refreshUserToken(grant.refreshToken!));
-      return { token, again, bot, before, pr, after, grant, user, refreshed, reuse };
+      return { token, again, defaultBranch, bot, before, pr, after, grant, user, refreshed, reuse };
     }).pipe(Effect.provide(layer)),
   );
 
   expect(result.token).toStartWith("ghs_fake_");
   expect(result.again.token).toBe(result.token);
+  expect(result.defaultBranch).toBe("main");
   expect(result.bot).toEqual({ name: "sortie-agent[bot]", email: "41898282+sortie-agent[bot]@users.noreply.github.com" });
   expect(Option.isNone(result.before)).toBe(true);
   expect(result.pr.url).toBe(`${github.url}/acme/sample/pull/1`);

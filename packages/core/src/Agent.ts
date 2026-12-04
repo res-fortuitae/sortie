@@ -47,8 +47,8 @@ const ToolRule = pattern(/^[A-Z][A-Za-z]*(\(.+\))?$/);
 export const McpServerName = pattern(/^[a-z][a-z0-9-]{0,31}$/).pipe(Schema.brand("McpServerName"));
 export type McpServerName = typeof McpServerName.Type;
 
-/** How an agent pays for Claude: the owner's subscription, or an API key behind the LLM proxy. */
-export const AgentAuthMode = Schema.Literals(["subscription", "api_key"]);
+/** Claude credentials: owner's stored subscription, API proxy, or the Boat environment's subscription. */
+export const AgentAuthMode = Schema.Literals(["subscription", "api_key", "boat"]);
 export type AgentAuthMode = typeof AgentAuthMode.Type;
 
 export const AgentSubagent = Schema.Struct({

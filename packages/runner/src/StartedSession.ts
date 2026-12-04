@@ -15,7 +15,7 @@ export const sessionSecrets = (request: StartRequest): ReadonlyArray<string> => 
   return [
     bearer,
     basicAuthHeader(bearer).slice("Basic ".length),
-    auth._tag === "oauth" ? Redacted.value(auth.token) : Redacted.value(auth.key),
+    ...(auth._tag === "boat" ? [] : [auth._tag === "oauth" ? Redacted.value(auth.token) : Redacted.value(auth.key)]),
   ];
 };
 

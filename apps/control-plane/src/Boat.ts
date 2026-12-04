@@ -232,12 +232,15 @@ const makeBoatProvider = ({ calls, environments, boatEnvironment }: BoatProvider
         Effect.gen(function* () {
           const environment = environments.get(options.environmentId);
           if (environment === undefined) return yield* new UnknownEnvironment({ environmentId: options.environmentId });
+          if (options.boatCredentials === true && Option.isNone(boatEnvironment)) {
+            return yield* new SandboxRejected({ message: "Boat authentication requires an explicit BOAT_ENVIRONMENT." });
+          }
           const created = yield* attempt(
             calls.create(options.environmentId, {
               idempotencyKey: options.idempotencyKey,
               type: environment.sandboxType,
-              // Nothing of the account, no disk after a stop, no command history.
-              noEnv: true,
+              // Only explicit Boat-auth agents receive the named environment's model credential.
+              noEnv: options.boatCredentials !== true,
               snapshots: false,
               monitoring: false,
               failFast: true,
@@ -303,6 +306,8 @@ const KEY_ACTIONS = [
   "file.read",
   "file.write",
   "host",
+  // Applying the session environment policy to a saved snapshot requires this, even when tighter.
+  "network.write",
   "snapshot.read",
   "snapshot.write",
 ] as const;
@@ -318,11 +323,12 @@ export const stageLabels = (labels: OwnerLabels): Readonly<Record<string, string
 /** Binds the host's Boat key and every environment's snapshot. */
 export const bindBoatCalls = (environments: ReadonlyArray<EnvironmentSpec>) =>
   Effect.gen(function* () {
-    const clients = new Map<string, AlchemyBoat.SandboxesClient>();
-    for (const spec of environments) clients.set(spec.id, yield* AlchemyBoat.CreateSandbox(yield* spec.snapshot));
-    // The same key as `CreateSandbox`'s: only it may delete what it created.
+    // Declare the shared key before CreateSandbox: the first declaration owns its scope.
+    // The same key creates and deletes session VMs (delete-own is key-specific).
     const auth = yield* bindBoat(KEY_ID, "BOAT_SANDBOXES_KEY", { actions: [...KEY_ACTIONS] });
     const keyExpiresAt = yield* bindKeyExpiry(KEY_ID, { actions: [...KEY_ACTIONS] });
+    const clients = new Map<string, AlchemyBoat.SandboxesClient>();
+    for (const spec of environments) clients.set(spec.id, yield* AlchemyBoat.CreateSandbox(yield* spec.snapshot));
     const owner = yield* bindOwnerLabels;
     const runtime = <A, E>(effect: Effect.Effect<A, E, RuntimeContext>): Effect.Effect<A, E> =>
       Effect.provide(effect, RuntimeContext.phantom);

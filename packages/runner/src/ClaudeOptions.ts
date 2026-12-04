@@ -46,7 +46,9 @@ export const systemPrompt = (options: AgentStartOptions): string => {
 };
 
 const credentialEnv = (auth: AgentAuth): Readonly<Record<string, string>> =>
-  auth._tag === "oauth"
+  auth._tag === "boat"
+    ? {}
+    : auth._tag === "oauth"
     ? { CLAUDE_CODE_OAUTH_TOKEN: Redacted.value(auth.token) }
     : { ANTHROPIC_BASE_URL: auth.baseUrl, ANTHROPIC_API_KEY: Redacted.value(auth.key) };
 

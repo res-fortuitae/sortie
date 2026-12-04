@@ -30,6 +30,8 @@ export class GitHub extends Context.Service<
     readonly installationToken: (
       repo: RepoCoordinates,
     ) => Effect.Effect<{ readonly token: string; readonly expiresAt: number }, GitHubError>;
+    /** The repository's current default branch, authenticated as this App's installation. */
+    readonly defaultBranch: (repo: RepoCoordinates) => Effect.Effect<string, GitHubError>;
     /** GitHub App user authorization (user-to-server) URL. */
     readonly userAuthorizeUrl: (options: { readonly redirectUri: string; readonly state: string }) => string;
     readonly exchangeUserCode: (options: {

@@ -45,6 +45,7 @@ export const layerProvisioning = Layer.effect(
           sessionKey: record.key,
           environmentId: record.environment,
           autoStopSeconds: autoStopSeconds(record.limits),
+          ...(record.auth === "boat" ? { boatCredentials: true } : {}),
         }),
       ).pipe(
         Effect.matchEffect({

@@ -121,6 +121,18 @@ const failure = <A, E>(exit: import("effect/Exit").Exit<A, E>): E => {
 // ---------------------------------------------------------------------------
 
 describe("installation tokens", () => {
+  test("looks up a repository's default branch using its installation token", async () => {
+    const counter = { issued: 0 };
+    const install = installationRoutes(60 * 60 * 1000, counter);
+    const { mem, promise } = run(
+      Effect.flatMap(GitHub, (gh) => gh.defaultBranch({ owner: "acme", name: "sample" })),
+      (req) => req.url.pathname === "/repos/acme/sample"
+        ? json({ default_branch: "master" })
+        : install(req),
+    );
+    expect(await promise).toMatchObject({ _tag: "Success", value: "master" });
+    expect(mem.requests.at(-1)?.headers.authorization).toBe(`Bearer ${longToken}1`);
+  });
   test("signs a valid RS256 App JWT and requests a repo-scoped token", async () => {
     const counter = { issued: 0 };
     const { mem, promise } = run(

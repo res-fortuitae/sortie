@@ -69,7 +69,9 @@ export const layerRunCredentials: Layer.Layer<RunCredentials, never, CredentialV
 
       return RunCredentials.of({
         model: (auth, actor) =>
-          auth === "api_key"
+          auth === "boat"
+            ? Effect.succeed<ModelCredential>({ _tag: "Ready", oauth: null, expiresAt: null })
+            : auth === "api_key"
             ? Effect.map(modelKeys.available(actor), (available): ModelCredential =>
                 available
                   ? { _tag: "Ready", oauth: null, expiresAt: null }

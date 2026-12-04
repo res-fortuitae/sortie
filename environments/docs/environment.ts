@@ -5,14 +5,14 @@ import { DocsSnapshot } from "./snapshot.ts";
 export const DOCS_SETUP_MARKER = "/tmp/sortie-setup-docs.marker";
 
 /**
- * The documentation repository (`acme/docs`): a lighter Node-only snapshot.
+ * Organization documentation tasks: a lighter Node-only snapshot.
  */
 export const docsEnvironment: EnvironmentSpec = {
   id: "docs",
-  description: "Documentation repository (acme/docs) on a Node-only sandbox.",
+  description: "Organization documentation tasks on a Node-only sandbox (default: res-fortuitae/sortie).",
   snapshot: DocsSnapshot,
   sandboxType: "small",
-  repo: { owner: "acme", name: "docs", baseBranch: "main" },
+  repo: { owner: "res-fortuitae", name: "sortie", baseBranch: "main" },
   workdir: "/home/user/workspace/docs",
   setupCommands: [`echo setup-docs > ${DOCS_SETUP_MARKER}`],
   limits: {
