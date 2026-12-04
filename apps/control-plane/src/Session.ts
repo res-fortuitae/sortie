@@ -73,6 +73,7 @@ export const layerSession = ({
         Layer.succeed(EnvironmentCatalog, { get: (id) => byId.get(id) }),
         Layer.succeed(SessionSettings, {
           vmOrigin: settings.vmPublicUrl,
+          agentSourceRepository: settings.agentSourceRepository,
           maxSessionSeconds: settings.limitOverrides.maxSessionSeconds,
         }),
         layerSessionSecrets,

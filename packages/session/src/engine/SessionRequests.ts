@@ -4,6 +4,7 @@ import {
   type AgentBundle,
   Crypto,
   type InboundEvent,
+  type RepoRef,
   sessionKey,
   type SessionErrorCode,
   type SessionStarted,
@@ -31,7 +32,7 @@ export type StartResult =
 export type PromptResult =
   | { readonly _tag: "Accepted"; readonly replayed: boolean; readonly session: SessionView }
   /** Told to the requester as a warning, too. */
-  | { readonly _tag: "Rejected"; readonly reason: "handoff_not_allowed" | "unknown_agent"; readonly message: string }
+  | { readonly _tag: "Rejected"; readonly reason: "handoff_not_allowed" | "unknown_agent" | "repository_not_allowed"; readonly message: string }
   | { readonly _tag: "UnknownSession" };
 
 export type UserPrompted = Extract<InboundEvent, { _tag: "UserPrompted" }>;
@@ -65,6 +66,10 @@ export const layerSessionRequests: Layer.Layer<
     const agents = yield* AgentRegistry;
     const environments = yield* EnvironmentCatalog;
     const settings = yield* SessionSettings;
+    const source = Option.getOrUndefined(settings.agentSourceRepository)?.trim().toLowerCase();
+    const isAgentSource = ({ owner, name }: RepoRef) => source === `${owner}/${name}`.toLowerCase();
+    const sourceRefusal = (bundle: AgentBundle, { owner, name }: RepoRef) =>
+      `Agent "${bundle.spec.name}" requires allowAgentSource to work on ${owner}/${name}.`;
 
     /** A start of a session that exists: a redelivery, or a new request in the same thread. */
     const startAgain = (existing: SessionState, event: SessionStarted): Op<StartResult> =>
@@ -72,8 +77,8 @@ export const layerSessionRequests: Layer.Layer<
         const { messageId } = event;
         const replayed = messageId === undefined || Machine.isDuplicateMessage(existing.record, messageId);
         if (!replayed) {
-          // A refusal is told in the thread by the session itself.
-          yield* prompt({
+          // The caller reports source refusals from a repeated start.
+          const result = yield* prompt({
             _tag: "UserPrompted",
             source: event.source,
             tenantId: event.tenantId,
@@ -83,7 +88,10 @@ export const layerSessionRequests: Layer.Layer<
             messageId,
             ...(event.at === undefined ? {} : { at: event.at }),
             ...(event.hints.agent === undefined ? {} : { agent: event.hints.agent }),
-          });
+          }, {}, false);
+          if (result._tag === "Rejected" && result.reason === "repository_not_allowed") {
+            return reject(result.reason, result.message);
+          }
         }
         return { _tag: "Accepted", replayed, session: yield* views.of((yield* load) ?? existing) };
       });
@@ -100,6 +108,9 @@ export const layerSessionRequests: Layer.Layer<
         }
         const repo = resolveRepository(bundle.success, environment, event.hints);
         if ("refused" in repo) return reject("repository_not_allowed", repo.refused);
+        if (isAgentSource(repo) && bundle.success.spec.allowAgentSource !== true) {
+          return reject("repository_not_allowed", sourceRefusal(bundle.success, repo));
+        }
         if (repo.baseBranch === branchName(event.task, event.externalSessionId)) {
           return reject("repository_not_allowed", `"${repo.baseBranch}" is the session's own branch; it cannot be its base.`);
         }
@@ -124,14 +135,18 @@ export const layerSessionRequests: Layer.Layer<
         return { _tag: "Accepted", replayed: false, session: yield* views.of(state) };
       });
 
-    const prompt = (event: UserPrompted, credentials: SessionCredentials = {}): Op<PromptResult> =>
+    const prompt = (
+      event: UserPrompted,
+      credentials: SessionCredentials = {},
+      warnOnSourceRefusal = true,
+    ): Op<PromptResult> =>
       Effect.gen(function* () {
         const current = yield* load;
         if (current === null) return { _tag: "UnknownSession" };
         const replayed = Machine.isDuplicateMessage(current.record, event.messageId);
         const handTo = event.agent === undefined || event.agent === current.record.agent ? undefined : event.agent;
         let target: AgentBundle | undefined;
-        const refuse = (reason: "handoff_not_allowed" | "unknown_agent", message: string) =>
+        const refuse = (reason: Extract<PromptResult, { _tag: "Rejected" }>["reason"], message: string) =>
           commit((s) => Machine.refusePrompt(s, event.messageId, message)).pipe(
             Effect.as<PromptResult>({ _tag: "Rejected", reason, message }),
           );
@@ -150,6 +165,19 @@ export const layerSessionRequests: Layer.Layer<
                 ? `Agent "${record.agent}" has not run yet.`
                 : null;
           if (refusal !== null) return yield* refuse("handoff_not_allowed", refusal);
+        }
+        if (!replayed && isAgentSource(current.record.repo)) {
+          let selected = target;
+          if (selected === undefined) {
+            const bundle = yield* agents.get(current.record.nextAgent ?? current.record.agent).pipe(Effect.result);
+            if (bundle._tag === "Failure") return yield* refuse("unknown_agent", bundle.failure.message);
+            selected = bundle.success;
+          }
+          if (selected.spec.allowAgentSource !== true) {
+            const message = sourceRefusal(selected, current.record.repo);
+            if (warnOnSourceRefusal) return yield* refuse("repository_not_allowed", message);
+            return { _tag: "Rejected", reason: "repository_not_allowed", message };
+          }
         }
         const name = target?.spec.name;
         const given = replayed ? {} : credentials;

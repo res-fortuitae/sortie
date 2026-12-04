@@ -186,6 +186,7 @@ export class SessionsGroup extends HttpApiGroup.make("sessions")
       error: [
         Wire.RequesterNotAllowed,
         Wire.SessionNotFound,
+        Wire.RepositoryNotAllowed,
         Wire.McpServerNotAllowed,
         Wire.KeyReused,
         Wire.RequestInProgress,

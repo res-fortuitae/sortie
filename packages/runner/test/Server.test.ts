@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { handleRequest } from "../src/Server.ts";
+import { Isolation } from "../src/Isolation.ts";
 import { layerSessionHost, layerSessionLauncher, SessionLauncher } from "../src/SessionHost.ts";
 import { SessionError } from "../src/Session.ts";
 import { ControlConnector } from "../src/ControlConnector.ts";
@@ -161,6 +162,7 @@ describe("the launcher", () => {
                   connector,
                   layerAgentMemory,
                   layerProcessesFake,
+                  Layer.succeed(Isolation, { check: Effect.void }),
                   layerHostTest("/tmp"),
                   NodeServices.layer,
                   FetchHttpClient.layer,

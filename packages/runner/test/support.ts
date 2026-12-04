@@ -84,6 +84,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
     const prepare = yield* Ref.make<Effect.Effect<void, GitError>>(Effect.void);
     return Context.make(Workspace, {
       prepare: Ref.get(prepare).pipe(Effect.flatten),
+      verifyAgentSource: Effect.void,
       checkoutBranch: Effect.succeed({ reused: false }),
       notes: Effect.succeed("repo notes"),
       summary: Effect.succeed({ log: "abc one", status: "" }),

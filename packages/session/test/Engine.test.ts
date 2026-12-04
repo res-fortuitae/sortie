@@ -1,6 +1,7 @@
 import {
   AgentName,
   CredentialCooldowns,
+  StartRequestJson,
   SandboxNoCapacity,
   SandboxRateLimited,
   SandboxRejected,
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import { Timing } from "../src/Limits.ts";
@@ -143,6 +145,19 @@ describe("start rules", () => {
   test("an unknown agent is an error, never the default", () => refused(startEvent({ hints: { agent: "nope" } }), "unknown_agent"));
   test("a repository outside the allowlist", () => refused(startEvent({ hints: { repository: "evil/repo" } }), "repository_not_allowed"));
   test("a base branch that is not one", () => refused(startEvent({ hints: { baseBranch: "--upload-pack=x" } }), "repository_not_allowed"));
+
+  test("the configured agent source is refused case-insensitively on each trigger", () =>
+    scenario((session) =>
+      Effect.gen(function* () {
+        for (const source of ["linear", "github", "slack", "http"]) {
+          expect(yield* session.start(startEvent({ source }))).toMatchObject({
+            _tag: "Rejected", code: "repository_not_allowed",
+          });
+        }
+        expect(yield* session.call((engine) => engine.view)).toBeNull();
+      }),
+      { agentSourceRepository: "ACME/APP" },
+    ));
 
   test("an allowed repository gets its own checkout", () =>
     scenario(
@@ -794,6 +809,50 @@ describe("follow-ups", () => {
 });
 
 describe("handoffs", () => {
+  test("a handoff on the agent source requires opt-in from the receiving agent", () =>
+    both((session) => Effect.gen(function* () {
+      expect(yield* session.start()).toMatchObject({ _tag: "Accepted" });
+      yield* session.running;
+      expect(yield* session.say("follow up")).toMatchObject({ _tag: "Accepted" });
+      expect(yield* session.say("handoff", { agent: "reviewer" })).toMatchObject({
+        _tag: "Rejected", reason: "repository_not_allowed",
+      });
+      expect(yield* session.start(startEvent({ hints: { agent: "reviewer" }, messageId: "restart" }))).toMatchObject({
+        _tag: "Rejected", code: "repository_not_allowed",
+      });
+    }), {
+      agentSourceRepository: "acme/app",
+      agents: [
+        makeAgentBundle({ allowAgentSource: true, handoffs: [AgentName.make("reviewer")] }),
+        makeAgentBundle({ name: AgentName.make("reviewer") }),
+      ],
+    }));
+
+  test("a handoff supplies the prior turn but omits the previous agent bundle", () =>
+    both((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      yield* session.runner(pushed(), turn({ text: "Previous answer fixture." }));
+      yield* session.say("review it", { agent: "reviewer" });
+      const request = (yield* (yield* TestSandboxes).started)[1]!.request;
+      expect(request.previousTurns).toEqual([expect.objectContaining({
+        prompt: "(the task)", finalText: "Previous answer fixture.",
+      })]);
+      const encoded = Schema.encodeSync(StartRequestJson)(request);
+      for (const marker of ["FIRST_INSTRUCTIONS", "FIRST_SKILL", "FIRST_SUBAGENT"]) {
+        expect(encoded).not.toContain(marker);
+      }
+      expect(encoded).toContain("REVIEW_INSTRUCTIONS");
+    }), {
+      agents: [
+        makeAgentBundle({
+          handoffs: [AgentName.make("reviewer")],
+          subagents: { helper: { description: "Helper", instructions: "FIRST_SUBAGENT", tools: ["Read"] } },
+        }, { instructions: "FIRST_INSTRUCTIONS", skills: { "helper/SKILL.md": "FIRST_SKILL" } }),
+        makeAgentBundle({ name: AgentName.make("reviewer") }, { instructions: "REVIEW_INSTRUCTIONS" }),
+      ],
+    }));
+
   test("only to the agents the current one allows; the next VM runs as the new agent", () =>
     both((session) =>
       Effect.gen(function* () {

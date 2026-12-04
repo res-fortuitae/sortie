@@ -121,7 +121,9 @@ export const layerSessionGateway: Layer.Layer<SessionGateway, never, AgentRegist
               ),
             );
             if (result._tag === "Accepted") return { status: toStatus(result.session) };
-            // A message names no agent, so nothing about it can be refused.
+            if (result._tag === "Rejected" && result.reason === "repository_not_allowed") {
+              return yield* new RepositoryNotAllowed({ message: result.message, repository: "" });
+            }
             if (result._tag === "Rejected") return yield* unavailable;
             return yield* new SessionNotFound({ sessionId, message: "No such session." });
           }),

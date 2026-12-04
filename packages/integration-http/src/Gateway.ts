@@ -56,7 +56,7 @@ export class SessionGateway extends Context.Service<
     /** Idempotent by `messageId`. */
     readonly message: (
       request: GatewayMessage,
-    ) => Effect.Effect<MessageAccepted, SessionNotFound | Unavailable>;
+    ) => Effect.Effect<MessageAccepted, SessionNotFound | RepositoryNotAllowed | Unavailable>;
     /** Idempotent; the state after the request was taken. */
     readonly stop: (request: GatewaySession) => Effect.Effect<SessionView, SessionNotFound | Unavailable>;
     readonly status: (request: GatewaySession) => Effect.Effect<SessionView, SessionNotFound | Unavailable>;

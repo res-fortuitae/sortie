@@ -185,6 +185,21 @@ describe("policy over HTTP", () => {
   test("tools/list in JSON", () =>
     run(() => json(tools), (h) => Effect.map(h.reply(path("linear"), post(ping)), (r) => expect(JSON.parse(r.text)).toEqual(filtered))));
 
+  test("discovery and calls both honor the narrower agent grant", () =>
+    run(
+      () => json({
+        ...tools, result: { tools: [...tools.result.tools, { name: "list_comments" }] },
+      }),
+      (h) => Effect.gen(function* () {
+        const reply = yield* h.reply(path("linear"), post({ ...ping, method: "tools/list" }));
+        expect(JSON.parse(reply.text)).toEqual(filtered);
+        const denied = yield* h.reply(path("linear"), post(callOf("list_comments")));
+        expect(JSON.parse(denied.text)).toMatchObject({ id: 9, error: { message: "tool not allowed for this agent" } });
+        expect(h.requests).toHaveLength(1);
+      }),
+      { grant: grant({ servers: { [McpServerName.make("linear")]: { allow: ["get_issue"] } } }) },
+    ));
+
   test("tools/list in SSE, split at every byte, CRLF, with a BOM and multi-byte text", () => {
     const wire = new TextEncoder().encode(`﻿: é\r\nid: 1\r\ndata:\r\n\r\nevent: message\r\nid: 2\r\ndata: ${JSON.stringify(tools)}\r\n\r\ndata: {"jsonrpc":"2.0","id":2,"result":{"t":"é😀"}}\r\n\r\n`);
     return run(() => sse(Array.from(wire, (byte) => Uint8Array.of(byte))), (h) =>

@@ -33,6 +33,7 @@ export const SettingsConfig = Config.all({
    * origin the webhook arrived on.
    */
   vmPublicUrl: text("VM_PUBLIC_URL"),
+  agentSourceRepository: text("SORTIE_AGENT_SOURCE_REPOSITORY"),
 
   linear: LinearConfig,
   slack: SlackConfig,

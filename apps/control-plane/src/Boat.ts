@@ -27,7 +27,7 @@ import {
   UnknownEnvironment,
 } from "@sortie/core";
 import type { EnvironmentSpec } from "@sortie/runner/Environment";
-import { RUNNER_PORT, runnerEnv, runnerStartCommand, SORTIE_DIR } from "@sortie/runner/Sandbox";
+import { awaitTooling, RUNNER_PORT, runnerEnv, runnerStartCommand, SORTIE_DIR } from "@sortie/runner/Sandbox";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -167,9 +167,9 @@ const toRunnerError = (sandboxId: string) => (error: BoatFailure): StartRunnerEr
 const toDeletionStatus = (operation: BoatApi.DeletionOperation): DeletionStatus =>
   operation.status === "completed" ? "completed" : operation.status === "blocked" ? "blocked" : "pending";
 
-/** Started at most once: a second attempt while the first boots must not fight over the port. */
+/** Started at most once, and only when it can be: a second attempt while the first boots must not fight over the port. */
 export const startCommand = (): string =>
-  `mkdir ${SORTIE_DIR}/.started 2>/dev/null || exit 0; ${runnerStartCommand()}`;
+  `${awaitTooling()}; mkdir ${SORTIE_DIR}/.started 2>/dev/null || exit 0; ${runnerStartCommand()}`;
 
 // ── the provider ───────────────────────────────────────────────────────────
 

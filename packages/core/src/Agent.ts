@@ -98,6 +98,8 @@ export const AgentSpec = Schema.Struct({
   permissionMode: Schema.Literals(["dontAsk", "acceptEdits", "plan"]),
   /** What of the repository's own Claude config is used: nothing, CLAUDE.md as quoted text, or all of it. */
   repoConfig: Schema.Literals(["none", "text", "trusted"]),
+  /** May work on the repository containing the deployed agent declarations. */
+  allowAgentSource: Schema.optionalKey(Schema.Boolean),
   /** Agents a result of this one may be handed to. */
   handoffs: Schema.Array(AgentName),
   git: Schema.Struct({ push: Schema.Boolean, openPullRequest: Schema.Boolean }),

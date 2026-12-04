@@ -38,6 +38,7 @@ after a change, deploy again.
 | Slack | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (both or none) | `/hooks/slack` is 404 |
 | HTTP API | `HTTP_API_KEYS` and/or `HTTP_INTEGRATION_SECRET`; `HTTP_CALLBACK_HOSTS`, `HTTP_MAX_DEPTH` (default 3, at most 10) | `/v1` is 404 |
 | MCP | `MCP_SECRETS` | Servers with `Bearer` auth answer 502 |
+| Agent source repository | `SORTIE_AGENT_SOURCE_REPOSITORY` (`owner/name`, case-insensitive) | Optional. Set to the repository containing your deployed agent declarations |
 | Origins | `PUBLIC_URL` (links, OAuth redirects), `VM_PUBLIC_URL` (how VMs reach the Worker) | The origin of the request that started the session. An empty value counts as unset |
 | Cap | `SESSION_MAX_SECONDS` | 4 hours |
 | Upstreams | `GITHUB_API_URL`, `GITHUB_WEB_URL`, `GITHUB_GIT_URL`, `LINEAR_API_URL`, `LINEAR_AUTHORIZE_URL`, `SLACK_API_URL`, `ANTHROPIC_API_URL` | The real services. Set only for the local fakes |
@@ -209,7 +210,9 @@ A `Session` server's credential comes with the `/v1` request, per session; see [
 - Editing tools need `git: { push: true }`; `openPullRequest` needs `push`.
 - Skills: `skills/<skill>/SKILL.md` with frontmatter `name` and `description`, imported with `?raw`.
 - `repositories` lists `owner/name` beyond the environment's own. A GitHub trigger in any other repository is refused.
-- Optional: `result` schema, `handoffs`, `limits`, `auth`, `repoConfig`, `subagents`, `mcp`.
+- `repoConfig` defaults to `"none"`. Use `"text"` to quote root `CLAUDE.md` and `AGENTS.md` as untrusted context, or `"trusted"` to enable Claude project settings.
+- `allowAgentSource: true` explicitly gives the agent access to a checkout containing all deployed agent declarations. It defaults to false.
+- Optional: `result` schema, `handoffs`, `limits`, `auth`, `subagents`, `mcp`.
 
 **Environment:** copy `environments/sample/`, set `id`, `repo`, `workdir` (under `/home/user`), `sandboxType`,
 `setupCommands` (every session) and `setup` in `snapshot.ts` (baked once, commands of at most 10 minutes), give
@@ -235,6 +238,15 @@ If the other system can sign requests itself, use the HTTP API instead: no code 
 - [ ] `/health` answers `ok`; `/admin` shows "expires on".
 - [ ] Environment names a private repository with the GitHub App installed.
 - [ ] `sortie-api.sh GET /v1/agents` lists the agents (or comment `/sortie planner Summarise this repository`).
+- [ ] On a newly booted Boat VM from the snapshot, run the following as the session user before the first agent run.
+
+  ```sh
+  command -v socat &&
+    /usr/bin/bwrap --new-session --die-with-parent --ro-bind / / --bind /tmp /tmp \
+      --dev /dev --unshare-pid --unshare-user --cap-drop ALL --proc /proc \
+      --disable-userns -- /bin/true
+  ```
+
 - [ ] A read-only run (`planner`) ends `completed`.
 - [ ] A `coder` run pushes a branch and opens a pull request.
 - [ ] `boat list --all` shows no session VM left after it ends.
@@ -251,7 +263,8 @@ If the other system can sign requests itself, use the HTTP API instead: no code 
 | Webhook 401 / 400 / 503 | Wrong secret or stale clock / malformed / a lookup or the queue failed (the app retries) |
 | Webhook 200, nothing happens | Not a trigger, or not allowlisted. GitHub is silent to strangers. `alchemy logs` says why |
 | "No agent named …" | The first word is read as the agent |
-| `repository_not_allowed` | Not the environment's repository nor in the agent's `repositories` |
+| `repository_not_allowed` | The repository falls outside the agent's repository grant, or the agent source repository requires `allowAgentSource: true` |
+| `sandbox_isolation_unavailable` or bubblewrap failure during snapshot build | Run the first-run probe as the session user. Check that bubblewrap and socat are installed and the kernel permits unprivileged user namespaces for bubblewrap. If Ubuntu's AppArmor restriction applies, verify the bubblewrap profile is loaded after boot. Keep the Claude subprocess environment scrub enabled |
 | `needs_credentials` | No Claude token on `/admin` (or no API key) |
 | `claude_auth_expired` | Replace the token |
 | Waiting, "usage limit" | Plan limit; it resumes by itself |

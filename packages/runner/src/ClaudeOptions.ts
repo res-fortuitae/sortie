@@ -121,6 +121,7 @@ export const claudeOptions = (options: AgentStartOptions, context: ClaudeContext
     skills: skills.map((name) => `${spec.name}:${name}`),
 
     tools: available,
+    // This controls permission, not discovery. The MCP proxy filters tools/list by agent.
     allowedTools: [
       ...spec.tools.allow,
       ...(spec.permissionMode === "acceptEdits"

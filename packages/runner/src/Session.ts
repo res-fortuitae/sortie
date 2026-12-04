@@ -11,12 +11,13 @@ import { type AgentError, AgentRunner } from "./AgentRunner.ts";
 import { Checkpointer } from "./Checkpointer.ts";
 import { Control } from "./Control.ts";
 import { converse, type Mail } from "./Conversation.ts";
+import { Isolation, type IsolationUnavailable } from "./Isolation.ts";
 import { type ProcessError, shell } from "./Processes.ts";
 import { firstPrompt } from "./Prompt.ts";
 import { Publisher } from "./Publisher.ts";
 import { redactText, sessionSecrets, StartedSession } from "./StartedSession.ts";
 import { tail } from "./Text.ts";
-import { type GitError, Workspace } from "./Workspace.ts";
+import { type AgentSourceRefused, type GitError, Workspace } from "./Workspace.ts";
 
 const RUNNER_VERSION = "0.2.0";
 
@@ -59,6 +60,7 @@ const prepare = Effect.gen(function* () {
   yield* progress.set("preparing");
   yield* workspace.prepare;
   const { reused } = yield* workspace.checkoutBranch;
+  yield* workspace.verifyAgentSource;
   yield* control.send({
     _tag: "Action",
     tool: "git",
@@ -77,6 +79,8 @@ const startAgent = Effect.gen(function* () {
   const session = yield* StartedSession;
   const runner = yield* AgentRunner;
   const progress = yield* SessionProgress;
+  const isolation = yield* Isolation;
+  yield* isolation.check;
   const { repoNotes, git } = yield* prepare;
   yield* progress.set("agent");
   const agent = yield* runner.start({
@@ -131,12 +135,18 @@ export const session = Effect.gen(function* () {
   );
 }).pipe(Effect.scoped);
 
-const toSessionError = (error: AgentError | GitError | ProcessError): SessionError => {
+type SessionFailure = AgentError | GitError | ProcessError | AgentSourceRefused | IsolationUnavailable;
+
+const toSessionError = (error: SessionFailure): SessionError => {
   switch (error._tag) {
     case "AgentAuthMismatch":
       return new SessionError({ code: "claude_auth_mismatch", message: error.message });
     case "AgentFailure":
       return new SessionError({ code: error.code ?? "runner_failed", message: error.message });
+    case "IsolationUnavailable":
+      return new SessionError({ code: "sandbox_isolation_unavailable", message: error.message });
+    case "AgentSourceRefused":
+      return new SessionError({ code: "repository_not_allowed", message: error.message });
     case "GitError":
     case "ProcessError":
       return new SessionError({ code: "runner_failed", message: error.message });
@@ -145,7 +155,7 @@ const toSessionError = (error: AgentError | GitError | ProcessError): SessionErr
 
 /** A failure of `effect`, building its layers included, is reported as `Failed`. */
 export const reported = <R>(
-  effect: Effect.Effect<void, AgentError | GitError | ProcessError, R>,
+  effect: Effect.Effect<void, SessionFailure, R>,
 ): Effect.Effect<void, SessionError, R | Control | StartedSession> =>
   Effect.gen(function* () {
     const control = yield* Control;

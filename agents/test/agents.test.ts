@@ -54,6 +54,13 @@ describe("declared agents", () => {
     }
   });
 
+  test("repository configuration and source access require opt-in", () => {
+    for (const { spec } of bundles) {
+      expect(spec.repoConfig).toBe("none");
+      expect(spec.allowAgentSource ?? false).toBe(false);
+    }
+  });
+
   test("environments and MCP servers exist", async () => {
     const ids = environments.map((environment) => environment.id);
     const registry = await Effect.runPromise(McpServerRegistry.pipe(Effect.provide(layerMcp)));

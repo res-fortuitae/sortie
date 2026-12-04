@@ -17,6 +17,7 @@ import { layerClaudeRunner } from "./ClaudeRunner.ts";
 import { layerClaudeSdk } from "./ClaudeSdk.ts";
 import { layerControlConnector } from "./ControlConnector.ts";
 import { layerHost } from "./Host.ts";
+import { layerIsolation } from "./Isolation.ts";
 import { layerProcesses } from "./Processes.ts";
 import { RUNNER_PORT } from "./Sandbox.ts";
 import { handleRequest } from "./Server.ts";
@@ -31,7 +32,7 @@ const Server = Layer.unwrap(
 
 const Runner = layerSessionHost.pipe(
   Layer.provide(layerSessionLauncher),
-  Layer.provide(layerClaudeRunner),
+  Layer.provide(Layer.mergeAll(layerClaudeRunner, layerIsolation)),
   Layer.provide(Layer.mergeAll(layerAgentPlugin, layerClaudeSdk, layerProcesses, layerControlConnector)),
   Layer.provide(layerHost),
   Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
