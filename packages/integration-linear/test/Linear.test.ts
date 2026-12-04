@@ -209,7 +209,7 @@ describe("webhook decoding", () => {
     });
   });
 
-  test("enrich reads labels over GraphQL; only agent labels count", async () => {
+  test("enrich reads labels over GraphQL; only agent and repo labels count", async () => {
     const http = fakeHttp(labelsHandler(["backend", "repo:acme/api"]));
     const [decoded] = await decodeOk(createdEvent());
     if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
@@ -222,7 +222,7 @@ describe("webhook decoding", () => {
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]!.headers["authorization"]).toBe("Bearer tok-linear-org-1");
     expect(JSON.parse(http.requests[0]!.body)).toMatchObject({ variables: { id: "issue-1" } });
-    expect(enriched.hints).toEqual({});
+    expect(enriched.hints).toEqual({ repository: "acme/api" });
   });
 
   test("created with a minimal payload", async () => {
@@ -640,6 +640,27 @@ describe("choosing the agent", () => {
   test("several agent labels are nobody's", async () => {
     const event = await start(createdEvent(), ["agent:planner", "agent:coder"]);
     expect(event.hints.agent).toBe("(the issue has several agent labels: planner, coder)");
+  });
+
+  test("repo: after the agent picks the repository", async () => {
+    const event = await start(mention("@Sortie coder repo:Acme/Web fix the header"));
+    expect(event.hints).toEqual({ agent: "coder", repository: "Acme/Web" });
+    expect(event.task.body).toBe("fix the header");
+  });
+
+  test("a repo: label picks the repository of a delegated issue", async () => {
+    const event = await start(createdEvent(), ["agent:coder", "repo:acme/web"]);
+    expect(event.hints).toEqual({ agent: "coder", repository: "acme/web" });
+  });
+
+  test("the prompt's repo: outranks a label", async () => {
+    const event = await start(mention("@Sortie coder repo:acme/api fix it"), ["repo:acme/web"]);
+    expect(event.hints.repository).toBe("acme/api");
+  });
+
+  test("several repo labels are no repository", async () => {
+    const event = await start(createdEvent(), ["repo:acme/web", "repo:acme/api"]);
+    expect(event.hints.repository).toBe("(the issue has several repo labels: acme/web, acme/api)");
   });
 
   test("a delegation without labels leaves the choice to the default", async () => {

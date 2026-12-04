@@ -30,8 +30,11 @@
 |---|---|
 | Delegate an issue to the app | the issue's `agent:<name>` label, else the default |
 | `@App reviewer look at the last change` | `reviewer` (a label on the issue outranks it) |
+| `@App coder repo:owner/name fix it` | `coder`, in that repository |
 | Reply in the agent session | follow-up |
 | Stop in the session | stops |
 
 The first word after the mention is the agent: `@App fix this` asks for `fix`. Two `agent:` labels, or labels
-that cannot be read, refuse the run. Progress, a three-step plan and the pull request link appear on the agent session.
+that cannot be read, refuse the run. The repository is `repo:owner/name` after the agent, else the issue's
+`repo:owner/name` label, else the environment's; two `repo:` labels refuse the run. The agent's `repositories`
+must cover it. Progress, a three-step plan and the pull request link appear on the agent session.

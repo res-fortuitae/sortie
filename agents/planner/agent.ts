@@ -8,6 +8,8 @@ export default defineAgent({
   name: "planner",
   description: "Turns a task into a reviewable implementation plan. Never edits files.",
   environment: "sample",
+  // The environment's repository by default; a trigger may name any other `acme` repository.
+  repositories: ["acme/*"],
   model: "opus",
   effort: "high",
   instructions,
