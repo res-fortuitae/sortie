@@ -9,7 +9,7 @@
  *   GET  /health
  *
  * Queue consumer: `QueueMessage` → SessionDO `start` / `prompt` / `stop`
- * (retried up to 3 times). Cron `*\/5 * * * *`: the MicroVM sweeper.
+ * (retried up to 3 times). Cron `*\/5 * * * *`: the Boat sandbox sweeper.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { InboundEvent, Integrations, loadSettings, QueueMessage, sessionKey } from "@sortie/core";
@@ -28,7 +28,7 @@ import * as Stream from "effect/Stream";
 import { handleGit, isGitPath } from "./GitProxy.ts";
 import { trimOrigin } from "./Links.ts";
 import { handleLlm, isLlmPath } from "./LlmProxy.ts";
-import { bindSweeperVmOps, SweeperVmBindings, type SweeperVmOps } from "./Microvms.ts";
+import { bindSweeperSandboxOps, SandboxBindings, type SweeperSandboxOps } from "./Sandboxes.ts";
 import { handlePages, isPagePath } from "./Pages.ts";
 import RegistryDO from "./RegistryDO.ts";
 import SessionDO from "./SessionDO.ts";
@@ -51,7 +51,7 @@ export default Cloudflare.Worker(
   "ControlPlane",
   {
     main: import.meta.url,
-    // A fixed port keeps `VM_PUBLIC_URL=http://host.docker.internal:1337` valid.
+    // A fixed port keeps the tunnel behind `VM_PUBLIC_URL` (→ localhost:1337) valid.
     dev: { port: 1337, strictPort: true },
   },
   Effect.gen(function* () {
@@ -63,8 +63,8 @@ export default Cloudflare.Worker(
     const tenants = tenantLookup(yield* TenantDO);
     const registry = registryStub(yield* RegistryDO);
     const sessions = sessionLookup(sessionsNamespace);
-    const sweepers: Array<{ readonly id: string; readonly ops: SweeperVmOps }> = [];
-    for (const spec of environments) sweepers.push({ id: spec.id, ops: yield* bindSweeperVmOps(spec) });
+    const sweepers: Array<{ readonly id: string; readonly ops: SweeperSandboxOps }> = [];
+    for (const spec of environments) sweepers.push({ id: spec.id, ops: yield* bindSweeperSandboxOps(spec) });
 
     // Integrations + GitHub, built once per isolate (installation tokens are
     // cached inside the GitHub layer).
@@ -196,7 +196,7 @@ export default Cloudflare.Worker(
         Cloudflare.Queues.WriteQueueBinding,
         Cloudflare.Queues.EventSourceLive,
         Cloudflare.Workers.CronEventSourceLive,
-        SweeperVmBindings,
+        SandboxBindings,
       ),
     ),
   ),

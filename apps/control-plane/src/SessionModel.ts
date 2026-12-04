@@ -63,7 +63,7 @@ export const effectiveLimits = (env: EnvironmentLimits = {}, caps: LimitCaps = {
 });
 
 export interface VmCoords {
-  readonly microvmId: string;
+  readonly sandboxId: string;
   readonly endpoint: string;
   readonly startedAt: number;
   /** Hard deadline (VM start + maxSessionSeconds). */
@@ -183,49 +183,44 @@ export const STOP_GRACE_MS = 60 * 1000;
 export const QUEUED_KICK_MS = 2 * 60 * 1000;
 
 /**
- * AWS-side idle policy. The DO sends an inbound keepalive every
- * `keepaliveIntervalMs()` (≤ maxIdle/3), so a VM doing only outbound work
- * (a long agent turn) is never idle by an inbound-only measure; if it is
- * suspended anyway, `autoResumeEnabled` lets the next keepalive wake it and
- * `suspendedDurationSeconds` leaves room for several keepalives to do so.
+ * The window the keepalive period stays well inside (≤ window/3). Boat never
+ * suspends a sandbox for idleness (only its auto-stop, the hard cap, stops
+ * it), so the keepalive is purely a liveness probe of the runner: several
+ * probes always fit in the time a lost sandbox may go unnoticed.
  */
-export const VM_IDLE_POLICY = {
-  maxIdleDurationSeconds: 30 * 60,
-  suspendedDurationSeconds: 15 * 60,
-  autoResumeEnabled: true,
-} as const;
+export const KEEPALIVE_WINDOW_SECONDS = 30 * 60;
 
-/** Nominal inbound keepalive period while a VM is live. */
+/** Nominal keepalive (runner `/health` probe) period while a sandbox is live. */
 export const KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000;
 /** After a failed keepalive, retry sooner. */
 export const KEEPALIVE_RETRY_MS = 60 * 1000;
 /** This many consecutive failed keepalives mean the VM is lost. */
 export const KEEPALIVE_MAX_FAILURES = 3;
-/** Lifetime requested for each data-plane auth token (CreateAuthToken). */
+/** How long a cached data-plane port token is reused before it is fetched again. */
 export const AUTH_TOKEN_MINUTES = 60;
-/** Mint a new data-plane token when the cached one expires within this. */
+/** Refetch the port token when the cached one is due within this. */
 export const AUTH_REFRESH_MARGIN_MS = 10 * 60 * 1000;
 /**
- * The AWS `maximumDurationInSeconds` is the DO deadline plus this, so the
- * DO's graceful stop (≤ STOP_GRACE_MS) always runs first and AWS is only
- * the backstop.
+ * The sandbox's Boat `autoStop` is the DO deadline plus this, so the DO's
+ * graceful stop (≤ STOP_GRACE_MS) always runs first and Boat is only the
+ * backstop.
  */
 export const HARD_CAP_GRACE_SECONDS = 120;
 
 /**
  * Keepalive period: 5 minutes (or the shorter `capSeconds`), and always
- * strictly below maxIdle/3. A cap can only shorten it.
+ * strictly below window/3. A cap can only shorten it.
  */
 export const keepaliveIntervalMs = (
-  maxIdleDurationSeconds: number = VM_IDLE_POLICY.maxIdleDurationSeconds,
+  maxIdleDurationSeconds: number = KEEPALIVE_WINDOW_SECONDS,
   capSeconds?: number,
 ): number => {
   const nominal = capSeconds !== undefined && capSeconds > 0 ? Math.min(KEEPALIVE_INTERVAL_MS, capSeconds * 1000) : KEEPALIVE_INTERVAL_MS;
   return Math.max(1000, Math.min(nominal, Math.floor((maxIdleDurationSeconds * 1000) / 3) - 1000));
 };
 
-/** The AWS-side hard cap for a VM of a session with these limits. */
-export const vmMaximumDurationSeconds = (limits: Pick<EffectiveLimits, "maxSessionSeconds">): number =>
+/** The Boat-side hard cap (`autoStop`) for a sandbox of a session with these limits. */
+export const sandboxAutoStopSeconds = (limits: Pick<EffectiveLimits, "maxSessionSeconds">): number =>
   limits.maxSessionSeconds + HARD_CAP_GRACE_SECONDS;
 
 /** Every timer currently armed for `record`. */
@@ -233,12 +228,12 @@ export const timers = (record: SessionRecord): ReadonlyArray<Timer> => {
   const out: Timer[] = [];
   // While stopping, the stop-timeout (≤ STOP_GRACE_MS) already bounds the VM.
   if (record.vm && record.status !== "stopping") out.push({ kind: "deadline", at: record.vm.deadlineAt });
-  // Not while stopping: the stop grace (≤ STOP_GRACE_MS) is far below AWS's
-  // idle window, and the runner may already have exited — a failed ping there
+  // Not while stopping: the stop grace (≤ STOP_GRACE_MS) is far below the
+  // keepalive window, and the runner may already have exited — a failed ping there
   // must not turn a deadline/user stop into "lost contact".
   if (record.vm && LIVE.has(record.status) && record.status !== "stopping") {
     const failures = record.keepaliveFailures ?? 0;
-    const interval = keepaliveIntervalMs(VM_IDLE_POLICY.maxIdleDurationSeconds, record.limits.keepaliveSeconds);
+    const interval = keepaliveIntervalMs(KEEPALIVE_WINDOW_SECONDS, record.limits.keepaliveSeconds);
     const period = failures > 0 ? Math.min(KEEPALIVE_RETRY_MS, interval) : interval;
     out.push({ kind: "keepalive", at: (record.lastKeepaliveAt ?? record.vm.startedAt) + period });
   }
@@ -298,7 +293,7 @@ export const dueTimer = (record: SessionRecord, now: number): TimerKind | null =
 // ---------------------------------------------------------------------------
 
 export interface CachedAuth {
-  readonly microvmId: string;
+  readonly sandboxId: string;
   /** When the token expires (mint time + AUTH_TOKEN_MINUTES). */
   readonly expiresAt: number;
 }
@@ -306,8 +301,8 @@ export interface CachedAuth {
 export const authExpiresAt = (mintedAt: number): number => mintedAt + AUTH_TOKEN_MINUTES * 60 * 1000;
 
 /** Mint a fresh data-plane token unless the cached one is for this VM and not near expiry. */
-export const authNeedsRefresh = (cached: CachedAuth | null, microvmId: string, now: number): boolean =>
-  cached === null || cached.microvmId !== microvmId || now >= cached.expiresAt - AUTH_REFRESH_MARGIN_MS;
+export const authNeedsRefresh = (cached: CachedAuth | null, sandboxId: string, now: number): boolean =>
+  cached === null || cached.sandboxId !== sandboxId || now >= cached.expiresAt - AUTH_REFRESH_MARGIN_MS;
 
 /**
  * Fold a keepalive result into the record. Deliberately leaves
@@ -400,9 +395,9 @@ export const vmLostMessage = (record: Pick<SessionRecord, "branch" | "limits">):
 
 /**
  * What a failed keepalive should do given the VM's control-plane state
- * (`GetMicrovm`): a SUSPENDED VM is resumed (AWS auto-resume only reacts to
- * inbound requests, and an explicit ResumeMicrovm is the reliable path); a
- * TERMINATED / FAILED VM is gone for good, so waiting for more failed
+ * (Boat `getSandbox`, normalized): a SUSPENDED (stopped) sandbox is resumed
+ * — Boat never wakes a stopped sandbox on its own; a TERMINATED (deleted) /
+ * FAILED sandbox is gone for good, so waiting for more failed
  * keepalives is pointless; anything else counts as a plain failure.
  */
 export type VmStateVerdict = "resume" | "gone" | "count";

@@ -2,9 +2,10 @@
  * The environment registry and router.
  *
  * This entry is safe to import from the control plane (Worker/DOs): it only
- * references image CLASSES. The image Layers (which carry the in-VM runner
- * program) live in `@sortie/environments/images` — provide
- * `EnvironmentImagesLive` on the alchemy stack, not in the Worker.
+ * declares each environment's Boat snapshots. The runner bundle those
+ * snapshots carry is built at plan time by `RunnerBundleLive`
+ * (`@sortie/environments/runner-bundle`) — provide it on the alchemy stack,
+ * never in the Worker.
  */
 import type { RoutingHints } from "@sortie/core";
 import type { EnvironmentSpec } from "@sortie/runner/Environment";
@@ -15,15 +16,17 @@ import { sampleEnvironment } from "./sample/environment.ts";
 export type { EnvironmentSpec } from "@sortie/runner/Environment";
 export { makeRouter, normalizeRepository } from "./router.ts";
 export { sampleEnvironment } from "./sample/environment.ts";
-export { SampleAgentVm } from "./sample/vm.ts";
+export { SampleSnapshot } from "./sample/snapshot.ts";
 export { DOCS_SETUP_MARKER, docsEnvironment } from "./docs/environment.ts";
-export { DocsAgentVm } from "./docs/vm.ts";
+export { DocsSnapshot } from "./docs/snapshot.ts";
 /**
  * Example of a snapshot-based environment. Exported for reference but
- * deliberately NOT in `environments` (its `baseImage` ARN is a placeholder).
+ * deliberately NOT in `environments` (its base snapshot name is a placeholder).
  */
 export { monorepoSnapshotEnvironment } from "./monorepo-snapshot/environment.ts";
-export { MonorepoAgentVm } from "./monorepo-snapshot/vm.ts";
+export { MonorepoSnapshot } from "./monorepo-snapshot/snapshot.ts";
+export { agentSnapshot, RunnerBundle } from "./snapshot.ts";
+export type { AgentSnapshotOptions } from "./snapshot.ts";
 
 export const environments: ReadonlyArray<EnvironmentSpec> = [
   sampleEnvironment,

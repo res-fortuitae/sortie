@@ -2,9 +2,9 @@
  * `AgentRunner` backed by the Claude Agent SDK.
  *
  * The SDK spawns its native `claude` binary (resolved from the optional
- * platform package, e.g. `@anthropic-ai/claude-agent-sdk-linux-arm64`), so the
- * SDK must stay `external` in the image bundle and be `npm install`ed inside
- * the image (see `Image.ts`).
+ * platform package, e.g. `@anthropic-ai/claude-agent-sdk-linux-x64`), so the
+ * SDK must stay `external` in the runner bundle and be `npm install`ed in
+ * the sandbox snapshot (see `Sandbox.ts`).
  *
  * The SDK is loaded with a dynamic `import()` so that code which merely
  * references this module (e.g. a control-plane bundle importing an

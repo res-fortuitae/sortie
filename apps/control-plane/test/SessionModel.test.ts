@@ -15,7 +15,7 @@ import {
   KEEPALIVE_RETRY_MS,
   keepaliveIntervalMs,
   recordKeepalive,
-  VM_IDLE_POLICY,
+  KEEPALIVE_WINDOW_SECONDS,
   enqueueCommand,
   isNewRunnerSeq,
   MAX_OUTBOX,
@@ -26,7 +26,7 @@ import {
   vmLostAfterMs,
   vmGoneMessage,
   vmLost,
-  vmMaximumDurationSeconds,
+  sandboxAutoStopSeconds,
   vmStateVerdict,
   buildStartRequest,
   dueTimer,
@@ -96,7 +96,7 @@ describe("alarm computation", () => {
       lastInteractionAt: T0,
       lastActivityAt: T0 + 20 * MIN, // heartbeats do not keep an idle VM alive
       lastKeepaliveAt: T0 + 28 * MIN, // neither do keepalives
-      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
+      vm: { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
     });
     expect(nextAlarmAt(record)).toBe(T0 + 30 * MIN);
     expect(dueTimer(record, T0 + 30 * MIN)).toBe("idle");
@@ -109,7 +109,7 @@ describe("alarm computation", () => {
       lastInteractionAt: T0,
       lastActivityAt: T0 + 20 * MIN,
       lastKeepaliveAt: T0 + 48 * MIN,
-      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
+      vm: { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN },
     });
     expect(nextAlarmAt(record)).toBe(T0 + 50 * MIN);
     expect(dueTimer(record, T0 + 31 * MIN)).toBeNull();
@@ -120,7 +120,7 @@ describe("alarm computation", () => {
       status: "running",
       pendingTurns: 0,
       lastInteractionAt: T0,
-      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
+      vm: { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
     });
     expect(nextAlarmAt(record)).toBe(T0 + 5 * MIN); // first keepalive
     expect(timers(record).map((t) => t.kind).sort()).toEqual(["deadline", "idle", "keepalive"]);
@@ -132,14 +132,14 @@ describe("alarm computation", () => {
       status: "stopping",
       stopRequestedAt: T0,
       lastKeepaliveAt: T0,
-      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0 - 10 * MIN, deadlineAt: T0 }, // deadline-triggered stop
+      vm: { sandboxId: "vm-1", endpoint: "e", startedAt: T0 - 10 * MIN, deadlineAt: T0 }, // deadline-triggered stop
     });
     expect(nextAlarmAt(record)).toBe(T0 + STOP_GRACE_MS);
     expect(dueTimer(record, T0 + STOP_GRACE_MS)).toBe("stop-timeout");
   });
 
   test("a resting record that still has a VM keeps the deadline armed", () => {
-    const record = makeRecord({ status: "idle", vm: { microvmId: "v", endpoint: "e", startedAt: T0, deadlineAt: T0 + MIN } });
+    const record = makeRecord({ status: "idle", vm: { sandboxId: "v", endpoint: "e", startedAt: T0, deadlineAt: T0 + MIN } });
     expect(nextAlarmAt(record)).toBe(T0 + MIN);
   });
 });
@@ -147,11 +147,12 @@ describe("alarm computation", () => {
 describe("VM wiring", () => {
   test("ws(s) control URL and proxy URLs", () => {
     expect(toWebSocketOrigin("https://cp.example.com/")).toBe("wss://cp.example.com");
-    expect(toWebSocketOrigin("http://host.docker.internal:1337")).toBe("ws://host.docker.internal:1337");
-    expect(vmUrls("http://host.docker.internal:1337/", "linear_s1", { owner: "acme", name: "app" })).toEqual({
-      controlUrl: "ws://host.docker.internal:1337/vm/linear_s1/ws",
-      cloneUrl: "http://host.docker.internal:1337/git/linear_s1/acme/app.git",
-      llmBaseUrl: "http://host.docker.internal:1337/llm/linear_s1",
+    expect(toWebSocketOrigin("https://sortie-dev.trycloudflare.com")).toBe("wss://sortie-dev.trycloudflare.com");
+    expect(toWebSocketOrigin("http://localhost:1337")).toBe("ws://localhost:1337");
+    expect(vmUrls("https://sortie-dev.trycloudflare.com/", "linear_s1", { owner: "acme", name: "app" })).toEqual({
+      controlUrl: "wss://sortie-dev.trycloudflare.com/vm/linear_s1/ws",
+      cloneUrl: "https://sortie-dev.trycloudflare.com/git/linear_s1/acme/app.git",
+      llmBaseUrl: "https://sortie-dev.trycloudflare.com/llm/linear_s1",
     });
   });
 
@@ -173,7 +174,7 @@ describe("VM wiring", () => {
     const record = makeRecord({ costUsd: 4 });
     const start = buildStartRequest({
       record,
-      vmOrigin: "http://host.docker.internal:1337",
+      vmOrigin: "https://sortie-dev.trycloudflare.com",
       sessionToken: "tok",
       workdir: "/work/app",
       setupCommands: ["bun install"],
@@ -182,14 +183,14 @@ describe("VM wiring", () => {
       prompt: initialPrompt(record, []),
     });
     expect(start.sessionKey).toBe(record.key);
-    expect(start.controlUrl).toBe("ws://host.docker.internal:1337/vm/linear_sess-1/ws");
+    expect(start.controlUrl).toBe("wss://sortie-dev.trycloudflare.com/vm/linear_sess-1/ws");
     expect(start.repo).toEqual({
-      cloneUrl: "http://host.docker.internal:1337/git/linear_sess-1/acme/app.git",
+      cloneUrl: "https://sortie-dev.trycloudflare.com/git/linear_sess-1/acme/app.git",
       baseBranch: "main",
       branch: "agent/eng-42",
       workdir: "/work/app",
     });
-    expect(start.agent.llmBaseUrl).toBe("http://host.docker.internal:1337/llm/linear_sess-1");
+    expect(start.agent.llmBaseUrl).toBe("https://sortie-dev.trycloudflare.com/llm/linear_sess-1");
     expect(start.agent.maxBudgetUsd).toBe(Limits.maxBudgetUsd - 4);
     expect(start.agent.prompt).toContain("Fix the login bug");
     expect(start.agent.systemPromptAppend).toContain("agent/eng-42");
@@ -251,15 +252,15 @@ describe("hard deadline (SESSION_MAX_SECONDS)", () => {
     expect(effectiveLimits({ maxSessionSeconds: 3600 }, { maxSessionSeconds: 0 }).maxSessionSeconds).toBe(3600);
   });
 
-  test("the AWS hard cap is the deadline plus a grace longer than the stop grace", () => {
-    expect(vmMaximumDurationSeconds({ maxSessionSeconds: 90 })).toBe(90 + HARD_CAP_GRACE_SECONDS);
-    expect(vmMaximumDurationSeconds(effectiveLimits())).toBe(Limits.maxSessionSeconds + HARD_CAP_GRACE_SECONDS);
+  test("the Boat auto-stop hard cap is the deadline plus a grace longer than the stop grace", () => {
+    expect(sandboxAutoStopSeconds({ maxSessionSeconds: 90 })).toBe(90 + HARD_CAP_GRACE_SECONDS);
+    expect(sandboxAutoStopSeconds(effectiveLimits())).toBe(Limits.maxSessionSeconds + HARD_CAP_GRACE_SECONDS);
     expect(HARD_CAP_GRACE_SECONDS * 1000).toBeGreaterThan(STOP_GRACE_MS);
   });
 
-  test("deadline → stopping → stop-timeout fires before AWS's cap", () => {
+  test("deadline → stopping → stop-timeout fires before Boat's auto-stop", () => {
     const limits = effectiveLimits({}, { maxSessionSeconds: 90 });
-    const vm = { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + limits.maxSessionSeconds * 1000 };
+    const vm = { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + limits.maxSessionSeconds * 1000 };
     const running = makeRecord({ status: "running", limits, vm, pendingTurns: 1, lastActivityAt: T0 + 80_000 });
     // Before the deadline nothing is due; at it, the deadline is.
     expect(nextAlarmAt(running)).toBe(vm.deadlineAt);
@@ -272,14 +273,14 @@ describe("hard deadline (SESSION_MAX_SECONDS)", () => {
     const stopAt = nextAlarmAt(stopping);
     expect(stopAt).toBe(vm.deadlineAt + STOP_GRACE_MS);
     expect(dueTimer(stopping, vm.deadlineAt + STOP_GRACE_MS)).toBe("stop-timeout");
-    expect(stopAt!).toBeLessThan(T0 + vmMaximumDurationSeconds(limits) * 1000);
+    expect(stopAt!).toBeLessThan(T0 + sandboxAutoStopSeconds(limits) * 1000);
   });
 
   test("the deadline wins over every other due timer", () => {
     const record = makeRecord({
       status: "running",
       lastInteractionAt: T0,
-      vm: { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
+      vm: { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 10 * MIN },
     });
     expect(dueTimer(record, T0 + 60 * MIN)).toBe("deadline");
   });
@@ -298,7 +299,7 @@ describe("hard deadline (SESSION_MAX_SECONDS)", () => {
 });
 
 describe("keepalive", () => {
-  const vm = { microvmId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN };
+  const vm = { sandboxId: "vm-1", endpoint: "e", startedAt: T0, deadlineAt: T0 + 4 * 60 * MIN };
 
   test("SESSION_KEEPALIVE_SECONDS only shortens the period, and maxIdle/3 still bounds it", () => {
     expect(keepaliveIntervalMs(undefined, 15)).toBe(15_000);
@@ -328,19 +329,18 @@ describe("keepalive", () => {
     expect(vmStateVerdict("FAILED")).toBe("gone");
     expect(vmStateVerdict("RUNNING")).toBe("count");
     expect(vmStateVerdict("PENDING")).toBe("count");
-    expect(vmGoneMessage({ branch: "agent/x" }, "TERMINATED", "MicroVM exceeded maximumDurationInSeconds")).toContain(
-      "(TERMINATED: MicroVM exceeded maximumDurationInSeconds)",
+    expect(vmGoneMessage({ branch: "agent/x" }, "TERMINATED", "sandbox deleted")).toContain(
+      "(TERMINATED: sandbox deleted)",
     );
   });
 
-  test("interval is 5 minutes and always below maxIdle/3", () => {
+  test("interval is 5 minutes and always below window/3", () => {
     expect(keepaliveIntervalMs()).toBe(KEEPALIVE_INTERVAL_MS);
     expect(KEEPALIVE_INTERVAL_MS).toBe(5 * MIN);
-    expect(keepaliveIntervalMs()).toBeLessThan((VM_IDLE_POLICY.maxIdleDurationSeconds * 1000) / 3);
+    expect(keepaliveIntervalMs()).toBeLessThan((KEEPALIVE_WINDOW_SECONDS * 1000) / 3);
     expect(keepaliveIntervalMs(600)).toBeLessThan(200_000);
     expect(KEEPALIVE_RETRY_MS).toBeLessThan(keepaliveIntervalMs());
-    expect(VM_IDLE_POLICY.autoResumeEnabled).toBe(true);
-    expect(VM_IDLE_POLICY.suspendedDurationSeconds * 1000).toBeGreaterThan(KEEPALIVE_MAX_FAILURES * keepaliveIntervalMs() - 1);
+    expect(KEEPALIVE_WINDOW_SECONDS * 1000).toBeGreaterThan(KEEPALIVE_MAX_FAILURES * keepaliveIntervalMs() - 1);
   });
 
   test("armed only while a VM is live and not stopping", () => {
@@ -453,7 +453,7 @@ describe("data-plane auth token refresh", () => {
   test("mint when missing, for another VM, or within the refresh margin of expiry", () => {
     const expiresAt = authExpiresAt(T0);
     expect(expiresAt).toBe(T0 + AUTH_TOKEN_MINUTES * MIN);
-    const cached = { microvmId: "vm-1", expiresAt };
+    const cached = { sandboxId: "vm-1", expiresAt };
     expect(authNeedsRefresh(null, "vm-1", T0)).toBe(true);
     expect(authNeedsRefresh(cached, "vm-2", T0)).toBe(true);
     expect(authNeedsRefresh(cached, "vm-1", T0 + MIN)).toBe(false);

@@ -18,12 +18,13 @@
   "dependencies": {
     "alchemy": "2.0.0-beta.87",
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
-    "@alchemy.run/aws": "2.0.0-beta.87",
+    "@alchemy.run/boat": "2.0.0-beta.87",
     "effect": "^4.1.4",
     "@effect/platform-node": "^4.1.4",
     "@effect/platform-bun": "^4.1.4"
   },
   "devDependencies": {
+    "@distilled.cloud/boat-dev": "1.0.0-rc.20",
     "@cloudflare/workers-types": "^5.20261117.1",
     "@types/bun": "^1.4.4",
     "typescript": "^7.0.2"
