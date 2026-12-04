@@ -1,5 +1,5 @@
 import { IntegrationError, TenantTokens } from "@sortie/core";
-import type { InstallFlow, Integration, Reporter, ReporterContext, SessionStarted, Settings } from "@sortie/core";
+import type { InstallFlow, Integration, Reporter, ReporterContext, SessionStarted, LinearSettings } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -73,7 +73,7 @@ const ViewerResult = Schema.Struct({
 });
 
 export const layerLinear = (
-  settings: Settings["linear"],
+  settings: LinearSettings,
 ): Layer.Layer<LinearIntegration, never, HttpClient.HttpClient | TenantTokens> =>
   Layer.effect(
     LinearIntegration,

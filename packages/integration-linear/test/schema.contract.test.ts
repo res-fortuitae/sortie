@@ -17,7 +17,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Crypto, TenantTokens } from "@sortie/core";
-import type { InboundEvent, Integration, Reporter, Settings } from "@sortie/core";
+import type { InboundEvent, Integration, Reporter, LinearSettings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -70,7 +70,7 @@ describe("GraphQL documents", () => {
 // ---------------------------------------------------------------------------
 // Variables and responses, as produced by the real code paths
 
-const settings: Settings["linear"] = {
+const settings: LinearSettings = {
   clientId: "client-1",
   clientSecret: Redacted.make("client-secret"),
   webhookSecret: Redacted.make("whsec_contract"),

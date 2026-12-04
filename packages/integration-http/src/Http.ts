@@ -6,7 +6,7 @@
  * `x-sortie-signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
  */
 import { Crypto, IntegrationError, InvalidWebhook, Requester, RoutingHints, Task } from "@sortie/core";
-import type { InboundEvent, InboundRequest, Integration, Reporter, ReporterContext, Settings } from "@sortie/core";
+import type { InboundEvent, InboundRequest, Integration, Reporter, ReporterContext, HttpSettings } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -167,12 +167,12 @@ export const decodeHttpRequest = (
 
 const fail = (message: string) => new IntegrationError({ integration: SOURCE, message });
 
-export const layerHttp = (settings: Settings["http"]): Layer.Layer<HttpIntegration, never, HttpClient.HttpClient> =>
+export const layerHttp = (settings: HttpSettings): Layer.Layer<HttpIntegration, never, HttpClient.HttpClient> =>
   Layer.effect(
     HttpIntegration,
     Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient;
-      const secret = () => Redacted.value(settings.secret);
+      const secret = () => Redacted.value(settings.keys[0].secret);
 
       const send = (
         meta: Readonly<Record<string, string>>,

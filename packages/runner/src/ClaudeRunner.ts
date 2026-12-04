@@ -14,9 +14,11 @@
  * pushed into an async queue the SDK iterates, so one `query()` lives for the
  * whole session and keeps its context across turns.
  */
+import type { AgentAuth } from "@sortie/core";
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import {
   AgentError,
@@ -273,6 +275,22 @@ export class AsyncInputQueue<T> implements AsyncIterable<T> {
   }
 }
 
+/** Every variable that would win over, or redirect, the session's own credential; `undefined` unsets it. */
+const NO_CREDENTIALS = {
+  ANTHROPIC_API_KEY: undefined,
+  ANTHROPIC_AUTH_TOKEN: undefined,
+  ANTHROPIC_BASE_URL: undefined,
+  CLAUDE_CODE_OAUTH_TOKEN: undefined,
+  CLAUDE_CODE_USE_BEDROCK: undefined,
+  CLAUDE_CODE_USE_VERTEX: undefined,
+  CLAUDE_CODE_USE_FOUNDRY: undefined,
+} as const;
+
+const credentialEnv = (auth: AgentAuth): Readonly<Record<string, string | undefined>> =>
+  auth._tag === "oauth"
+    ? { ...NO_CREDENTIALS, CLAUDE_CODE_OAUTH_TOKEN: Redacted.value(auth.token) }
+    : { ...NO_CREDENTIALS, ANTHROPIC_BASE_URL: auth.baseUrl, ANTHROPIC_API_KEY: Redacted.value(auth.key) };
+
 /** The SDK `Options` for a session (exported for inspection/tests). */
 export const claudeOptions = (
   options: AgentStartOptions,
@@ -290,8 +308,7 @@ export const claudeOptions = (
     env: {
       ...baseEnv,
       ...options.env,
-      ANTHROPIC_BASE_URL: options.llmBaseUrl,
-      ANTHROPIC_API_KEY: options.apiKey,
+      ...credentialEnv(options.auth),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_AUTOUPDATER: "1",
       // The binary refuses bypassPermissions as root unless this is set.

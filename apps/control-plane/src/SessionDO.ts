@@ -27,6 +27,7 @@
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import {
+  AgentRegistry,
   ControlCommand,
   Crypto,
   Integrations,
@@ -36,9 +37,10 @@ import {
   FrameMetaJson,
   RunnerEventJson,
   sessionKey,
+  StartRequestJson,
   tenantKey,
 } from "@sortie/core";
-import type { InboundEvent, Reporter, SessionStarted } from "@sortie/core";
+import type { InboundEvent, Reporter, SessionStarted, StartRequest } from "@sortie/core";
 import { environments, routeEnvironment } from "@sortie/environments";
 import { GitHub } from "@sortie/github";
 import * as Cause from "effect/Cause";
@@ -156,6 +158,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
       const context = yield* Layer.build(services);
       const integrations = Context.get(context, Integrations);
       const github = Context.get(context, GitHub);
+      const agents = Context.get(context, AgentRegistry);
       const http = Context.get(context, HttpClient.HttpClient);
       const secret = Redacted.value(settings.encryptionKey);
       const storage = state.storage;
@@ -323,12 +326,12 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
        * means an earlier attempt already started this runner (lost response).
        * A 400 (invalid request) is not retried.
        */
-      const postStart = (endpoint: string, headers: Record<string, string>, body: unknown) =>
+      const postStart = (endpoint: string, headers: Record<string, string>, body: string) =>
         http
           .execute(
             HttpClientRequest.post(`https://${endpoint}/start`).pipe(
               HttpClientRequest.setHeaders(headers),
-              HttpClientRequest.bodyJsonUnsafe(body),
+              HttpClientRequest.bodyText(body, "application/json"),
             ),
           )
           .pipe(
@@ -361,6 +364,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           const ops = vmOps.get(record.envId);
           if (!spec || !ops) return yield* Effect.fail(new Error(`unknown environment ${record.envId}`));
 
+          const bundle = yield* agents.get(record.hints.agent ?? agents.defaultAgent);
+
           // Measured before the create so the DO deadline never trails Boat's auto-stop clock.
           const startedAt = Date.now();
           const vm = yield* ops.create({ sessionKey: record.key, autoStopSeconds: sandboxAutoStopSeconds(record.limits) });
@@ -389,8 +394,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             r.vm?.sandboxId === vm.sandboxId ? { ...r, vm: { ...r.vm, endpoint } } : r,
           ).pipe(Effect.flatMap((r) => (r?.status === "provisioning" ? Effect.succeed(r) : Effect.fail(new ProvisionAborted("session left provisioning")))));
           const headers = yield* authHeadersFor(ops, vm.sandboxId);
-          const start = buildStartRequest({
+          const start: StartRequest = buildStartRequest({
             record: current,
+            bundle,
             vmOrigin: vmOrigin(current),
             sessionToken,
             workdir: spec.workdir,
@@ -399,7 +405,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             git,
             prompt,
           });
-          yield* postStart(endpoint, headers, start);
+          yield* postStart(endpoint, headers, yield* Schema.encodeEffect(StartRequestJson)(start));
           const now = Date.now();
           yield* update((r) =>
             r.status === "provisioning" ? { ...r, status: "running", lastActivityAt: now, lastInteractionAt: now } : r,
@@ -817,6 +823,19 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
 
       const requeue = (r: SessionRecord): SessionRecord => ({ ...r, status: "queued" });
 
+      /** The agent's environment when one is named (unknown: reported, no session), else the router's. */
+      const environmentFor = (started: SessionStarted) =>
+        Effect.gen(function* () {
+          if (started.hints.agent === undefined) return routeEnvironment(started.hints);
+          const bundle = yield* agents.get(started.hints.agent);
+          return specs.get(bundle.spec.environment) ?? null;
+        }).pipe(
+          Effect.catchTag("UnknownAgent", (error) => {
+            const reporter = integrations.get(started.source)?.reporter(started) ?? noopReporter(started.source);
+            return report("error", reporter.error(error.message)).pipe(Effect.as(null));
+          }),
+        );
+
       // ── RPC surface ──
 
       return {
@@ -826,7 +845,8 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             const existing = yield* load;
             if (existing) return summarize(existing);
             const started: SessionStarted = event;
-            const spec = routeEnvironment(started.hints);
+            const spec = yield* environmentFor(started);
+            if (!spec) return null;
             const now = Date.now();
             const record: SessionRecord = {
               key: sessionKey(started),

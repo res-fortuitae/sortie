@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -214,7 +215,7 @@ export const runSession = (
     Effect.gen(function* () {
       const control = yield* deps.control({
         url: request.controlUrl,
-        token: request.sessionToken,
+        token: Redacted.value(request.sessionToken),
         ...(request.control ? { heartbeatInterval: `${request.control.heartbeatSeconds} seconds` as const } : {}),
       });
       const send = control.send;
@@ -227,7 +228,7 @@ export const runSession = (
         branch: request.repo.branch,
         authorName: request.git.authorName,
         authorEmail: request.git.authorEmail,
-        sessionToken: request.sessionToken,
+        sessionToken: Redacted.value(request.sessionToken),
       });
 
       const flow = Effect.gen(function* () {
@@ -259,8 +260,7 @@ export const runSession = (
           cwd: request.repo.workdir,
           model: request.agent.model,
           systemPromptAppend: request.agent.systemPromptAppend,
-          llmBaseUrl: request.agent.llmBaseUrl,
-          apiKey: request.sessionToken,
+          auth: request.agent.auth,
           maxBudgetUsd: request.agent.maxBudgetUsd,
           maxTurns: request.agent.maxTurns,
         });
@@ -303,7 +303,13 @@ const driveAgent = (
         Effect.flatMap((result) =>
           send(
             result.pushed
-              ? { _tag: "Pushed", branch: request.repo.branch, headSha: result.headSha, commits: result.commits }
+              ? {
+                  _tag: "Pushed",
+                  branch: request.repo.branch,
+                  headSha: result.headSha,
+                  commits: result.commits,
+                  dirty: false,
+                }
               : { _tag: "NothingToPush" },
           ),
         ),

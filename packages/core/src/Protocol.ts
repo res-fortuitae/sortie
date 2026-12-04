@@ -5,6 +5,37 @@
  * the DO pushes `ControlCommand`s down.
  */
 import * as Schema from "effect/Schema";
+import { AgentBundle, McpServerName } from "./Agent.ts";
+import { RescueKind, SessionErrorCode } from "./Handoff.ts";
+
+/**
+ * The Claude credential. `oauth` is the owner's subscription token and lives
+ * only in this request and the agent process's environment; `api_key` points
+ * at the LLM proxy, whose key is the session bearer.
+ */
+export const AgentAuth = Schema.TaggedUnion({
+  oauth: { token: Schema.RedactedFromValue(Schema.NonEmptyString) },
+  api_key: {
+    /** `https://…/llm/<sessionKey>` — Anthropic-compatible proxy. */
+    baseUrl: Schema.String,
+    key: Schema.RedactedFromValue(Schema.NonEmptyString),
+  },
+});
+export type AgentAuth = typeof AgentAuth.Type;
+
+/** One of the agent's MCP servers, reached through `/mcp/<sessionKey>/<server>` with the session bearer. */
+export const McpEndpoint = Schema.Struct({ server: McpServerName, url: Schema.String });
+export type McpEndpoint = typeof McpEndpoint.Type;
+
+/** A finished turn from an earlier VM of the session, quoted to a fresh agent. */
+export const TurnDigest = Schema.Struct({
+  prompt: Schema.String,
+  finalText: Schema.String,
+  headSha: Schema.NullOr(Schema.String),
+  /** Epoch ms. */
+  at: Schema.Int,
+});
+export type TurnDigest = typeof TurnDigest.Type;
 
 export const StartRequest = Schema.Struct({
   sessionKey: Schema.String,
@@ -12,9 +43,10 @@ export const StartRequest = Schema.Struct({
   controlUrl: Schema.String,
   /**
    * Session-scoped bearer. It authenticates the control channel AND is the
-   * credential for the git and LLM proxies. It is never a real upstream key.
+   * credential for the git, LLM and MCP proxies and the rescue upload. It is
+   * never a real upstream key.
    */
-  sessionToken: Schema.String,
+  sessionToken: Schema.RedactedFromValue(Schema.NonEmptyString),
   repo: Schema.Struct({
     /** Clone URL pointing at the git proxy, not at github.com. */
     cloneUrl: Schema.String,
@@ -29,14 +61,23 @@ export const StartRequest = Schema.Struct({
     coAuthors: Schema.Array(Schema.String),
   }),
   agent: Schema.Struct({
+    bundle: AgentBundle,
+    auth: AgentAuth,
     prompt: Schema.String,
+    /** Session-specific system prompt (repository, branch), after the bundle's instructions. */
     systemPromptAppend: Schema.String,
+    /** Effective model (the bundle's, unless the deployment overrides it). */
     model: Schema.String,
-    /** `https://…/llm/<sessionKey>` — Anthropic-compatible proxy. */
-    llmBaseUrl: Schema.String,
     maxBudgetUsd: Schema.Number,
     maxTurns: Schema.Number,
   }),
+  mcp: Schema.Array(McpEndpoint),
+  /** Earlier turns, oldest first; empty for a session's first VM. */
+  previousTurns: Schema.Array(TurnDigest),
+  /** `PUT` target for work that cannot be pushed (session bearer). */
+  rescueUrl: Schema.String,
+  /** Push a dirty tree to the session branch this often; `null` disables it. */
+  checkpointSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   /** Commands run once in the repo before the agent starts (e.g. `bun install`). */
   setupCommands: Schema.Array(Schema.String),
   /** Control-channel tuning chosen by the control plane (absent: runner defaults). */
@@ -48,6 +89,26 @@ export const StartRequest = Schema.Struct({
   ),
 });
 export type StartRequest = typeof StartRequest.Type;
+
+/**
+ * The only way to put a `StartRequest` on the wire: `JSON.stringify` of the
+ * decoded value prints `<redacted>` for its secrets.
+ */
+export const StartRequestJson = Schema.fromJsonString(StartRequest);
+
+export const PushFailureReason = Schema.Literals([
+  /** The git proxy's policy (or GitHub branch protection) refused it. Final. */
+  "rejected",
+  "non_fast_forward",
+  "too_large",
+  /** Network or 5xx; retried by the runner. */
+  "unavailable",
+  "unknown",
+]);
+export type PushFailureReason = typeof PushFailureReason.Type;
+
+export const RateLimitStatus = Schema.Literals(["allowed", "allowed_warning", "rejected"]);
+export type RateLimitStatus = typeof RateLimitStatus.Type;
 
 export const RunnerEvent = Schema.TaggedUnion({
   Hello: { runnerVersion: Schema.String },
@@ -64,15 +125,51 @@ export const RunnerEvent = Schema.TaggedUnion({
     isError: Schema.Boolean,
     costUsd: Schema.Number,
     numTurns: Schema.Number,
+    /** Result validated against the bundle's `outputSchema`. */
+    structured: Schema.optionalKey(Schema.Json),
+    /** Why an error turn failed, when known. */
+    code: Schema.optionalKey(SessionErrorCode),
   },
+  /** A push started; the control plane extends its stop grace. */
+  Pushing: { branch: Schema.String, attempt: Schema.Int },
   /** The runner committed and pushed the work of the last turn. */
   Pushed: {
     branch: Schema.String,
     headSha: Schema.String,
     commits: Schema.Number,
+    /** True when changes remain that the push does not contain. */
+    dirty: Schema.Boolean,
   },
   NothingToPush: {},
-  Failed: { message: Schema.String },
+  /** A push attempt failed. `final`: the runner gives up and rescues. */
+  PushFailed: {
+    branch: Schema.String,
+    reason: PushFailureReason,
+    message: Schema.String,
+    attempt: Schema.Int,
+    final: Schema.Boolean,
+  },
+  /** The unpushed work is stored under `key` in the rescue store. */
+  RescueUploaded: {
+    kind: RescueKind,
+    key: Schema.String,
+    bytes: Schema.Int,
+    headSha: Schema.NullOr(Schema.String),
+  },
+  RescueFailed: { message: Schema.String },
+  /** A periodic work-in-progress push. */
+  Checkpoint: { branch: Schema.String, headSha: Schema.String },
+  /** Running totals for this VM, between turns too. */
+  Usage: { costUsd: Schema.Number, numTurns: Schema.Number },
+  RateLimited: {
+    status: RateLimitStatus,
+    /** The SDK's window name, e.g. `five_hour`. */
+    limitType: Schema.optionalKey(Schema.String),
+    /** Epoch ms. */
+    resetsAt: Schema.optionalKey(Schema.Int),
+    usingOverage: Schema.Boolean,
+  },
+  Failed: { message: Schema.String, code: Schema.optionalKey(SessionErrorCode) },
 });
 export type RunnerEvent = typeof RunnerEvent.Type;
 

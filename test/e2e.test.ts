@@ -27,6 +27,7 @@
  * Every other session's sandbox lives well under E2E_MAX_SECONDS.
  */
 import * as Boat from "@distilled.cloud/boat-dev";
+import { sessionKey, tenantKey } from "@sortie/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -78,6 +79,7 @@ const SECRETS = {
   personalKey: "sk-ant-api03-e2e-personal-key-00000000000",
 };
 const ORG = "org_fake";
+const keyOf = (session: string) => sessionKey({ source: "linear", tenantId: ORG, externalSessionId: session });
 const RUN = Date.now().toString(36);
 
 // ── process / environment ────────────────────────────────────────────────
@@ -615,7 +617,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
       `exec ${TINI} -s -- sh -c '${POLICY_PROBE.replace(/'/g, "'\\''")}' probe /home/user/workspace/sample ${main.branch}`,
     );
     expect(out).not.toContain("NO_TOKEN\n");
-    expect(out).toContain(`REMOTE=${vmOrigin}/git/linear_${main.session}/acme/sample.git`);
+    expect(out).toContain(`REMOTE=${vmOrigin}/git/${keyOf(main.session)}/acme/sample.git`);
     console.log(`[e2e] policy probe:\n${out}`);
     expect(out).toContain("PUSH_MAIN=1"); // only refs/heads/<session branch> is writable
     // Protocol-correct report-status: git names the refused ref and the reason.
@@ -641,7 +643,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
   }, 300_000);
 
   test("keepalive probes the runner; a stopped sandbox is resumed at the next keepalive", async () => {
-    const key = `linear_${main.session}`;
+    const key = `${keyOf(main.session)}`;
     const id = mainVm;
     // Pings are firing every SESSION_KEEPALIVE_SECONDS.
     const from = output.length;
@@ -657,7 +659,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
   }, 240_000);
 
   test("a prompt for a stopped sandbox resumes it explicitly and the turn completes in the same sandbox", async () => {
-    const key = `linear_${main.session}`;
+    const key = `${keyOf(main.session)}`;
     const id = mainVm;
     const before = (await responses(main.session)).length;
     // Act right after a keepalive, so the prompt (not the next ping) resumes it.
@@ -697,13 +699,13 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     const from = output.length;
     await waitVmGone(vm, (IDLE_SECONDS + 90) * 1000);
     const idleAfter = (Date.now() - start) / 1000;
-    const pings = countSince(from, keepaliveOk(`linear_${idle.session}`, vm));
+    const pings = countSince(from, keepaliveOk(`${keyOf(idle.session)}`, vm));
     console.log(`[e2e] idle fired ${idleAfter.toFixed(0)}s after the answer, with ${pings} keepalive(s) in between`);
     // Keepalives kept arriving but did not reset the idle clock.
     expect(pings).toBeGreaterThanOrEqual(Math.floor(IDLE_SECONDS / KEEPALIVE_SECONDS) - 2);
     expect(idleAfter).toBeGreaterThan(IDLE_SECONDS - 5);
     expect(idleAfter).toBeLessThan(IDLE_SECONDS + KEEPALIVE_SECONDS + 15);
-    expect(output).toContain(`session linear_${idle.session} idle; terminating its VM`);
+    expect(output).toContain(`session ${keyOf(idle.session)} idle; terminating its VM`);
     expect((await runSweeper()).registered).toBe(0);
 
     const head = (await refs())[idle.branch];
@@ -719,7 +721,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
 
   test("VM lost (runner killed): keepalives failing past the lost window → error, failed, slot + registry freed; a prompt re-provisions", async () => {
     const lost = { session: `e2e_lost_${RUN}`, identifier: "ENG-10", branch: "agent/eng-10" };
-    const key = `linear_${lost.session}`;
+    const key = `${keyOf(lost.session)}`;
     const before = await vms();
     await linearHook("created", lost.session, lost.identifier);
     const vm = await waitNewVm(before);
@@ -758,7 +760,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
 
   test("sandbox deleted behind the control plane's back: the next keepalive sees TERMINATED and fails the session at once", async () => {
     const gone = { session: `e2e_gone_${RUN}`, identifier: "ENG-12", branch: "agent/eng-12" };
-    const key = `linear_${gone.session}`;
+    const key = `${keyOf(gone.session)}`;
     const before = await vms();
     await linearHook("created", gone.session, gone.identifier);
     const vm = await waitNewVm(before);
@@ -783,7 +785,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
 
   test("network partition mid-turn: the runner redials, resends unacked events once, gets the prompt sent during the outage; no false VM-lost", async () => {
     const part = { session: `e2e_part_${RUN}`, identifier: "ENG-15", branch: "agent/eng-15" };
-    const key = `linear_${part.session}`;
+    const key = `${keyOf(part.session)}`;
     const SLEEP = 20;
     const before = await vms();
     await linearHook("created", part.session, part.identifier, `Work for a while. [[fake:sleep:${SLEEP}]]`);
@@ -957,7 +959,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     const routed = await waitFor(
       "the routing log line",
       () =>
-        new RegExp(`session linear_${enrich.session} → env (\\S+), branch agent/eng-9, tenant linear_${ORG} \\(([^)]*)\\)`).exec(
+        new RegExp(`session ${keyOf(enrich.session)} → env (\\S+), branch agent/eng-9, tenant ${tenantKey("linear", ORG)} \\(([^)]*)\\)`).exec(
           output,
         ) ?? undefined,
       60_000,
@@ -1005,7 +1007,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     console.log(`[e2e] deadline error after ${elapsed.toFixed(0)}s: ${error.content.body}`);
     expect(error.content.body).toContain(`reached — work so far is pushed to \`${long.branch}\``);
     expect(elapsed).toBeGreaterThan(MAX_SECONDS - 5);
-    expect(output).toContain(`session linear_${long.session} reached its deadline; stopping the runner`);
+    expect(output).toContain(`session ${keyOf(long.session)} reached its deadline; stopping the runner`);
 
     await waitVmGone(vm, Math.max(5_000, (MAX_SECONDS + 60) * 1000 - (Date.now() - t0)));
     console.log(`[e2e] deadline VM gone ${((Date.now() - t0) / 1000).toFixed(0)}s after the webhook`);
@@ -1029,7 +1031,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     await Promise.all(all.map((s) => linearHook("created", s.session, s.identifier, undefined, s.team)));
     for (const s of all) await waitResponses(s.session, 1);
     const envOf = (s: { session: string }) =>
-      new RegExp(`session linear_${s.session} → env (\\S+),`).exec(output)?.[1];
+      new RegExp(`session ${keyOf(s.session)} → env (\\S+),`).exec(output)?.[1];
     expect(envOf(byLabel)).toBe("docs");
     expect(envOf(byTeam)).toBe("docs");
     expect(envOf(eng)).toBe("sample");
@@ -1044,11 +1046,11 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
       const vm = vmOf(s.session)!;
       const sandbox = await describeSandbox(vm);
       expect(sandbox?.labels?.["sortie.env"]).toBe("docs");
-      expect(sandbox?.labels?.["sortie.session"]).toBe(`linear_${s.session}`);
+      expect(sandbox?.labels?.["sortie.session"]).toBe(`${keyOf(s.session)}`);
       expect(sandbox?.type).toBe("small");
       const probe = await vmShell(vm, "cat /tmp/sortie-setup-docs.marker; cd /home/user/workspace/docs && git remote get-url origin; command -v bun || echo NO_BUN");
       expect(probe).toContain("setup-docs");
-      expect(probe).toContain(`/git/linear_${s.session}/acme/docs.git`);
+      expect(probe).toContain(`/git/${keyOf(s.session)}/acme/docs.git`);
       // The docs snapshot is Node-only: no Bun.
       expect(probe).toContain("NO_BUN");
       console.log(`[e2e] ${s.session} → docs: sandbox ${vm} (${sandbox?.type}), PR ${pr?.html_url}`);
@@ -1124,7 +1126,7 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
     // Keepalive failures happened only where the test broke a sandbox on purpose.
     const failures = output.split("\n").filter((line) => /keepalive failure|lost \(keepalives failing\)/.test(line));
     expect(failures.length).toBeGreaterThan(0);
-    for (const line of failures) expect(line).toMatch(new RegExp(`linear_e2e_(main|lost|gone|part)_${RUN}`));
+    for (const line of failures) expect(line).toMatch(new RegExp(["main", "lost", "gone", "part"].map((name) => keyOf(`e2e_${name}_${RUN}`)).join("|")));
   }, 300_000);
 
   test("Boat enforces the auto-stop (the hard-cap backstop)", async () => {

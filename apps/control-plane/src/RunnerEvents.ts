@@ -58,6 +58,9 @@ export const applyRunnerEvent = <R = never>(
       return Effect.succeed({ state, directive: { _tag: "Connected" } });
     case "Heartbeat":
     case "NothingToPush":
+    case "Pushing":
+    case "Checkpoint":
+    case "Usage":
       return Effect.succeed(activity());
     case "Thought":
       return safely("thought", reporter.thought(event.text, { ephemeral: event.ephemeral })).pipe(
@@ -77,6 +80,22 @@ export const applyRunnerEvent = <R = never>(
         yield* safely("addLink", reporter.addLink({ label: `Pull request #${pr.number}`, url: pr.url }));
         return activity({ prUrl: pr.url, prNumber: pr.number });
       });
+    case "PushFailed":
+      return safely("action", reporter.action("git", `push ${event.branch}`, `Error: ${event.message}`)).pipe(
+        Effect.as(activity()),
+      );
+    case "RescueUploaded":
+      return safely("thought", reporter.thought("The work could not be pushed; a copy was stored.")).pipe(
+        Effect.as(activity()),
+      );
+    case "RescueFailed":
+      return safely("error", reporter.error(`The work could not be pushed or stored: ${event.message}`)).pipe(
+        Effect.as(activity()),
+      );
+    case "RateLimited":
+      return event.status === "allowed"
+        ? Effect.succeed(activity())
+        : safely("thought", reporter.thought(`Claude rate limit: ${event.status}.`)).pipe(Effect.as(activity()));
     case "TurnCompleted":
       return Effect.gen(function* () {
         if (event.isError) {

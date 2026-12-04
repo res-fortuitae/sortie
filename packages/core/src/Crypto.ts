@@ -3,6 +3,7 @@
  * Everything here runs unchanged in workerd, Node and Bun.
  */
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -36,6 +37,9 @@ export const randomToken = (bytes = 32): string =>
 
 export const sha256Hex = (data: string): Effect.Effect<string> =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", encoder.encode(data))).pipe(Effect.map(toHex));
+
+export const sha256HexBytes = (data: Uint8Array): Effect.Effect<string> =>
+  Effect.promise(() => crypto.subtle.digest("SHA-256", data as BufferSource)).pipe(Effect.map(toHex));
 
 const hmacKey = (secret: string) =>
   crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
@@ -76,9 +80,7 @@ export const seal = (secret: string, plaintext: string): Effect.Effect<string> =
     return `${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`;
   });
 
-export class SealError extends Error {
-  readonly _tag = "SealError";
-}
+export class SealError extends Schema.TaggedError<SealError>()("SealError", { message: Schema.String }) {}
 
 export const open = (secret: string, sealed: string): Effect.Effect<string, SealError> =>
   Effect.tryPromise({
@@ -93,7 +95,7 @@ export const open = (secret: string, sealed: string): Effect.Effect<string, Seal
       );
       return decoder.decode(pt);
     },
-    catch: (cause) => new SealError(`cannot decrypt: ${String(cause)}`),
+    catch: (cause) => new SealError({ message: `cannot decrypt: ${String(cause)}` }),
   });
 
 // ---------------------------------------------------------------------------

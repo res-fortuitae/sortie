@@ -54,7 +54,7 @@ describe("RunnerEvent → Reporter", () => {
   test("Pushed opens the PR, links it, and the turn's answer mentions it", () => {
     const { calls, state, branches, costs } = run(
       [
-        { _tag: "Pushed", branch: "agent/eng-42", headSha: "abc", commits: 1 },
+        { _tag: "Pushed", branch: "agent/eng-42", headSha: "abc", commits: 1, dirty: false },
         { _tag: "TurnCompleted", text: "Fixed the bug.", isError: false, costUsd: 0.5, numTurns: 3 },
       ],
       { pr: PR },
@@ -71,9 +71,9 @@ describe("RunnerEvent → Reporter", () => {
   test("the PR link is added once across turns", () => {
     const { calls } = run(
       [
-        { _tag: "Pushed", branch: "b", headSha: "1", commits: 1 },
+        { _tag: "Pushed", branch: "b", headSha: "1", commits: 1, dirty: false },
         { _tag: "TurnCompleted", text: "One.", isError: false, costUsd: 0, numTurns: 1 },
-        { _tag: "Pushed", branch: "b", headSha: "2", commits: 1 },
+        { _tag: "Pushed", branch: "b", headSha: "2", commits: 1, dirty: false },
         { _tag: "TurnCompleted", text: "Two.", isError: false, costUsd: 0, numTurns: 1 },
       ],
       { pr: PR },
@@ -117,7 +117,7 @@ describe("RunnerEvent → Reporter", () => {
 
   test("a failed PR lookup still delivers the answer", () => {
     const { calls } = run([
-      { _tag: "Pushed", branch: "b", headSha: "1", commits: 1 },
+      { _tag: "Pushed", branch: "b", headSha: "1", commits: 1, dirty: false },
       { _tag: "TurnCompleted", text: "Done.", isError: false, costUsd: 0, numTurns: 1 },
     ]);
     expect(calls).toEqual([{ kind: "response", markdown: "Done." }]);

@@ -26,7 +26,7 @@ import {
 } from "@linear/sdk/webhooks";
 import type { AgentSessionEventWebhookPayload, LinearWebhookPayload } from "@linear/sdk/webhooks";
 import { TenantTokens } from "@sortie/core";
-import type { InboundEvent, Settings } from "@sortie/core";
+import type { InboundEvent, LinearSettings } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -300,7 +300,7 @@ describe("OAuth install vs Linear's docs", () => {
   });
 
   test("authorize URL: only documented params, required ones present, actor=app", async () => {
-    const settings: Settings["linear"] = {
+    const settings: LinearSettings = {
       clientId: "lin-client",
       clientSecret: Redacted.make("x"),
       webhookSecret: Redacted.make("x"),

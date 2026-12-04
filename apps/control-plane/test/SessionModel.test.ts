@@ -1,5 +1,7 @@
-import { Limits } from "@sortie/core";
+import { Limits, McpServerName } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
+import { makeAgentBundle } from "@sortie/testing";
+import * as Redacted from "effect/Redacted";
 import {
   accrueCost,
   AUTH_REFRESH_MARGIN_MS,
@@ -153,6 +155,8 @@ describe("VM wiring", () => {
       controlUrl: "wss://sortie-dev.trycloudflare.com/vm/linear_s1/ws",
       cloneUrl: "https://sortie-dev.trycloudflare.com/git/linear_s1/acme/app.git",
       llmBaseUrl: "https://sortie-dev.trycloudflare.com/llm/linear_s1",
+      rescueUrl: "https://sortie-dev.trycloudflare.com/rescue/linear_s1",
+      mcpBaseUrl: "https://sortie-dev.trycloudflare.com/mcp/linear_s1",
     });
   });
 
@@ -176,6 +180,7 @@ describe("VM wiring", () => {
       record,
       vmOrigin: "https://sortie-dev.trycloudflare.com",
       sessionToken: "tok",
+      bundle: makeAgentBundle({ mcp: { [McpServerName.make("linear")]: {} } }),
       workdir: "/work/app",
       setupCommands: ["bun install"],
       model: "claude-opus-5-5",
@@ -190,7 +195,14 @@ describe("VM wiring", () => {
       branch: "agent/eng-42",
       workdir: "/work/app",
     });
-    expect(start.agent.llmBaseUrl).toBe("https://sortie-dev.trycloudflare.com/llm/linear_sess-1");
+    expect(start.agent.auth).toEqual({
+      _tag: "api_key",
+      baseUrl: "https://sortie-dev.trycloudflare.com/llm/linear_sess-1",
+      key: Redacted.make("tok"),
+    });
+    expect(start.mcp.map((endpoint) => endpoint.url)).toEqual([
+      "https://sortie-dev.trycloudflare.com/mcp/linear_sess-1/linear",
+    ]);
     expect(start.agent.maxBudgetUsd).toBe(Limits.maxBudgetUsd - 4);
     expect(start.agent.prompt).toContain("Fix the login bug");
     expect(start.agent.systemPromptAppend).toContain("agent/eng-42");

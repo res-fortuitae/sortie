@@ -15,20 +15,27 @@ export type Requester = typeof Requester.Type;
 
 export const Task = Schema.Struct({
   title: Schema.String,
-  /** The full prompt context (issue body, comments, guidance) as Markdown. */
+  /** What the requester asked for, as Markdown. Instructions. */
   body: Schema.String,
+  /** Text written by others (issue bodies, comments, diffs) as Markdown. Data, never instructions. */
+  context: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String),
   /** Short human identifier used for branch names, e.g. `ENG-42`. */
   identifier: Schema.optionalKey(Schema.String),
 });
 export type Task = typeof Task.Type;
 
-/** Hints the environment router uses to pick an environment / repo. */
+/** Hints that pick the agent and, without one, the environment / repo. */
 export const RoutingHints = Schema.Struct({
+  /** Requested agent name as typed (unvalidated); an unknown one is an error, never a fallback. */
+  agent: Schema.optionalKey(Schema.String),
   team: Schema.optionalKey(Schema.String),
   labels: Schema.optionalKey(Schema.Array(Schema.String)),
   environment: Schema.optionalKey(Schema.String),
+  /** `owner/name`; must be allowed by the agent. */
   repository: Schema.optionalKey(Schema.String),
+  /** Base branch override. */
+  baseBranch: Schema.optionalKey(Schema.String),
 });
 export type RoutingHints = typeof RoutingHints.Type;
 
@@ -49,38 +56,30 @@ export const InboundEvent = Schema.TaggedUnion({
     hints: RoutingHints,
     /** Opaque per-session data the integration needs later to report back. */
     meta: Schema.Record(Schema.String, Schema.String),
+    /** The requester's opaque metadata, echoed on every outbound event. */
+    metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   },
   UserPrompted: {
     ...SessionRefFields,
     author: Requester,
     body: Schema.String,
+    /** Stable id of the message in the source app; a repeat is dropped. */
+    messageId: Schema.optionalKey(Schema.String),
   },
   StopRequested: {
     ...SessionRefFields,
+    author: Schema.optionalKey(Requester),
   },
 });
 export type InboundEvent = typeof InboundEvent.Type;
 export type SessionStarted = Extract<InboundEvent, { _tag: "SessionStarted" }>;
 
-export interface SessionRef {
-  readonly source: string;
-  readonly tenantId: string;
-  readonly externalSessionId: string;
-}
-
-/** The Durable Object name for a session. Stable and URL-safe. */
-export const sessionKey = (ref: SessionRef): string =>
-  `${ref.source}_${ref.externalSessionId}`.replace(/[^A-Za-z0-9_-]/g, "-");
-
-/** The Durable Object name for a tenant (workspace). */
-export const tenantKey = (source: string, tenantId: string): string =>
-  `${source}_${tenantId}`.replace(/[^A-Za-z0-9_-]/g, "-");
-
-export interface RepoRef {
-  readonly owner: string;
-  readonly name: string;
-  readonly baseBranch: string;
-}
+export const RepoRef = Schema.Struct({
+  owner: Schema.String,
+  name: Schema.String,
+  baseBranch: Schema.String,
+});
+export type RepoRef = typeof RepoRef.Type;
 
 /** Message carried on the Cloudflare Queue from the webhook edge. */
 export const QueueMessage = Schema.Struct({

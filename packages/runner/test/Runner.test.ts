@@ -1,4 +1,5 @@
-import type { RunnerEvent, StartRequest } from "@sortie/core";
+import { type RunnerEvent, StartRequestJson } from "@sortie/core";
+import { makeStartRequest } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { AgentRunner, type AgentEvent, type AgentStartOptions } from "../src/AgentRunner.ts";
 import type { ControlChannel } from "../src/Control.ts";
@@ -20,27 +22,8 @@ import {
 } from "../src/Runner.ts";
 import { shell } from "../src/Process.ts";
 
-const startRequest: StartRequest = {
-  sessionKey: "linear_s1",
-  controlUrl: "wss://worker.example/vm/linear_s1/ws",
-  sessionToken: "tok",
-  repo: {
-    cloneUrl: "https://worker.example/git/linear_s1/acme/sample.git",
-    baseBranch: "main",
-    branch: "agent/eng-1",
-    workdir: "/tmp",
-  },
-  git: { authorName: "Agent", authorEmail: "agent@example.com", coAuthors: ["Jane <jane@example.com>"] },
-  agent: {
-    prompt: "# ENG-1 Add a button",
-    systemPromptAppend: "append",
-    model: "claude-sonnet",
-    llmBaseUrl: "https://worker.example/llm/linear_s1",
-    maxBudgetUsd: 5,
-    maxTurns: 20,
-  },
-  setupCommands: ["echo setting-up"],
-};
+const startRequest = makeStartRequest({ setupCommands: ["echo setting-up"] });
+const startRequestJson = Schema.encodeSync(StartRequestJson)(startRequest);
 
 // ---------------------------------------------------------------------------
 // Controller (/start handling)
@@ -59,11 +42,11 @@ describe("makeRunnerController", () => {
     expect(bad.status).toBe(400);
     expect(controller.status().state).toBe("idle");
 
-    const ok = await Effect.runPromise(controller.start(startRequest));
+    const ok = await Effect.runPromise(controller.start(JSON.parse(startRequestJson)));
     expect(ok).toEqual({ status: 202, body: { accepted: true, sessionKey: "linear_s1" } });
     expect(controller.status()).toMatchObject({ state: "running", sessionKey: "linear_s1", phase: "connecting" });
 
-    const again = await Effect.runPromise(controller.start(startRequest));
+    const again = await Effect.runPromise(controller.start(JSON.parse(startRequestJson)));
     expect(again.status).toBe(409);
 
     await Bun.sleep(5);
@@ -82,7 +65,7 @@ describe("makeRunnerController", () => {
     // Simulate the HTTP server: a per-request scope, and the request fiber
     // being interrupted once the response is written.
     const requestFiber = Effect.runFork(
-      Effect.scoped(controller.start(startRequest).pipe(Effect.andThen(Effect.never))),
+      Effect.scoped(controller.start(JSON.parse(startRequestJson)).pipe(Effect.andThen(Effect.never))),
     );
     await Bun.sleep(5);
     await Effect.runPromise(Fiber.interrupt(requestFiber));
@@ -95,7 +78,7 @@ describe("makeRunnerController", () => {
 
   test("a failing session is reported as failed", async () => {
     const controller = makeRunnerController(() => Effect.fail(new GitError({ operation: "clone", message: "nope" })));
-    await Effect.runPromise(controller.start(startRequest));
+    await Effect.runPromise(controller.start(JSON.parse(startRequestJson)));
     await Effect.runPromise(controller.awaitSession);
     expect(controller.status()).toMatchObject({ state: "failed", error: "nope" });
   });
@@ -113,11 +96,11 @@ describe("makeRunnerController", () => {
     const health = await call(new Request("http://vm/health"));
     expect(await health.text()).toBe("ok");
     const start = await call(
-      new Request("http://vm/start", { method: "POST", body: JSON.stringify(startRequest) }),
+      new Request("http://vm/start", { method: "POST", body: startRequestJson }),
     );
     expect(start.status).toBe(202);
     const conflict = await call(
-      new Request("http://vm/start", { method: "POST", body: JSON.stringify(startRequest) }),
+      new Request("http://vm/start", { method: "POST", body: startRequestJson }),
     );
     expect(conflict.status).toBe(409);
     const status = await call(new Request("http://vm/status"));
@@ -242,8 +225,7 @@ describe("runSession", () => {
     expect(h.started[0]).toMatchObject({
       prompt: "# ENG-1 Add a button",
       cwd: "/tmp",
-      apiKey: "tok",
-      llmBaseUrl: "https://worker.example/llm/linear_s1",
+      auth: startRequest.agent.auth,
       model: "claude-sonnet",
       maxTurns: 20,
     });
@@ -278,7 +260,7 @@ describe("runSession", () => {
     expect(h.sent[1]).toMatchObject({ tool: "git", parameter: "checkout agent/eng-1" });
     expect(h.sent[2]).toEqual({ _tag: "Action", tool: "setup", parameter: "echo setting-up" });
     expect(h.sent[3]).toMatchObject({ tool: "setup", result: "exit 0\nsetting-up" });
-    expect(h.sent[6]).toEqual({ _tag: "Pushed", branch: "agent/eng-1", headSha: "abc", commits: 2 });
+    expect(h.sent[6]).toEqual({ _tag: "Pushed", branch: "agent/eng-1", headSha: "abc", commits: 2, dirty: false });
     expect(h.sent[7]).toEqual({ _tag: "TurnCompleted", text: "Added the button", isError: false, costUsd: 0.5, numTurns: 2 });
     expect(h.sent[11]).toMatchObject({ _tag: "TurnCompleted", text: "Stopped." });
     expect(h.calls).toEqual([
@@ -304,7 +286,7 @@ describe("runSession", () => {
     expect(exit._tag).toBe("Success");
     expect(h.calls).toContain("interrupt");
     expect(h.sent.slice(-2)).toEqual([
-      { _tag: "Pushed", branch: "agent/eng-1", headSha: "def", commits: 1 },
+      { _tag: "Pushed", branch: "agent/eng-1", headSha: "def", commits: 1, dirty: false },
       { _tag: "TurnCompleted", text: "Stopped.", isError: false, costUsd: 0.5, numTurns: 2 },
     ]);
     expect(h.sent.filter((e) => e._tag === "TurnCompleted")).toHaveLength(1);
@@ -343,7 +325,7 @@ describe("runSession", () => {
     const exit = await Effect.runPromise(Fiber.await(fiber));
     expect(exit._tag).toBe("Failure");
     expect(h.sent.slice(-2)).toEqual([
-      { _tag: "Pushed", branch: "agent/eng-1", headSha: "x", commits: 1 },
+      { _tag: "Pushed", branch: "agent/eng-1", headSha: "x", commits: 1, dirty: false },
       { _tag: "Failed", message: "The agent process exited unexpectedly." },
     ]);
   });

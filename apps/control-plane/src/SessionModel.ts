@@ -3,9 +3,10 @@
  * makes about it: status transitions, timers (alarm computation), branch
  * naming, prompts and the `StartRequest` sent to the runner.
  */
-import { Limits } from "@sortie/core";
-import type { ControlCommand, Requester, RoutingHints, StartRequest, Task } from "@sortie/core";
+import { Limits, McpServerName } from "@sortie/core";
+import type { AgentBundle, ControlCommand, Requester, RoutingHints, StartRequest, Task } from "@sortie/core";
 import type { EnvironmentLimits } from "@sortie/runner/Environment";
+import * as Redacted from "effect/Redacted";
 import type { GitHubIdentity } from "./Rpc.ts";
 
 export type SessionStatus =
@@ -472,6 +473,8 @@ export const vmUrls = (vmOrigin: string, key: string, repo: { readonly owner: st
     controlUrl: `${toWebSocketOrigin(base)}/vm/${key}/ws`,
     cloneUrl: `${base}/git/${key}/${repo.owner}/${repo.name}.git`,
     llmBaseUrl: `${base}/llm/${key}`,
+    rescueUrl: `${base}/rescue/${key}`,
+    mcpBaseUrl: `${base}/mcp/${key}`,
   };
 };
 
@@ -509,6 +512,7 @@ export const buildStartRequest = (options: {
   readonly record: SessionRecord;
   readonly vmOrigin: string;
   readonly sessionToken: string;
+  readonly bundle: AgentBundle;
   readonly workdir: string;
   readonly setupCommands: ReadonlyArray<string>;
   readonly model: string;
@@ -517,10 +521,12 @@ export const buildStartRequest = (options: {
 }): StartRequest => {
   const { record } = options;
   const urls = vmUrls(options.vmOrigin, record.key, record.repo);
+  const { bundle } = options;
+  const sessionToken = Redacted.make(options.sessionToken);
   return {
     sessionKey: record.key,
     controlUrl: urls.controlUrl,
-    sessionToken: options.sessionToken,
+    sessionToken,
     repo: {
       cloneUrl: urls.cloneUrl,
       baseBranch: record.repo.baseBranch,
@@ -533,13 +539,21 @@ export const buildStartRequest = (options: {
       coAuthors: [...options.git.coAuthors],
     },
     agent: {
+      bundle,
+      auth: { _tag: "api_key", baseUrl: urls.llmBaseUrl, key: sessionToken },
       prompt: options.prompt,
       systemPromptAppend: systemPromptAppend(record),
       model: options.model,
-      llmBaseUrl: urls.llmBaseUrl,
       maxBudgetUsd: Math.max(0, record.limits.maxBudgetUsd - record.costUsd),
       maxTurns: record.limits.maxTurns,
     },
+    mcp: Object.keys(bundle.spec.mcp).map((server) => ({
+      server: McpServerName.make(server),
+      url: `${urls.mcpBaseUrl}/${server}`,
+    })),
+    previousTurns: [],
+    rescueUrl: urls.rescueUrl,
+    checkpointSeconds: bundle.spec.limits.checkpointSeconds ?? Limits.checkpointSeconds,
     setupCommands: [...options.setupCommands],
     control: { heartbeatSeconds: runnerHeartbeatSeconds(record.limits) },
   };

@@ -3,6 +3,7 @@
  * Claude Agent SDK, see `ClaudeRunner.ts`) is one implementation, and another
  * agent (e.g. opencode) can replace it by providing a different Layer.
  */
+import type { AgentAuth } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
@@ -63,10 +64,8 @@ export interface AgentStartOptions {
   readonly model: string;
   /** Appended to the agent's default system prompt. */
   readonly systemPromptAppend: string;
-  /** Anthropic-compatible base URL (the control plane's LLM proxy). */
-  readonly llmBaseUrl: string;
-  /** Credential for `llmBaseUrl` (the session token — never a real key). */
-  readonly apiKey: string;
+  /** The subscription token, or the control plane's LLM proxy. */
+  readonly auth: AgentAuth;
   readonly maxBudgetUsd: number;
   readonly maxTurns: number;
   /** Extra environment for the agent process (merged over `process.env`). */
