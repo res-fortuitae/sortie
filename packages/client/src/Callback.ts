@@ -1,5 +1,4 @@
 /** The receiving side of callbacks: verify, decode, and process each event once. */
-import type { HttpKey } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,7 +6,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { PublicEvent, PublicEventJson } from "./Events.ts";
-import { EVENT_SEQ_HEADER, type SignatureFailure, verify } from "./Signature.ts";
+import { EVENT_SEQ_HEADER, type HttpKey, type SignatureFailure, verify } from "./Signature.ts";
 
 export interface CallbackRequest {
   readonly method: string;

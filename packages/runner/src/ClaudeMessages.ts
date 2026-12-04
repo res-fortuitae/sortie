@@ -6,8 +6,8 @@ import * as Schema from "effect/Schema";
 import type { AgentEvent, AgentRateLimit } from "./AgentRunner.ts";
 import { truncate } from "./Text.ts";
 
-export const MAX_PARAMETER_LENGTH = 300;
-export const MAX_RESULT_LENGTH = 2000;
+const MAX_PARAMETER_LENGTH = 300;
+const MAX_RESULT_LENGTH = 2000;
 
 const isRecord = (u: unknown): u is Readonly<Record<string, unknown>> => typeof u === "object" && u !== null;
 const str = (u: unknown): string | undefined => (typeof u === "string" && u.length > 0 ? u : undefined);

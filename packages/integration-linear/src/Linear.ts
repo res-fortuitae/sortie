@@ -4,7 +4,6 @@ import type {
   InboundEvent,
   InstallFlow,
   Integration,
-  LinearSettings,
   Reporter,
   ReporterContext,
   SessionEvent,
@@ -19,12 +18,13 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type { LinearSettings } from "./Config.ts";
 import { decodeData, fail, makeApi } from "./Api.ts";
 import { decodeWebhook, labelAgents, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
 
 export class LinearIntegration extends Context.Service<LinearIntegration, Integration>()("LinearIntegration") {}
 
-export const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
+const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
 export const ACKNOWLEDGE_TIMEOUT = "4 seconds";
 export const OAUTH_SCOPES = "read,write,app:assignable,app:mentionable";
 
@@ -36,7 +36,7 @@ export const AGENT_SESSION_UPDATE = `mutation AgentSessionUpdate($id: String!, $
   agentSessionUpdate(id: $id, input: $input) { success }
 }`;
 
-export const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
+const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
 
 /**
  * Linear's webhook issue payload has no labels, so `created` sessions look them
@@ -45,9 +45,12 @@ export const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
 export const ISSUE_LABELS_QUERY = `query IssueLabels($id: String!) {
   issue(id: $id) { labels { nodes { name } } }
 }`;
-export const ISSUE_LABELS_TIMEOUT = "15 seconds";
+const ISSUE_LABELS_TIMEOUT = "15 seconds";
 /** Linear wants its answer in 5 seconds. */
 export const REFUSAL_TIMEOUT = "2 seconds";
+/** How a comment or an issue names its agent. */
+export const USAGE =
+  "Mention me as `@App <agent> <what to do>`, with the agent's name as the first word, or put a single `agent:<name>` label on the issue.";
 export const REFUSAL_TEXT = "You are not allowed to start Sortie. Only its owner is.";
 
 /**
@@ -55,7 +58,7 @@ export const REFUSAL_TEXT = "You are not allowed to start Sortie. Only its owner
  * instead of falling through to the default agent.
  */
 export const UNREADABLE_LABELS = "(the issue's labels could not be read; try again)";
-export const ambiguousLabels = (agents: ReadonlyArray<string>) => `(the issue has several agent labels: ${agents.join(", ")})`;
+const ambiguousLabels = (agents: ReadonlyArray<string>) => `(the issue has several agent labels: ${agents.join(", ")})`;
 
 /** Every GraphQL document the integration sends (checked against Linear's schema in tests). */
 export const GRAPHQL_DOCUMENTS = {
@@ -125,7 +128,7 @@ const handoffLinks = (handoff: HandoffResult) => [
 ];
 
 /** What an outbound event changes on the session itself. */
-export const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpdate | undefined => {
+const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpdate | undefined => {
   const steps = planFor(seq, body);
   const links =
     body._tag === "Link"
@@ -138,7 +141,7 @@ export const sessionUpdateOf = (seq: number, body: SessionEventBody): SessionUpd
 };
 
 /** The one activity an outbound event posts, if any. */
-export const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSessionId"> | undefined => {
+const activityOf = (body: SessionEventBody): Omit<ActivityInput, "agentSessionId"> | undefined => {
   const prose = (type: "thought" | "response" | "error", text: string) => ({ content: { type, body: clip(text, MAX_BODY_CHARS) } });
   switch (body._tag) {
     case "Thought":
@@ -203,9 +206,13 @@ const withLabelAgent = (event: SessionStarted, labels: ReadonlyArray<string>): S
   const [agent] = agents;
   if (agent === undefined) return event;
   if (agents.length > 1) return { ...event, hints: { ...event.hints, agent: ambiguousLabels(agents) } };
-  const directive = event.meta["directive"];
+  const { word, wordOnly } = event.meta;
   const body =
-    event.hints.agent === undefined || event.hints.agent === agent || directive === undefined ? event.task.body : directive;
+    event.hints.agent === undefined || event.hints.agent === agent || word === undefined
+      ? event.task.body
+      : wordOnly === undefined
+        ? `${word} ${event.task.body}`
+        : word;
   return { ...event, task: { ...event.task, body }, hints: { ...event.hints, agent } };
 };
 
@@ -213,6 +220,52 @@ const ViewerResult = Schema.Struct({
   viewer: Schema.Struct({ id: Schema.String }),
   organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
 });
+
+/** The app's OAuth install, which needs no token of a tenant. */
+export const makeLinearInstall = (settings: LinearSettings): Effect.Effect<InstallFlow, never, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const api = makeApi(yield* HttpClient.HttpClient, settings.apiUrl);
+    const clientSecret = () => Redacted.value(settings.clientSecret);
+
+    return {
+      authorizeUrl: ({ redirectUri, state }) => {
+        const url = new URL(settings.authorizeUrl);
+        url.searchParams.set("client_id", settings.clientId);
+        url.searchParams.set("redirect_uri", redirectUri);
+        url.searchParams.set("response_type", "code");
+        url.searchParams.set("scope", OAUTH_SCOPES);
+        url.searchParams.set("actor", "app");
+        url.searchParams.set("state", state);
+        url.searchParams.set("prompt", "consent");
+        return url.toString();
+      },
+      complete: ({ redirectUri, code }) =>
+        Effect.gen(function* () {
+          const grant = yield* api.token({
+            grant_type: "authorization_code",
+            code,
+            redirect_uri: redirectUri,
+            client_id: settings.clientId,
+            client_secret: clientSecret(),
+          });
+          const data = yield* api.graphql(grant.accessToken, VIEWER_QUERY);
+          const { organization } = yield* decodeData("viewer", ViewerResult)(data);
+          return { tenantId: organization.id, tenantName: organization.name, grant };
+        }),
+      refresh: (refreshToken) =>
+        api
+          .token({
+            grant_type: "refresh_token",
+            refresh_token: refreshToken,
+            client_id: settings.clientId,
+            client_secret: clientSecret(),
+          })
+          .pipe(
+            // Keep the old refresh token if Linear does not rotate it.
+            Effect.map((grant) => (grant.refreshToken ? grant : { ...grant, refreshToken })),
+          ),
+    };
+  });
 
 export const layerLinear = (
   settings: LinearSettings,
@@ -358,49 +411,9 @@ export const layerLinear = (
           ),
         ).pipe(Effect.map((kept) => kept.flat()));
 
-      const clientSecret = () => Redacted.value(settings.clientSecret);
-
-      const install: InstallFlow = {
-        authorizeUrl: ({ redirectUri, state }) => {
-          const url = new URL(settings.authorizeUrl);
-          url.searchParams.set("client_id", settings.clientId);
-          url.searchParams.set("redirect_uri", redirectUri);
-          url.searchParams.set("response_type", "code");
-          url.searchParams.set("scope", OAUTH_SCOPES);
-          url.searchParams.set("actor", "app");
-          url.searchParams.set("state", state);
-          url.searchParams.set("prompt", "consent");
-          return url.toString();
-        },
-        complete: ({ redirectUri, code }) =>
-          Effect.gen(function* () {
-            const grant = yield* api.token({
-              grant_type: "authorization_code",
-              code,
-              redirect_uri: redirectUri,
-              client_id: settings.clientId,
-              client_secret: clientSecret(),
-            });
-            const data = yield* api.graphql(grant.accessToken, VIEWER_QUERY);
-            const { organization } = yield* decodeData("viewer", ViewerResult)(data);
-            return { tenantId: organization.id, tenantName: organization.name, grant };
-          }),
-        refresh: (refreshToken) =>
-          api
-            .token({
-              grant_type: "refresh_token",
-              refresh_token: refreshToken,
-              client_id: settings.clientId,
-              client_secret: clientSecret(),
-            })
-            .pipe(
-              // Keep the old refresh token if Linear does not rotate it.
-              Effect.map((grant) => (grant.refreshToken ? grant : { ...grant, refreshToken })),
-            ),
-      };
-
       return LinearIntegration.of({
         id: SOURCE,
+        usage: USAGE,
         decode: (request) =>
           decodeWebhook(Redacted.value(settings.webhookSecret), request).pipe(Effect.flatMap(allowedOnly)),
         deliveryId: (request) => request.headers.get("linear-delivery") ?? undefined,
@@ -423,7 +436,6 @@ export const layerLinear = (
           ),
         reporter,
         deliver,
-        install,
       });
     }),
   );

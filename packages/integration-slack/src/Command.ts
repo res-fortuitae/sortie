@@ -5,7 +5,7 @@ export type Command =
   | { readonly _tag: "Run"; readonly agent: string; readonly repository?: string; readonly text: string }
   | { readonly _tag: "Invalid"; readonly message: string };
 
-export const USAGE = "Usage: `<agent> [repo:owner/name] <what to do>`.";
+export const USAGE = "Usage: `@sortie <agent> [repo:owner/name] <what to do>`, with the agent's name as the first word (in a direct message or after `/agent`, leave out `@sortie`).";
 
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 
@@ -23,7 +23,7 @@ export const parseCommand = (slackText: string, known: ReadonlyArray<string>): C
   const agent = first.toLowerCase();
   if (!known.includes(agent)) {
     const shown = first.slice(0, 40).replaceAll("`", "'");
-    return invalid(`No agent named \`${shown}\`. ${agents}`);
+    return invalid(`No agent named \`${shown}\`. ${agents} ${USAGE}`);
   }
   const [, repository, text = ""] = /^(?:repo:(\S*)\s*)?([\s\S]*)$/.exec(rest) ?? [];
   if (repository !== undefined && !REPOSITORY.test(repository)) {

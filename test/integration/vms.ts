@@ -13,7 +13,7 @@ import { layerClaudeRunner } from "@sortie/runner/ClaudeRunner";
 import type { ClaudeSdk } from "@sortie/runner/ClaudeSdk";
 import { ControlConnector } from "@sortie/runner/ControlConnector";
 import { Host } from "@sortie/runner/Host";
-import { layerProcesses } from "@sortie/runner/Processes";
+import { layerProcesses, Processes } from "@sortie/runner/Processes";
 import { handleRequest } from "@sortie/runner/Server";
 import { layerSessionHost, layerSessionLauncher } from "@sortie/runner/SessionHost";
 import type { StartRequest } from "@sortie/core";
@@ -31,6 +31,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { isolatedGitEnv } from "../../apps/fakes/src/index.ts";
+import { Working } from "./working.ts";
 
 interface Vm {
   readonly sandbox: Sandbox;
@@ -57,10 +58,19 @@ const hostOf = (dir: string) =>
     claudeExecutable: Option.none(),
   });
 
-export const layerVms = (root: string): Layer.Layer<Vms | SandboxProvider, never, ClaudeSdk | ControlConnector> =>
+const layerCountedProcesses = Layer.effect(
+  Processes,
+  Effect.gen(function* () {
+    const { during } = yield* Working;
+    const { run } = yield* Processes;
+    return Processes.of({ run: (command, args, options) => during(run(command, args, options)) });
+  }),
+).pipe(Layer.provide(layerProcesses));
+
+export const layerVms = (root: string): Layer.Layer<Vms | SandboxProvider, never, ClaudeSdk | ControlConnector | Working> =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const context = yield* Effect.context<ClaudeSdk | ControlConnector>();
+      const context = yield* Effect.context<ClaudeSdk | ControlConnector | Working>();
       const vms = yield* Ref.make<ReadonlyMap<string, Vm>>(new Map());
       const keys = yield* Ref.make<ReadonlyMap<string, SandboxId>>(new Map());
       const requests = yield* Ref.make<ReadonlyArray<StartRequest>>([]);
@@ -77,7 +87,7 @@ export const layerVms = (root: string): Layer.Layer<Vms | SandboxProvider, never
           layerSessionHost.pipe(
             Layer.provide(layerSessionLauncher),
             Layer.provide(layerClaudeRunner),
-            Layer.provide(Layer.mergeAll(layerAgentPlugin, layerProcesses)),
+            Layer.provide(Layer.mergeAll(layerAgentPlugin, layerCountedProcesses)),
             Layer.provide(hostOf(vm.dir)),
             Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
             Layer.provide(Layer.succeedContext(context)),

@@ -1,58 +1,69 @@
-/**
- * Typed lookups from Durable Object namespaces to the plain RPC interfaces in
- * `Rpc.ts`.
- *
- * Alchemy types a stub as the object's own method shape, which carries the
- * callee-side `RuntimeContext` requirement of storage calls. Callers never
- * need that service (a stub call is a native RPC promise), so `RpcOf` drops
- * the requirement; the `_check*` functions below prove at compile time that
- * each Durable Object still implements its interface.
- */
+/** `Sessions` and `Tenants` over Durable Object namespaces. */
 import type * as Cloudflare from "@alchemy.run/cloudflare";
-import { type SessionKey, tenantKey } from "@sortie/core";
-import type { RuntimeContext } from "alchemy/RuntimeContext";
-import type * as Effect from "effect/Effect";
-import type { SessionRpc, TenantRpc } from "./Rpc.ts";
-import type TenantDO from "./TenantDO.ts";
-import type { TenantLookup } from "./Tokens.ts";
+import { DurableStore, tenantKey } from "@sortie/core";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { type CallError, MalformedCall, type ObjectError, ObjectUnreachable, Sessions, type SessionRpc, Tenants, type TenantRpc } from "./Rpc.ts";
 
-/** A Durable Object's method shape as seen through a stub. */
-export type RpcOf<Shape> = {
-  readonly [K in keyof Shape]: Shape[K] extends (...args: infer A) => Effect.Effect<infer R, infer E, infer _>
-    ? (...args: A) => Effect.Effect<R, E>
-    : never;
+/** A failure the object did not declare is the transport's, or a bug of the object's. */
+export const toCallError =
+  (object: "session" | "tenant", method: string) =>
+  (error: unknown): CallError =>
+    error instanceof DurableStore.StoreError || error instanceof MalformedCall
+      ? error
+      : new ObjectUnreachable({ object, method });
+
+/** The namespace is `undefined` at plan time: nothing is looked up before a call is made. */
+const caller =
+  <Stub>(object: "session" | "tenant", stub: () => Stub) =>
+  <A>(method: string, use: (stub: Stub) => Effect.Effect<A, ObjectError>): Effect.Effect<A, CallError> =>
+    Effect.suspend(() => use(stub())).pipe(Effect.mapError(toCallError(object, method)));
+
+export const sessionCalls = (stub: () => SessionRpc<ObjectError>): SessionRpc => {
+  const call = caller("session", stub);
+  return {
+    start: (event, origin) => call("start", (s) => s.start(event, origin)),
+    prompt: (event, credentials) => call("prompt", (s) => s.prompt(event, credentials)),
+    stop: (event) => call("stop", (s) => s.stop(event)),
+    resume: () => call("resume", (s) => s.resume()),
+    status: () => call("status", (s) => s.status()),
+    events: (after, limit) => call("events", (s) => s.events(after, limit)),
+    authorize: (token) => call("authorize", (s) => s.authorize(token)),
+    audit: (calls) => call("audit", (s) => s.audit(calls)),
+    sweep: () => call("sweep", (s) => s.sweep()),
+  };
 };
 
-/**
- * Resolved lazily, per method call: namespaces are `undefined` at plan time
- * (construction phases run during `alchemy plan` too), so `getByName` must
- * not be called until a method is actually invoked at runtime.
- */
-const stub = <Shape>(namespace: Cloudflare.DurableObject<Shape>, name: string): RpcOf<Shape> =>
-  new Proxy({} as RpcOf<Shape>, {
-    get: (_target, method) => {
-      if (typeof method !== "string" || method === "then") return undefined;
-      return (...args: ReadonlyArray<unknown>) =>
-        (namespace.getByName(name) as unknown as Record<string, (...a: ReadonlyArray<unknown>) => unknown>)[method]!(
-          ...args,
-        );
-    },
+export const tenantCalls = (stub: () => TenantRpc<ObjectError>): TenantRpc => {
+  const call = caller("tenant", stub);
+  return {
+    kvGet: (name) => call("kvGet", (t) => t.kvGet(name)),
+    kvList: (prefix, after, limit) => call("kvList", (t) => t.kvList(prefix, after, limit)),
+    kvWrite: (writes) => call("kvWrite", (t) => t.kvWrite(writes)),
+    kvSwap: (name, current, next) => call("kvSwap", (t) => t.kvSwap(name, current, next)),
+    getInstall: () => call("getInstall", (t) => t.getInstall()),
+    saveInstall: (install) => call("saveInstall", (t) => t.saveInstall(install)),
+    saveInstallGrant: (grant) => call("saveInstallGrant", (t) => t.saveInstallGrant(grant)),
+    setWorkspaceModelKey: (key) => call("setWorkspaceModelKey", (t) => t.setWorkspaceModelKey(key)),
+    setUserModelKey: (userId, key) => call("setUserModelKey", (t) => t.setUserModelKey(userId, key)),
+    resolveModelKey: (userId) => call("resolveModelKey", (t) => t.resolveModelKey(userId)),
+    getGitHub: (userId) => call("getGitHub", (t) => t.getGitHub(userId)),
+    saveGitHub: (userId, link) => call("saveGitHub", (t) => t.saveGitHub(userId, link)),
+    saveGitHubGrant: (userId, grant) => call("saveGitHubGrant", (t) => t.saveGitHubGrant(userId, grant)),
+    clearGitHub: (userId) => call("clearGitHub", (t) => t.clearGitHub(userId)),
+    beginRefresh: (subject, ttlMs) => call("beginRefresh", (t) => t.beginRefresh(subject, ttlMs)),
+    endRefresh: (subject) => call("endRefresh", (t) => t.endRefresh(subject)),
+    status: () => call("status", (t) => t.status()),
+    userStatus: (userId) => call("userStatus", (t) => t.userStatus(userId)),
+  };
+};
+
+type Namespace<Shape> = Pick<Cloudflare.DurableObject<Shape>, "getByName">;
+
+export const layerSessionStubs = (namespace: Namespace<SessionRpc<ObjectError>>): Layer.Layer<Sessions> =>
+  Layer.succeed(Sessions, { get: (key) => sessionCalls(() => namespace.getByName(key)) });
+
+export const layerTenantStubs = (namespace: Namespace<TenantRpc<ObjectError>>): Layer.Layer<Tenants> =>
+  Layer.succeed(Tenants, {
+    get: (source, tenantId) => tenantCalls(() => namespace.getByName(tenantKey(source, tenantId))),
   });
-
-export const _checkTenant = (shape: RpcOf<TenantDO>): TenantRpc => shape;
-
-export const tenantLookup =
-  (namespace: Cloudflare.DurableObject<TenantDO>): TenantLookup =>
-  (source, tenantId) =>
-    stub(namespace, tenantKey(source, tenantId));
-
-/** Generic so `SessionDO.ts` can use it without importing itself. */
-export const sessionLookup =
-  <Shape extends SessionRpcLike>(namespace: Cloudflare.DurableObject<Shape>) =>
-  (key: SessionKey): SessionRpc =>
-    // The object implements `SessionRpc` (`EngineRpc.ts`); its type is circular here.
-    stub(namespace, key) as SessionRpc;
-
-type SessionRpcLike = {
-  readonly [K in keyof SessionRpc]: (...args: Parameters<SessionRpc[K]>) => Effect.Effect<unknown, unknown, RuntimeContext>;
-};

@@ -29,6 +29,7 @@ interface State {
   readonly createFailures: ReadonlyArray<CreateSandboxError>;
   readonly startFailures: ReadonlyArray<StartRunnerError>;
   readonly terminateFailures: ReadonlyArray<SandboxRejected | SandboxUnavailable>;
+  readonly ignoredTerminates: number;
   readonly lostCreates: ReadonlyArray<SandboxUnavailable>;
   readonly initialState: SandboxState;
 }
@@ -46,6 +47,8 @@ export class TestSandboxes extends Context.Service<
     readonly loseCreates: (...errors: ReadonlyArray<SandboxUnavailable>) => Effect.Effect<void>;
     readonly failStarts: (...errors: ReadonlyArray<StartRunnerError>) => Effect.Effect<void>;
     readonly failTerminates: (...errors: ReadonlyArray<SandboxRejected | SandboxUnavailable>) => Effect.Effect<void>;
+    /** The next terminates are accepted but delete nothing. */
+    readonly ignoreTerminates: (count: number) => Effect.Effect<void>;
     readonly completeDeletions: Effect.Effect<void>;
     readonly started: Effect.Effect<State["started"]>;
     readonly terminated: Effect.Effect<ReadonlyArray<SandboxId>>;
@@ -78,6 +81,7 @@ export const layerSandboxProviderTest: Layer.Layer<SandboxProvider | TestSandbox
       createFailures: [],
       startFailures: [],
       terminateFailures: [],
+      ignoredTerminates: 0,
       lostCreates: [],
       initialState: "ready",
     });
@@ -153,13 +157,15 @@ export const layerSandboxProviderTest: Layer.Layer<SandboxProvider | TestSandbox
           return yield* Ref.modify(state, (current): readonly [SandboxDeletion, State] => {
             const operationId = `del_${sandboxId}`;
             if (!current.sandboxes.has(sandboxId)) return [{ sandboxId, operationId: null }, current];
+            const ignored = current.ignoredTerminates > 0;
             const sandboxes = new Map(current.sandboxes);
-            sandboxes.delete(sandboxId);
+            if (!ignored) sandboxes.delete(sandboxId);
             return [
               { sandboxId, operationId },
               {
                 ...current,
                 sandboxes,
+                ignoredTerminates: ignored ? current.ignoredTerminates - 1 : 0,
                 deletions: new Map(current.deletions).set(operationId, "pending"),
                 terminated: [...current.terminated, sandboxId],
               },
@@ -193,6 +199,7 @@ export const layerSandboxProviderTest: Layer.Layer<SandboxProvider | TestSandbox
           Ref.update(state, (current) => ({ ...current, startFailures: [...current.startFailures, ...errors] })),
         failTerminates: (...errors) =>
           Ref.update(state, (current) => ({ ...current, terminateFailures: [...current.terminateFailures, ...errors] })),
+        ignoreTerminates: (count) => Ref.update(state, (current) => ({ ...current, ignoredTerminates: count })),
         completeDeletions: Ref.update(state, (current) => ({
           ...current,
           deletions: new Map(Array.from(current.deletions.keys(), (id) => [id, "completed" as const])),

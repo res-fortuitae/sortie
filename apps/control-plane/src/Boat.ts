@@ -37,10 +37,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { bindKeyExpiry } from "./BoatKey.ts";
 
 /** Labels of a session sandbox; alchemy adds `alchemy.stack`, `.stage` and `.id`. */
-export const LABEL_ENV = "sortie.env";
-export const LABEL_SESSION = "sortie.session";
+const LABEL_ENV = "sortie.env";
+const LABEL_SESSION = "sortie.session";
 
 export interface BoatPort {
   readonly url: string;
@@ -163,7 +164,7 @@ const toRunnerError = (sandboxId: string) => (error: BoatFailure): StartRunnerEr
   }
 };
 
-export const toDeletionStatus = (operation: BoatApi.DeletionOperation): DeletionStatus =>
+const toDeletionStatus = (operation: BoatApi.DeletionOperation): DeletionStatus =>
   operation.status === "completed" ? "completed" : operation.status === "blocked" ? "blocked" : "pending";
 
 /** Started at most once: a second attempt while the first boots must not fight over the port. */
@@ -180,7 +181,7 @@ export interface BoatProviderOptions {
   readonly boatEnvironment: Option.Option<string>;
 }
 
-export const makeBoatProvider = ({ calls, environments, boatEnvironment }: BoatProviderOptions) =>
+const makeBoatProvider = ({ calls, environments, boatEnvironment }: BoatProviderOptions) =>
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
 
@@ -306,6 +307,8 @@ const KEY_ACTIONS = [
   "snapshot.write",
 ] as const;
 
+const KEY_ID = "BoatSandboxesKey";
+
 export const SandboxBindings = AlchemyBoat.CreateSandboxHttp;
 
 /** This stack and stage, whichever host (Worker or object) created it. */
@@ -318,7 +321,8 @@ export const bindBoatCalls = (environments: ReadonlyArray<EnvironmentSpec>) =>
     const clients = new Map<string, AlchemyBoat.SandboxesClient>();
     for (const spec of environments) clients.set(spec.id, yield* AlchemyBoat.CreateSandbox(yield* spec.snapshot));
     // The same key as `CreateSandbox`'s: only it may delete what it created.
-    const auth = yield* bindBoat("BoatSandboxesKey", "BOAT_SANDBOXES_KEY", { actions: [...KEY_ACTIONS] });
+    const auth = yield* bindBoat(KEY_ID, "BOAT_SANDBOXES_KEY", { actions: [...KEY_ACTIONS] });
+    const keyExpiresAt = yield* bindKeyExpiry(KEY_ID, { actions: [...KEY_ACTIONS] });
     const owner = yield* bindOwnerLabels;
     const runtime = <A, E>(effect: Effect.Effect<A, E, RuntimeContext>): Effect.Effect<A, E> =>
       Effect.provide(effect, RuntimeContext.phantom);
@@ -357,7 +361,7 @@ export const bindBoatCalls = (environments: ReadonlyArray<EnvironmentSpec>) =>
         ),
       ownLabels: runtime(owner).pipe(Effect.map(stageLabels)),
     };
-    return calls;
+    return { calls, keyExpiresAt };
   });
 
 export const layerBoatProvider = (

@@ -3,7 +3,6 @@
  * (`layerHttpApi`), never as webhooks.
  */
 import {
-  type HttpSettings,
   type Ids,
   type Integration,
   IntegrationError,
@@ -13,6 +12,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as HttpClient from "effect/http/HttpClient";
+import type { HttpSettings } from "./Config.ts";
 import { makeDeliver } from "./Callback.ts";
 import { SOURCE } from "./Handlers.ts";
 

@@ -361,6 +361,31 @@ describe("push or rescue before delete", () => {
       }),
     ));
 
+  test("a later turn that leaves nothing on the VM releases work at risk", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        yield* session.start();
+        yield* session.running;
+        yield* session.runner(rejected, { _tag: "RescueFailed", message: "500" }, turn());
+        yield* session.say("drop it");
+        yield* session.runner({ _tag: "NothingToPush", clean: false });
+        expect((yield* session.record).work).toBe("at_risk");
+        yield* session.runner({ _tag: "NothingToPush", clean: true }, turn({ text: "Dropped." }));
+        expect(yield* session.handoff).toMatchObject({ outcome: "completed", error: null });
+        expect((yield* (yield* TestSandboxes).live).length).toBe(0);
+      }),
+    ));
+
+  test("but not while a rescue is still awaited", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        yield* session.start();
+        yield* session.running;
+        yield* session.runner(rejected, { _tag: "NothingToPush", clean: true });
+        expect((yield* session.record).work).toBe("pending");
+      }),
+    ));
+
   test("a late rescue ends the wait", () =>
     both((session) =>
       Effect.gen(function* () {
@@ -1058,6 +1083,54 @@ describe("integrations and pull requests never hold up the runner", () => {
         yield* session.pass(3600_000);
         expect(yield* world.delivered).toEqual([]);
         expect((yield* session.tags).at(-1)).toBe("Completed");
+      }),
+    ));
+
+  test("a rate limit on the pull request is waited out, and spends no attempts", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        const world = yield* World;
+        const wait = 3600_000;
+        const limited = new PullRequestFailed({ message: "rate limit", retryable: true, retryAfterMs: wait });
+        yield* world.failPulls(...Array.from({ length: Timing.maxPullAttempts + 2 }, () => limited));
+        yield* session.start();
+        yield* session.running;
+        yield* session.runner(pushed(), turn());
+        // The answer does not wait for it.
+        expect((yield* session.record).status).toBe("completed");
+        expect((yield* session.record).pull).toMatchObject({ state: "due", attempts: 0 });
+        yield* session.pass(wait - 60_000);
+        expect(yield* world.pulls).toBe(1);
+        yield* session.pass(wait * (Timing.maxPullAttempts + 2));
+        expect((yield* session.record).pullRequest?.number).toBe(1);
+        expect(yield* session.tags).not.toContain("Warning");
+      }),
+    ));
+
+  test("a rate limit that outlasts the session is given up and reported", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        const world = yield* World;
+        yield* world.failPulls(new PullRequestFailed({ message: "rate limit", retryable: true, retryAfterMs: Timing.retentionMs }));
+        yield* session.start();
+        yield* session.running;
+        yield* session.runner(pushed(), turn());
+        expect((yield* session.record).pull.state).toBe("gave_up");
+        expect(yield* session.tags).toContain("Warning");
+      }),
+    ));
+
+  test("a short rate limit does not retry faster than the backoff", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        const world = yield* World;
+        yield* world.failPulls(new PullRequestFailed({ message: "rate limit", retryable: true, retryAfterMs: 0 }));
+        yield* session.start();
+        yield* session.running;
+        yield* session.runner(pushed(), turn());
+        expect(yield* world.pulls).toBe(1);
+        yield* session.pass(Timing.pullBackoffMs[0]);
+        expect((yield* session.record).pullRequest?.number).toBe(1);
       }),
     ));
 

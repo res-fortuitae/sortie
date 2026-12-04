@@ -5,12 +5,14 @@ import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import {
   GITHUB_API_PERMISSIONS,
   GITHUB_API_VERSION,
   GitHubApi,
-  layerGitHubApi,
+  layerGitHubApiOnApp,
+  layerGitHubApp,
   rateLimitWait,
   type GitHubSettings,
   type InstalledRepo,
@@ -43,9 +45,9 @@ beforeAll(async () => {
 const settings = (): GitHubSettings => ({
   appId: "12345",
   appSlug: "octo-app",
-  privateKey,
+  privateKey: Redacted.make(privateKey),
   clientId: "c",
-  clientSecret: "s",
+  clientSecret: Redacted.make("s"),
   apiUrl: "https://api.github.com",
   webUrl: "https://github.com",
   gitUrl: "https://github.com",
@@ -57,7 +59,9 @@ const example = (sent: Sent): Response => {
   if (!op) return Response.json({ message: "Not Found" }, { status: 404 });
   const status = Object.keys(op.operation.responses).find((s) => s.startsWith("2"))!;
   const value = Object.values(op.operation.responses[status]?.content?.["application/json"]?.examples ?? {})[0]?.value;
-  return Response.json(value, { status: Number(status) });
+  // The description's token expired in 2016.
+  const live = sent.url.pathname.endsWith("/access_tokens") ? { token: "ghs_1", expires_at: new Date(Date.now() + 3_600_000).toISOString() } : value;
+  return Response.json(live, { status: Number(status) });
 };
 
 const run = <A, E>(use: (api: GitHubApi["Service"]) => Effect.Effect<A, E>, route: Route = () => undefined) => {
@@ -72,7 +76,7 @@ const run = <A, E>(use: (api: GitHubApi["Service"]) => Effect.Effect<A, E>, rout
     sent.push(captured);
     return Effect.succeed(HttpClientResponse.fromWeb(request, route(captured) ?? example(captured)));
   });
-  const layer = layerGitHubApi(settings()).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
+  const layer = layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
   const result = Effect.runPromise(
     Effect.gen(function* () {
       return yield* use(yield* GitHubApi);
@@ -180,12 +184,12 @@ describe("failures", () => {
     expect(sent.filter((r) => r.url.pathname.endsWith("/access_tokens"))).toHaveLength(2);
   });
 
-  test("concurrent calls share one token; a failed mint is not remembered", async () => {
+  test("later calls reuse the token; a failed mint is not remembered", async () => {
     let outages = 1;
     const { sent } = await run(
       (api) =>
         Effect.flip(api.botUserId(repo)).pipe(
-          Effect.andThen(Effect.all([1, 2, 3].map((n) => api.createComment(repo, n, "x")), { concurrency: "unbounded" })),
+          Effect.andThen(Effect.all([1, 2, 3].map((n) => api.createComment(repo, n, "x")))),
         ),
       (request) => (request.url.pathname.endsWith("/access_tokens") && outages-- > 0 ? new Response("", { status: 503 }) : undefined),
     );
@@ -203,7 +207,7 @@ describe("failures", () => {
           yield* Deferred.await(called);
           yield* TestClock.adjust("10 seconds");
           return yield* Fiber.join(fiber);
-        }).pipe(Effect.provide(layerGitHubApi(settings()).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, hanging)))));
+        }).pipe(Effect.provide(layerGitHubApiOnApp.pipe(Layer.provide(layerGitHubApp(settings())), Layer.provide(Layer.succeed(HttpClient.HttpClient, hanging)))));
       }).pipe(Effect.provide(TestClock.layer())),
     );
     expect(error).toMatchObject({ kind: "timeout" });

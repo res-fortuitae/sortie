@@ -11,6 +11,7 @@
  * `Linear.ts` fetches them with `ISSUE_LABELS_QUERY`.
  */
 import { Crypto, InvalidWebhook } from "@sortie/core";
+import { clampEvent } from "@sortie/core/EventLimits";
 import type { InboundEvent, InboundRequest, Requester, SessionRef, SessionStarted } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -44,7 +45,7 @@ export const LinearIssue = Schema.Struct({
 export type LinearIssue = typeof LinearIssue.Type;
 
 /** `CommentChildWebhookPayload`. */
-export const LinearComment = Schema.Struct({
+const LinearComment = Schema.Struct({
   id: opt(Schema.String),
   body: opt(Schema.String),
   userId: opt(Schema.String),
@@ -76,6 +77,7 @@ export const AgentActivity = Schema.Struct({
   signal: opt(Schema.String),
   userId: opt(Schema.String),
   user: opt(LinearUser),
+  createdAt: opt(Schema.String),
 });
 
 /** `AgentSessionEventWebhookPayload`. */
@@ -125,8 +127,8 @@ const WORD = /^([A-Za-z][\w-]*)[,:]?(?=\s|$)\s*/;
 export interface Directive {
   /** The first word after the mention, as an agent name. */
   readonly agent: Option.Option<string>;
-  /** Everything after the mention. */
-  readonly text: string;
+  /** That word as written. */
+  readonly word: string;
   /** Everything after the agent. */
   readonly rest: string;
 }
@@ -140,7 +142,7 @@ export const parseDirective = (comment: string): Option.Option<Directive> => {
   const word = WORD.exec(text);
   return Option.some({
     agent: Option.map(Option.fromNullishOr(word?.[1]), (name) => name.toLowerCase()),
-    text,
+    word: word?.[0].trim() ?? "",
     rest: word === null ? text : text.slice(word[0].length),
   });
 };
@@ -151,6 +153,17 @@ const LABEL = /^agent:\s*(\S+)$/i;
 export const labelAgents = (labels: ReadonlyArray<string>): ReadonlyArray<string> => [
   ...new Set(labels.flatMap((label) => LABEL.exec(label.trim())?.[1]?.toLowerCase() ?? [])),
 ];
+
+/** Ends a context block's title line, whatever the title holds. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** Epoch ms of the first that is a date. */
+const timeOf = (...dates: ReadonlyArray<string | null | undefined>): number | undefined =>
+  dates.map((date) => Date.parse(date ?? "")).find((ms) => !Number.isNaN(ms));
+
+/** When the person did it; a redelivery says the same. */
+const askedAt = (event: AgentSessionEvent) =>
+  timeOf(event.agentActivity?.createdAt, event.createdAt) ?? Math.floor(event.webhookTimestamp);
 
 /** The instruction of a delegation: it carries no text of its own. */
 const delegated = (issue: LinearIssue | undefined): string => {
@@ -169,13 +182,17 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
   const directive = parseDirective(own);
   const agent = Option.flatMap(directive, (value) => value.agent);
   const asked = Option.match(directive, { onNone: () => own, onSome: (value) => value.rest });
-  const context = event.promptContext ?? issue?.description ?? "";
+  // Anyone who can file an issue writes its title: data, like its description.
+  const title = oneLine(issue?.title ?? "");
+  const described = event.promptContext ?? issue?.description ?? "";
+  const context = [...(title === "" || described.includes(title) ? [] : [`Issue title: ${title}`]), ...(described === "" ? [] : [described])].join("\n\n");
   return {
     _tag: "SessionStarted",
     ...ref,
     requester: toRequester(session.creator),
     task: {
-      title: issue?.title || "Linear agent session",
+      title: issue?.identifier ? `Linear issue ${issue.identifier}` : "Linear agent session",
+      ...(title === "" ? {} : { displayTitle: title }),
       body: asked === "" ? delegated(issue) : asked,
       ...(context === "" ? {} : { context }),
       ...(issue?.url ? { url: issue.url } : {}),
@@ -185,8 +202,10 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
     meta: {
       ...(issueId ? { issueId } : {}),
       // What `enrich` needs if a label names the agent instead.
-      ...(Option.isSome(directive) && directive.value.text !== "" ? { directive: directive.value.text } : {}),
+      ...(Option.isSome(directive) && directive.value.word !== "" ? { word: directive.value.word } : {}),
+      ...(Option.isSome(agent) && asked === "" ? { wordOnly: "true" } : {}),
     },
+    at: askedAt(event),
   };
 };
 
@@ -200,7 +219,11 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
   if (event.action === "prompted") {
     const activity = event.agentActivity ?? undefined;
     const author = activity?.user ? toRequester(activity.user) : { id: activity?.userId ?? UNKNOWN_USER };
-    if (activity?.signal === "stop") return [{ _tag: "StopRequested", ...ref, author }];
+    if (activity?.signal === "stop") {
+      return [
+        { _tag: "StopRequested", ...ref, author, ...(activity.id ? { messageId: activity.id } : {}), at: askedAt(event) },
+      ];
+    }
     // Our own activity, echoed.
     if (author.id === event.appUserId) return [];
     return [
@@ -210,6 +233,7 @@ export const toEvents = (event: AgentSessionEvent): ReadonlyArray<InboundEvent> 
         author,
         body: activity?.content?.body ?? "",
         ...(activity?.id ? { messageId: activity.id } : {}),
+        at: askedAt(event),
       },
     ];
   }
@@ -240,5 +264,5 @@ export const decodeWebhook = (
     const event = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AgentSessionEvent))(request.body).pipe(
       Effect.mapError((e) => malformed(`malformed AgentSessionEvent: ${e.message}`)),
     );
-    return toEvents(event);
+    return toEvents(event).map(clampEvent);
   });

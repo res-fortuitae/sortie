@@ -1,6 +1,9 @@
 export * from "./Agent.ts";
+export * from "./Completed.ts";
+export * from "./ConfigParts.ts";
 export * as Crypto from "./Crypto.ts";
 export * from "./Domain.ts";
+export * from "./EventLimits.ts";
 export * from "./Handoff.ts";
 export * from "./Integration.ts";
 export * as PktLine from "./PktLine.ts";

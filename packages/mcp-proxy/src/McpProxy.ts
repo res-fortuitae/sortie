@@ -76,7 +76,7 @@ export interface McpRoute {
   readonly server: McpServerName;
 }
 
-export const parseMcpRoute = (pathname: string): Option.Option<McpRoute> => {
+const parseMcpRoute = (pathname: string): Option.Option<McpRoute> => {
   const [, key, name] = ROUTE.exec(pathname) ?? [];
   return Option.all({ sessionKey: decodeSessionKey(key), server: decodeServer(name) });
 };

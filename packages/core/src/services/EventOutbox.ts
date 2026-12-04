@@ -81,7 +81,7 @@ const settle = (state: OutboxState, seq: number, lost: string | null): OutboxSta
 });
 
 /** Pure: what a failed delivery of `event` (the head) does to the outbox. */
-export const onDeliveryFailure = (
+const onDeliveryFailure = (
   state: OutboxState,
   event: SessionEvent,
   failure: DeliveryFailure,
@@ -124,7 +124,7 @@ export class EventOutbox extends Context.Service<
   }
 >()("@sortie/core/EventOutbox") {}
 
-export const makeEventOutbox = (store: DurableStore): Effect.Effect<EventOutbox["Service"]> =>
+const makeEventOutbox = (store: DurableStore): Effect.Effect<EventOutbox["Service"]> =>
   Effect.gen(function* () {
     const lock = yield* Semaphore.make(1);
     const read = store.get(STATE).pipe(Effect.map(Option.getOrElse(() => EMPTY)));

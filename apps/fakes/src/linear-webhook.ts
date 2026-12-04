@@ -11,9 +11,16 @@
  * Linear's webhook issue payload has no labels; the fake GraphQL server serves
  * them (`FakeLinearState.issueLabels`).
  */
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import type * as HttpClient from "effect/http/HttpClient";
+import type * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { Crypto } from "@sortie/core";
-import { randomId } from "./http.ts";
+import { randomId, randomUuid } from "./http.ts";
+import { postSigned, sendWith, type SignedWebhook } from "./send.ts";
+
+export type { SignedWebhook } from "./send.ts";
 
 export type WebhookAction = "created" | "prompted" | "stop";
 
@@ -94,8 +101,14 @@ export interface AgentSessionEventPayload {
 
 const escapeXml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export const buildAgentSessionEvent = (options: AgentSessionEventOptions): AgentSessionEventPayload => {
-  const now = options.now ?? Date.now();
+/** What differs between two deliveries of the same event. */
+interface Delivery {
+  readonly now: number;
+  readonly webhookId: string;
+  readonly activityId: string;
+}
+
+const payloadOf = (options: AgentSessionEventOptions, { now, webhookId, activityId }: Delivery): AgentSessionEventPayload => {
   const createdAt = new Date(now).toISOString();
   const team = options.team ?? "ENG";
   const identifier = options.identifier ?? `${team}-1`;
@@ -113,7 +126,7 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
     organizationId: options.organizationId,
     appUserId,
     oauthClientId: options.oauthClientId ?? "fake-linear-client",
-    webhookId: randomId("webhook_", 8),
+    webhookId,
     webhookTimestamp: now,
     createdAt,
     agentSession: {
@@ -157,7 +170,7 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
   return {
     ...base,
     agentActivity: {
-      id: randomId("activity_", 8),
+      id: activityId,
       agentSessionId: options.sessionId,
       content: { type: "prompt", body },
       ...(options.action === "stop" ? { signal: "stop" as const } : {}),
@@ -169,36 +182,43 @@ export const buildAgentSessionEvent = (options: AgentSessionEventOptions): Agent
   };
 };
 
-export const signLinearWebhook = (secret: string, rawBody: string): Promise<string> =>
-  Effect.runPromise(Crypto.hmacSha256Hex(secret, rawBody));
+export const makeAgentSessionEvent = (options: AgentSessionEventOptions): Effect.Effect<AgentSessionEventPayload> =>
+  Effect.gen(function* () {
+    return payloadOf(options, {
+      now: options.now ?? (yield* Clock.currentTimeMillis),
+      webhookId: yield* randomId("webhook_", 8),
+      activityId: yield* randomId("activity_", 8),
+    });
+  });
 
-export interface SignedWebhook {
-  readonly body: string;
-  readonly headers: Record<string, string>;
-}
+export const signAgentSessionEvent = (secret: string, options: AgentSessionEventOptions): Effect.Effect<SignedWebhook> =>
+  Effect.gen(function* () {
+    const body = JSON.stringify(yield* makeAgentSessionEvent(options));
+    return {
+      body,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "linear-signature": yield* Crypto.hmacSha256Hex(secret, body),
+        "linear-delivery": yield* randomUuid,
+        "linear-event": "AgentSessionEvent",
+        "user-agent": "Linear-Webhook",
+      },
+    };
+  });
 
-export const signedAgentSessionEvent = async (
-  secret: string,
-  options: AgentSessionEventOptions,
-): Promise<SignedWebhook> => {
-  const body = JSON.stringify(buildAgentSessionEvent(options));
-  return {
-    body,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "linear-signature": await signLinearWebhook(secret, body),
-      "linear-delivery": crypto.randomUUID(),
-      "linear-event": "AgentSessionEvent",
-      "user-agent": "Linear-Webhook",
-    },
-  };
-};
-
-export const sendLinearWebhook = async (
+export const deliverLinearWebhook = (
   url: string,
   secret: string,
   options: AgentSessionEventOptions,
-): Promise<Response> => {
-  const signed = await signedAgentSessionEvent(secret, options);
-  return fetch(url, { method: "POST", headers: signed.headers, body: signed.body });
-};
+): Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError, HttpClient.HttpClient> =>
+  Effect.flatMap(signAgentSessionEvent(secret, options), (signed) => postSigned(url, signed));
+
+// For code that is not an effect.
+export const buildAgentSessionEvent = (options: AgentSessionEventOptions): AgentSessionEventPayload =>
+  Effect.runSync(makeAgentSessionEvent(options));
+export const signLinearWebhook = (secret: string, rawBody: string): Promise<string> =>
+  Effect.runPromise(Crypto.hmacSha256Hex(secret, rawBody));
+export const signedAgentSessionEvent = (secret: string, options: AgentSessionEventOptions): Promise<SignedWebhook> =>
+  Effect.runPromise(signAgentSessionEvent(secret, options));
+export const sendLinearWebhook = (url: string, secret: string, options: AgentSessionEventOptions): Promise<Response> =>
+  sendWith(signAgentSessionEvent(secret, options), url);

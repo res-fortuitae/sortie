@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseCommand, plainText, split, toMrkdwn } from "../src/index.ts";
+import { parseCommand, plainText, split, toMrkdwn, USAGE } from "../src/index.ts";
 
 const known = ["coder", "reviewer"];
 
@@ -23,7 +23,7 @@ describe("command grammar", () => {
   });
   test("unknown agent names the known ones", () => {
     const command = parseCommand("codr fix it", known);
-    expect(command).toEqual({ _tag: "Invalid", message: "No agent named `codr`. Agents: `coder`, `reviewer`." });
+    expect(command).toEqual({ _tag: "Invalid", message: `No agent named \`codr\`. Agents: \`coder\`, \`reviewer\`. ${USAGE}` });
   });
   test("missing parts", () => {
     expect(parseCommand("", known)._tag).toBe("Invalid");

@@ -22,7 +22,6 @@ import {
   AgentRegistry,
   CredentialVault,
   Crypto,
-  type HttpSettings,
   IdempotencyStore,
   Ids,
   McpServerRegistry,
@@ -44,6 +43,7 @@ import type * as HttpRouter from "effect/http/HttpRouter";
 import type * as Path from "effect/Path";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
+import type { HttpSettings } from "./Config.ts";
 import { layerAuthorization, layerRequestValidation, storeUnavailable } from "./Authorization.ts";
 import { encodeCallback } from "./Callback.ts";
 import { SessionGateway } from "./Gateway.ts";
@@ -52,7 +52,7 @@ import { checkOutboundUrl } from "./OutboundUrl.ts";
 export const SOURCE = "http";
 /** Every key speaks for the one owner, so rotating keys never moves a session. */
 export const TENANT = "owner";
-export const DEFAULT_EVENT_LIMIT = 100;
+const DEFAULT_EVENT_LIMIT = 100;
 
 /** What a request is answered for besides the signing keys. */
 export interface HttpApiSettings extends HttpSettings {
@@ -218,7 +218,7 @@ const makeChecks = Effect.gen(function* () {
   };
 });
 
-export const layerSessionHandlers = HttpApiBuilder.group(
+const layerSessionHandlers = HttpApiBuilder.group(
   SortieApi,
   "sessions",
   Effect.fnUntraced(function* (handlers) {
@@ -248,7 +248,6 @@ export const layerSessionHandlers = HttpApiBuilder.group(
             // Refused: there is no session to end. `Unavailable` may still have started one.
             Effect.tapErrorTag("unknown_agent", () => forget),
             Effect.tapErrorTag("repository_not_allowed", () => forget),
-            Effect.tapErrorTag("concurrency_limit", () => forget),
           );
         return { sessionId, status, agent: bundle.spec.name, url: `/v1/sessions/${sessionId}` };
       });
@@ -326,7 +325,7 @@ export const layerSessionHandlers = HttpApiBuilder.group(
   }),
 );
 
-export const layerAgentHandlers = HttpApiBuilder.group(
+const layerAgentHandlers = HttpApiBuilder.group(
   SortieApi,
   "agents",
   Effect.fnUntraced(function* (handlers) {

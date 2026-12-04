@@ -4,7 +4,6 @@
  * Nothing is retried here: a repeated call must be signed again, so retry the
  * returned effect (create and message are idempotent by their keys).
  */
-import type { HttpKey } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -17,7 +16,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import { Authorization, type CreateSession, type SendMessage, SessionId, SortieApi } from "./Api.ts";
-import { sign, targetOf } from "./Signature.ts";
+import { type HttpKey, IDEMPOTENCY_HEADER, sign, targetOf } from "./Signature.ts";
 
 export const REQUEST_TIMEOUT = Duration.seconds(30);
 
@@ -39,7 +38,13 @@ const layerAuthorization = ({ baseUrl, key }: SortieClientOptions) =>
       const url = HttpClientRequest.toUrl(absolute);
       if (Option.isNone(url)) return yield* Effect.fail(invalidRequest(absolute, "invalid sortie base URL"));
       const body = absolute.body._tag === "Uint8Array" ? new TextDecoder().decode(absolute.body.body) : "";
-      const headers = yield* sign(key, { method: absolute.method, target: targetOf(url.value), body });
+      const idempotencyKey = absolute.headers[IDEMPOTENCY_HEADER];
+      const headers = yield* sign(key, {
+        method: absolute.method,
+        target: targetOf(url.value),
+        body,
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      });
       return yield* next(HttpClientRequest.setHeaders(absolute, headers));
     }),
   );

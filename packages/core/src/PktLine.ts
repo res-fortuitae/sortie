@@ -16,7 +16,7 @@ export const ZERO_SHA = "0000000000000000000000000000000000000000";
 export const FLUSH = "0000";
 
 /** Largest pkt-line git accepts (`LARGE_PACKET_MAX`), header included. */
-export const LARGE_PACKET_MAX = 65520;
+const LARGE_PACKET_MAX = 65520;
 
 export interface RefUpdate {
   readonly oldSha: string;
@@ -108,7 +108,7 @@ const concat = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {
 };
 
 /** Encode one pkt-line around at most {@link LARGE_PACKET_MAX} - 4 raw bytes. */
-export const pktLineBytes = (data: Uint8Array): Uint8Array => {
+const pktLineBytes = (data: Uint8Array): Uint8Array => {
   const length = data.length + 4;
   return concat([encoder.encode(length.toString(16).padStart(4, "0")), data]);
 };

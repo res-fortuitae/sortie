@@ -35,6 +35,8 @@ export interface Trigger {
   };
   /** The same for every delivery of this trigger. */
   readonly messageId?: string;
+  /** Epoch ms, GitHub's clock. */
+  readonly at?: number;
   /** The comment that triggered it; absent for a label. */
   readonly comment?: { readonly id: number; readonly url: string; readonly review: boolean };
   readonly code?: { readonly path: string; readonly diffHunk: string };
@@ -70,7 +72,12 @@ const labelCommand = (label: string | undefined): Command =>
 
 /** Labelled again later, the thread asks again. */
 const labelMessage = (label: string | undefined, at: string | undefined) =>
-  label === undefined || at === undefined ? {} : { messageId: `label:${label}:${at}` };
+  label === undefined || at === undefined ? {} : { messageId: `label:${label}:${at}`, ...timeOf(at) };
+
+const timeOf = (date: string) => {
+  const at = Date.parse(date);
+  return Number.isNaN(at) ? {} : { at };
+};
 
 /** `None`: not delivered through an installation of the App, or from an account that is not a person. */
 export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
@@ -105,6 +112,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         command: parseCommand(comment.body),
         thread: threadOfIssue(issue),
         messageId: `comment:${comment.id}`,
+        ...timeOf(comment.created_at),
         comment: { id: comment.id, url: comment.html_url, review: false },
       });
     }
@@ -117,6 +125,7 @@ export const toTrigger = (webhook: GitHubWebhook): Option.Option<Trigger> => {
         command: parseCommand(comment.body),
         thread: threadOfPull(pull_request),
         messageId: `review-comment:${comment.id}`,
+        ...timeOf(comment.created_at),
         comment: { id: comment.id, url: comment.html_url, review: true },
         code: { path: comment.path, diffHunk: comment.diff_hunk },
       });
@@ -173,7 +182,7 @@ export const reactionTarget = (meta: Meta): ReactionTarget => {
 };
 
 /** One session per issue or pull request. */
-export const sessionRef = (trigger: Trigger) => ({
+const sessionRef = (trigger: Trigger) => ({
   source: SOURCE,
   tenantId: String(trigger.repo.installationId),
   externalSessionId: `${trigger.repo.repositoryId}#${trigger.thread.number}`,
@@ -188,11 +197,11 @@ const commentedCode = (code: NonNullable<Trigger["code"]>): UntrustedText => ({
 });
 
 const start = (trigger: Trigger, run: Extract<Command, { _tag: "Run" }>, head: Head | undefined): SessionStarted => {
-  const { thread, comment, code, repo, messageId } = trigger;
+  const { thread, comment, code, repo } = trigger;
   const own = thread.authorId !== null && String(thread.authorId) === trigger.actor.userId;
   const name = `${thread.kind} ${trigger.fullName}#${thread.number}`;
   // A label carries no text: the issue itself is the instruction when its author set the label.
-  const asked = run.text !== "" ? run.text : comment === undefined && own ? thread.body.trim() : "";
+  const instruction = run.text !== "" ? run.text : comment === undefined && own ? thread.body.trim() : "";
   const context: ReadonlyArray<UntrustedText> = [
     { source: `${thread.kind} title`, author: thread.authorLogin, text: thread.title },
     { source: `${thread.kind} description`, author: thread.authorLogin, text: thread.body },
@@ -204,7 +213,7 @@ const start = (trigger: Trigger, run: Extract<Command, { _tag: "Run" }>, head: H
     requester: requester(trigger),
     task: {
       title: own ? thread.title : name,
-      body: asked !== "" ? asked : `Work on the ${name}. It is described in the context.`,
+      body: instruction !== "" ? instruction : `Work on the ${name}. It is described in the context.`,
       context: renderUntrusted(context),
       url: comment?.url ?? thread.url,
       identifier: `gh-${thread.number}`,
@@ -225,9 +234,15 @@ const start = (trigger: Trigger, run: Extract<Command, { _tag: "Run" }>, head: H
       ...(comment?.review === true ? { review: "true" } : {}),
       ...(thread.commentCount === undefined ? {} : { commentCount: String(thread.commentCount) }),
     },
-    ...(messageId === undefined ? {} : { messageId }),
+    ...asked(trigger),
   };
 };
+
+/** Which message asked, and when. */
+const asked = ({ messageId, at }: Trigger) => ({
+  ...(messageId === undefined ? {} : { messageId }),
+  ...(at === undefined ? {} : { at }),
+});
 
 /** `head`: of the pull request, once known to be in this repository. */
 export const toEvents = (trigger: Trigger, head: Head | undefined): ReadonlyArray<InboundEvent> => {
@@ -236,7 +251,7 @@ export const toEvents = (trigger: Trigger, head: Head | undefined): ReadonlyArra
     case "Run":
       return [start(trigger, command, head)];
     case "Stop":
-      return [{ _tag: "StopRequested", ...sessionRef(trigger), author: requester(trigger) }];
+      return [{ _tag: "StopRequested", ...sessionRef(trigger), author: requester(trigger), ...asked(trigger) }];
     case "Prompt":
       return [
         {
@@ -244,7 +259,7 @@ export const toEvents = (trigger: Trigger, head: Head | undefined): ReadonlyArra
           ...sessionRef(trigger),
           author: requester(trigger),
           body: [command.text, ...(trigger.code === undefined ? [] : [renderUntrusted([commentedCode(trigger.code)])])].join("\n\n"),
-          ...(trigger.messageId === undefined ? {} : { messageId: trigger.messageId }),
+          ...asked(trigger),
         },
       ];
     case "Ignore":

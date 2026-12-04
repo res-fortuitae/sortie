@@ -62,7 +62,7 @@ export const Vm = Schema.Struct({
 });
 export type Vm = typeof Vm.Type;
 
-export const Provision = Schema.Struct({
+const Provision = Schema.Struct({
   startedAt: At,
   attempts: Schema.Int,
   nextAt: At,
@@ -80,7 +80,7 @@ export const Deletion = Schema.Struct({
 });
 export type Deletion = typeof Deletion.Type;
 
-export const Finishing = Schema.Struct({
+const Finishing = Schema.Struct({
   text: Schema.String,
   isError: Schema.Boolean,
   code: Schema.NullOr(SessionErrorCode),
@@ -124,6 +124,8 @@ export const SessionRecord = Schema.Struct({
   /** The agent the next VM runs as. */
   nextAgent: Schema.NullOr(AgentName),
   messageIds: Schema.Array(Schema.String),
+  /** When the newest message was said, in the source app's time; `null`: it does not tell. */
+  askedAt: Schema.NullOr(At),
   /** Prompts given to the runner whose turn has not ended, oldest first. */
   openPrompts: Schema.Array(Schema.String),
   turnStartedAt: Schema.NullOr(At),
@@ -134,6 +136,8 @@ export const SessionRecord = Schema.Struct({
   /** Part of the current rescue failed: what was uploaded is not all of it. */
   rescueFailed: Schema.Boolean,
   riskAnnounced: Schema.Boolean,
+  /** The runner's process ended, and its VM is kept only for the work on it. */
+  runnerDead: Schema.Boolean,
   lingerUntil: Schema.NullOr(At),
   stop: Schema.NullOr(Schema.Struct({ reason: StopReason, requestedAt: At, graceUntil: At })),
 
@@ -156,7 +160,14 @@ export const SessionRecord = Schema.Struct({
   rescue: Schema.NullOr(RescueRef),
   pullRequest: Schema.NullOr(PullRequestRef),
   /** `due`: a push arrived and the pull request is not known yet. */
-  pull: Schema.Struct({ state: Schema.Literals(["idle", "due", "gave_up"]), attempts: Schema.Int, nextAt: At }),
+  pull: Schema.Struct({
+    state: Schema.Literals(["idle", "due", "gave_up"]),
+    /** Those a rate limit answered are not counted. */
+    attempts: Schema.Int,
+    nextAt: At,
+    /** Until then GitHub refuses; nothing waits for that. */
+    limitedUntil: Schema.optionalKey(At),
+  }),
 
   deletions: Schema.Array(Deletion),
   /** Whether every VM so far is verified deleted is `deletions.length === 0`. */

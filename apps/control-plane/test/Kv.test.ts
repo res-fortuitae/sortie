@@ -1,13 +1,14 @@
-import { DurableStore, makeCredentialVault, makeIdempotencyStore, SessionKey } from "@sortie/core";
-import { makeSessionSlots } from "@sortie/session";
+import { DurableStore, makeCredentialVault, makeIdempotencyStore, makeSessionSlots, SessionKey } from "@sortie/core";
 import { describe, expect, test } from "bun:test";
+import { memoryKv } from "@sortie/testing";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { storeOver } from "../src/Kv.ts";
-import { memoryKv } from "./Harness.ts";
+import { type CallError, ObjectUnreachable } from "../src/Rpc.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(TestClock.layer())));
 const COUNT = DurableStore.storeKey("count", Schema.Int);
@@ -42,12 +43,15 @@ describe("a DurableStore over RPC", () => {
       }),
     ));
 
-  test("a failing or malformed object is a StoreError, never a defect", () =>
+  test("a failing or malformed object is a StoreError; a bug stays one", () =>
     run(
       Effect.gen(function* () {
         const kv = yield* memoryKv;
-        const broken = storeOver({ ...kv, kvGet: () => Effect.die(new Error("overloaded")) });
-        expect(yield* Effect.flip(broken.get(COUNT))).toMatchObject({ _tag: "StoreError", message: "overloaded" });
+        const unreachable = new ObjectUnreachable({ object: "tenant", method: "kvGet" });
+        const broken = storeOver({ ...kv, kvGet: () => Effect.fail<CallError>(unreachable) });
+        expect(yield* Effect.flip(broken.get(COUNT))).toMatchObject({ _tag: "StoreError", message: "ObjectUnreachable" });
+        const buggy = storeOver({ ...kv, kvGet: () => Effect.die(new TypeError("bug")) });
+        expect(Exit.hasDies(yield* Effect.exit(buggy.get(COUNT)))).toBe(true);
         yield* kv.kvWrite([{ _tag: "Put", name: "count", value: "x" }]);
         expect((yield* Effect.flip(storeOver(kv).get(COUNT)))._tag).toBe("StoreError");
       }),

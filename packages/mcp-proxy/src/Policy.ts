@@ -21,13 +21,13 @@ export const isUnrestricted = ({ spec, agentAllow }: ToolPolicy): boolean =>
 const TOOL_NAME = /^[A-Za-z0-9_./-]{1,128}$/;
 
 /** An allow list is exact; a deny list also holds against a server that ignores case. */
-export const isAllowed = (policy: ToolPolicy, tool: string): boolean =>
+const isAllowed = (policy: ToolPolicy, tool: string): boolean =>
   isUnrestricted(policy) ||
   (TOOL_NAME.test(tool) &&
     isMcpToolAllowed(policy.spec, policy.agentAllow, tool) &&
     !policy.spec.denyTools.some((denied) => denied.toLowerCase() === tool.toLowerCase()));
 
-export const NOT_ALLOWED = -32001;
+const NOT_ALLOWED = -32001;
 
 export interface RpcError {
   readonly jsonrpc: "2.0";

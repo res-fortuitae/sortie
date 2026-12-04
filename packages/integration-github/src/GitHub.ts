@@ -1,6 +1,7 @@
 import { IntegrationError, sessionKey, TriggerAllowlist } from "@sortie/core";
-import type { GitHubTriggerSettings, InboundEvent, Integration, Reporter, ReporterContext, SessionEvent, SessionEventBody, SessionKey, SessionStarted } from "@sortie/core";
-import { COMMENTS_PER_PAGE, GitHubApi, type GitHubApiError } from "@sortie/github";
+import type { InboundEvent, Integration, Reporter, ReporterContext, SessionEvent, SessionEventBody, SessionKey, SessionStarted } from "@sortie/core";
+import { clampEvent } from "@sortie/core/EventLimits";
+import { COMMENTS_PER_PAGE, GitHubApi, type GitHubError } from "@sortie/github";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type { GitHubTriggerSettings } from "./Config.ts";
 import { safeMarkdown } from "./Markdown.ts";
 import {
   answerMarker,
@@ -30,13 +32,16 @@ import { decodeWebhook, DELIVERY_HEADER, EVENT_HEADER, SOURCE, verifySignature }
 export class GitHubIntegration extends Context.Service<GitHubIntegration, Integration>()("GitHubIntegration") {}
 
 /** GitHub wants its answer in 10 seconds; these add up to less. */
-export const PULL_REQUEST_LOOKUP_TIMEOUT = "3 seconds";
+const PULL_REQUEST_LOOKUP_TIMEOUT = "3 seconds";
 export const REFUSAL_TIMEOUT = "2 seconds";
 export const ACKNOWLEDGE_TIMEOUT = "4 seconds";
-export const CONTEXT_TIMEOUT = "8 seconds";
+const CONTEXT_TIMEOUT = "8 seconds";
 /** Progress is shown at most this often. */
 export const PROGRESS_INTERVAL_MS = 15_000;
-export const CHECK_NAME = "Sortie";
+const CHECK_NAME = "Sortie";
+/** How a comment, an issue or a pull request names its agent. */
+export const USAGE =
+  "Comment `/sortie <agent> <what to do>`, with the agent's name as the first word, or add an `agent:<name>` label.";
 export const FORK_REFUSAL = "Sortie does not run on pull requests from forks.";
 export const LOOKUP_REFUSAL = "Sortie could not check where this pull request comes from, so it did not start. Try again.";
 
@@ -45,17 +50,12 @@ const CONTEXT_COMMENTS = 20;
 /** The event's clock and GitHub's may differ. */
 const CLOCK_SKEW_MS = 5 * 60_000;
 
-const toIntegrationError = (error: GitHubApiError): IntegrationError => {
-  const retryable =
-    error.kind === "transport" ||
-    error.kind === "timeout" ||
-    error.kind === "rate_limited" ||
-    error.kind === "unauthorized" ||
-    error.kind === "server";
+const toIntegrationError = (error: GitHubError): IntegrationError => {
   return new IntegrationError({
     integration: SOURCE,
     message: `${error.operation}: ${error.message}`,
-    retryable,
+    // A refused token is minted anew.
+    retryable: error.retryable || error.kind === "unauthorized",
     ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
     ...(error.kind === "not_found" ? { gone: true } : {}),
   });
@@ -226,7 +226,7 @@ export const layerGitHubIntegration = (
       /** Outside the event stream (a session that never started): no sequence to dedupe on. */
       const reporter = (context: ReporterContext): Reporter => {
         const key = sessionKey(context);
-        const run = (f: (meta: Meta) => Effect.Effect<void, GitHubApiError>) =>
+        const run = (f: (meta: Meta) => Effect.Effect<void, GitHubError>) =>
           decodeMeta(context.meta).pipe(Effect.flatMap((meta) => f(meta).pipe(Effect.mapError(toIntegrationError))));
         const show = (body: SessionEventBody) => (meta: Meta) =>
           setStatus(key, meta, (state) => applyEvent(state, { seq: state.seq, at: state.at, body }));
@@ -356,11 +356,13 @@ export const layerGitHubIntegration = (
 
       return GitHubIntegration.of({
         id: SOURCE,
+        usage: USAGE,
         decode: (request) =>
           decodeWebhook(secret(), request).pipe(
             Effect.flatMap((webhook) =>
               Option.match(Option.flatMap(webhook, toTrigger), { onNone: () => Effect.succeed([]), onSome: eventsOf }),
             ),
+            Effect.map((events) => events.map(clampEvent)),
           ),
         respond: (request) =>
           request.headers.get(EVENT_HEADER) === "ping"

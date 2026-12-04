@@ -5,6 +5,8 @@ import {
   basicPassword,
   decidePush,
   gitService,
+  MAX_COMMAND_BYTES,
+  needsMore,
   parseGitRoute,
   pushRejection,
   sameRepo,
@@ -90,37 +92,36 @@ describe("decidePush", () => {
   const branch = "agent/eng-42";
 
   test("allows updating the session branch", () => {
-    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`]), branch, 1024);
+    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`]), branch);
     expect(decision.ok).toBe(true);
   });
 
   test("allows creating the session branch", () => {
-    expect(decidePush(pushBody([PktLine.ZERO_SHA, NEW, `refs/heads/${branch}`]), branch, 1024).ok).toBe(true);
+    expect(decidePush(pushBody([PktLine.ZERO_SHA, NEW, `refs/heads/${branch}`]), branch).ok).toBe(true);
   });
 
   test("refuses other branches, tags and the base branch", () => {
     for (const ref of ["refs/heads/main", "refs/tags/v1", "refs/heads/agent/eng-43"]) {
-      const decision = decidePush(pushBody([OLD, NEW, ref]), branch, 1024);
+      const decision = decidePush(pushBody([OLD, NEW, ref]), branch);
       expect(decision.ok).toBe(false);
       if (!decision.ok) expect(decision.reason).toContain(ref);
     }
   });
 
   test("refuses a multi-ref push that sneaks in another ref", () => {
-    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`], [OLD, NEW, "refs/heads/main"]), branch, 1024);
+    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`], [OLD, NEW, "refs/heads/main"]), branch);
     expect(decision.ok).toBe(false);
   });
 
   test("refuses deletes", () => {
-    const decision = decidePush(pushBody([OLD, PktLine.ZERO_SHA, `refs/heads/${branch}`]), branch, 1024);
+    const decision = decidePush(pushBody([OLD, PktLine.ZERO_SHA, `refs/heads/${branch}`]), branch);
     expect(decision).toMatchObject({ ok: false, reason: `deleting refs/heads/${branch} is not allowed` });
   });
 
-  test("refuses oversized and malformed pushes", () => {
-    expect(decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`]), branch, 10).ok).toBe(false);
-    const malformed = decidePush(encoder.encode("zzzz"), branch, 1024);
+  test("refuses malformed pushes", () => {
+    const malformed = decidePush(encoder.encode("zzzz"), branch);
     expect(malformed.ok).toBe(false);
-    expect(decidePush(encoder.encode("0000"), branch, 1024).ok).toBe(false);
+    expect(decidePush(encoder.encode("0000"), branch).ok).toBe(false);
   });
 });
 
@@ -128,7 +129,7 @@ describe("pushRejection", () => {
   const branch = "agent/eng-42";
   const decoder = new TextDecoder();
   const refused = (body: Uint8Array) => {
-    const decision = decidePush(body, branch, 1024);
+    const decision = decidePush(body, branch);
     if (decision.ok) throw new Error("expected a refusal");
     return decision;
   };
@@ -169,11 +170,21 @@ describe("pushRejection", () => {
     const body = encoder.encode(`${PktLine.pktLine(`${OLD} ${NEW} refs/heads/main\0side-band-64k\n`)}0000`);
     expect(pushRejection(refused(body)).status).toBe(403);
   });
+});
 
-  test("oversized pushes are reported per ref", () => {
-    const decision = decidePush(pushBody([OLD, NEW, `refs/heads/${branch}`]), branch, 10);
-    expect(decision.ok).toBe(false);
-    if (!decision.ok) expect(decision.request?.refs[0]?.rejection).toContain("MiB limit");
+describe("needsMore", () => {
+  const body = pushBody([OLD, NEW, "refs/heads/a"]);
+
+  test("until the flush that ends the commands, however the body is cut", () => {
+    const flushed = body.length - "PACK".length - 4;
+    for (let end = 0; end < body.length; end++) expect(needsMore(body.subarray(0, end))).toBe(end < flushed);
+    expect(needsMore(body)).toBe(false);
+  });
+
+  test("not of what is refused anyway, nor without end", () => {
+    expect(needsMore(encoder.encode("zzzz"))).toBe(false);
+    expect(needsMore(encoder.encode("0001"))).toBe(false);
+    expect(needsMore(new Uint8Array(MAX_COMMAND_BYTES + 1))).toBe(false);
   });
 });
 

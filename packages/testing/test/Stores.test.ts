@@ -1,9 +1,8 @@
-import { Limits, NoSessionSlot, SandboxId, SessionKey } from "@sortie/core";
-import { makeMemoryStore } from "@sortie/testing";
+import { Limits, makeSandboxLedger, makeSessionSlots, NoSessionSlot, SandboxId, SessionKey, SLOT_STALE_MS } from "@sortie/core";
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
-import { makeSandboxLedger, makeSessionSlots, SLOT_STALE_MS } from "../src/Stores.ts";
+import { makeMemoryStore } from "../src/index.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(TestClock.layer())));
 const key = (name: string) => SessionKey.make(name);

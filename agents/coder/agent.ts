@@ -28,6 +28,7 @@ export default defineAgent({
   },
   permissionMode: "acceptEdits",
   git: { push: true, openPullRequest: true },
+  mcp: { board: {} },
   handoffs: ["reviewer"],
   limits: { maxTurns: 200, maxBudgetUsd: 20 },
   result: CodeResult,

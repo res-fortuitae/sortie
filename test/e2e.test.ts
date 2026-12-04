@@ -37,6 +37,7 @@ import {
   type FakeGitHub,
   type FakeLinear,
 } from "../apps/fakes/src/index.ts";
+import { SWEEP_CRON } from "@sortie/control-plane/Subscriptions";
 
 const E2E = process.env["E2E"] === "1";
 const root = path.resolve(import.meta.dirname, "..");
@@ -49,7 +50,6 @@ const ENV_FILE = path.join(HOME, "e2e.env");
 const MAX_SECONDS = 240;
 /** `Timing.autoStopGraceSeconds`: Boat's autoStop = deadline + this. */
 const AUTO_STOP_GRACE_SECONDS = 7 * 60;
-const SWEEP_CRON = "*/5 * * * *";
 /** Where the runner lives in the sandbox (packages/runner/src/Sandbox.ts). */
 const RUNNER_ENTRY = "/home/user/.sortie/app/runner.mjs";
 const TINI = "/usr/bin/tini";
@@ -430,10 +430,11 @@ describe.skipIf(!E2E)("alchemy dev end to end", () => {
   });
 
   test("install: Linear OAuth through the fake", async () => {
-    const install = await fetch(`${worker}/integrations/linear/install`, { redirect: "manual" });
+    const admin = { authorization: `Basic ${btoa(`owner:${SECRETS.admin}`)}` };
+    const install = await fetch(`${worker}/integrations/linear/install`, { redirect: "manual", headers: admin });
     expect(install.status).toBe(302);
     const consent = await fetch(install.headers.get("location")!, { redirect: "manual" });
-    const installed = await (await fetch(consent.headers.get("location")!)).text();
+    const installed = await (await fetch(consent.headers.get("location")!, { headers: admin })).text();
     expect(installed).toContain("The agent is installed in");
   });
 

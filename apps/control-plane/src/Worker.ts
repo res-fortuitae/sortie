@@ -1,41 +1,44 @@
 /**
  * The control-plane Worker: HTTP (`routes/`), the runners' WebSockets
- * (`/vm/:session/ws` → SessionDO), the queue consumer (`Dispatch.ts`) and the
- * sweeper cron (`@sortie/session`).
+ * (`/vm/:session/ws` → SessionDO) and what the platform calls by itself
+ * (`Subscriptions.ts`).
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { loadSettings, QueueMessage } from "@sortie/core";
+import { firstSuccess, type SessionKey } from "@sortie/core";
 import { environments } from "@sortie/environments";
-import { SessionSweeps, sweep } from "@sortie/session";
+import { SessionSweeps } from "@sortie/session";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
 import { bindBoatCalls, layerBoatProvider, SandboxBindings } from "./Boat.ts";
-import { dispatch } from "./Dispatch.ts";
+import { BoatKey } from "./BoatKey.ts";
+import { QueuedEvent } from "./EventSpool.ts";
 import { layerRescueR2, RescueBucket } from "./Rescue.ts";
-import { PendingStarts } from "./PendingStarts.ts";
-import { Edge, handleRequest, layerEdge } from "./routes/index.ts";
+import { Sessions } from "./Rpc.ts";
+import { handleRequest, layerEdge } from "./routes/index.ts";
 import { layerControlPlane, layerRegistries } from "./Services.ts";
-import SessionDO from "./SessionDO.ts";
-import { sessionLookup, tenantLookup } from "./Stubs.ts";
-import TenantDO from "./TenantDO.ts";
+import { layerSessionDO, SessionDO } from "./SessionDO.ts";
+import { SettingsConfig } from "./Settings.ts";
+import { layerSessionStubs, layerTenantStubs } from "./Stubs.ts";
+import { subscribe } from "./Subscriptions.ts";
+import { layerTenantDO, TenantDO } from "./TenantDO.ts";
 import { layerSlackThreads } from "./Threads.ts";
 import { layerHttpClient, requestUrl } from "./Upstream.ts";
 import { QueueUnavailable, WebhookSink } from "./Webhooks.ts";
 
-export const SWEEP_CRON = "*/5 * * * *";
-
 /** Webhook edge → session engine. */
 export const SessionEvents = Cloudflare.Queues.Queue("SessionEvents");
+/** What could not be handed to its session. */
+export const DeadEvents = Cloudflare.Queues.Queue("DeadEvents");
 
-const decodeMessage = Schema.decodeUnknownOption(QueueMessage);
+const encodeQueued = Schema.encodeEffect(QueuedEvent);
+
+const VM_SOCKET = /^\/vm\/([A-Za-z0-9_-]+)\/ws$/;
 
 export default Cloudflare.Worker(
   "ControlPlane",
@@ -46,82 +49,73 @@ export default Cloudflare.Worker(
   },
   Effect.gen(function* () {
     // ── construction phase ──
-    const settings = yield* loadSettings;
+    const settings = yield* SettingsConfig;
     const queueResource = yield* SessionEvents;
+    const deadLetterQueue = yield* DeadEvents;
     const queue = yield* Cloudflare.Queues.WriteQueue(queueResource);
     const bucket = yield* Cloudflare.R2.ReadWriteBucket(yield* RescueBucket);
     const sessionsNamespace = yield* SessionDO;
-    const tenants = tenantLookup(yield* TenantDO);
-    const sessions = sessionLookup(sessionsNamespace);
-    const calls = yield* bindBoatCalls(environments);
+    const tenantsNamespace = yield* TenantDO;
+    const { calls, keyExpiresAt } = yield* bindBoatCalls(environments);
 
     const sink = Layer.succeed(WebhookSink, {
-      send: (message) =>
-        queue.send(message).pipe(
+      send: (event) =>
+        // A decoded event always encodes.
+        Effect.orDie(encodeQueued(event)).pipe(
+          Effect.flatMap((body) => queue.send(body)),
           Effect.mapError((error) => new QueueUnavailable({ message: error.message })),
           Effect.asVoid,
           Effect.provide(RuntimeContext.phantom),
         ),
     });
+    const sweeps = Layer.effect(
+      SessionSweeps,
+      Effect.map(Sessions, (sessions) => ({
+        sweep: (key: SessionKey) =>
+          sessions
+            .get(key)
+            .sweep()
+            .pipe(Effect.catch((error) => Effect.logWarning(`sweeper: ${key} could not be reached`, error))),
+      })),
+    );
     const platform = Layer.mergeAll(
-      Layer.succeed(Edge, { settings, sessions, tenants }),
       layerRescueR2(bucket),
       sink,
-      Layer.succeed(SessionSweeps, { sweep: (sessionKey) => sessions(sessionKey).sweep() }),
+      sweeps,
+      Layer.effect(BoatKey, keyExpiresAt.pipe(Effect.map((expiresAt) => ({ expiresAt })), Effect.provide(RuntimeContext.phantom))),
       layerBoatProvider({
         calls,
         environments: new Map(environments.map((spec) => [spec.id, spec] as const)),
         boatEnvironment: settings.boat.environment,
       }),
     );
-    // Built once per isolate (installation tokens are cached inside), by the first
-    // event that needs it. Never out of that event's own context: the handlers
-    // would go on seeing its request. Nor may its end take the build with it.
+    // Kept for the isolate (installation tokens are cached inside) once an event has
+    // built it; events that overlap at a cold start each build their own, for none may
+    // wait for another. Never out of an event's own context: the handlers would go on
+    // seeing its request.
     const ambient = yield* Effect.context<never>();
-    const context = yield* Effect.cached(
+    const context = yield* firstSuccess(
       Layer.build(
         layerEdge.pipe(
           Layer.provideMerge(platform),
-          Layer.provideMerge(layerControlPlane(settings, tenants, layerSlackThreads(sessions))),
-          Layer.provideMerge(Layer.mergeAll(layerHttpClient, layerRegistries)),
+          Layer.provideMerge(layerControlPlane(settings, layerSlackThreads.pipe(Layer.provide(layerSessionStubs(sessionsNamespace))))),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              layerHttpClient,
+              layerRegistries,
+              layerSessionStubs(sessionsNamespace),
+              layerTenantStubs(tenantsNamespace),
+            ),
+          ),
         ),
       ).pipe(
         Scope.provide(Scope.makeUnsafe()),
         Effect.updateContext((_: Context.Context<never>) => ambient),
-        Effect.uninterruptible,
       ),
     );
 
-    // ── queue consumer: one message per batch, so a retry never replays others ──
-    const consume = (body: unknown) =>
-      Effect.gen(function* () {
-        const message = decodeMessage(body);
-        if (Option.isNone(message)) return yield* Effect.logError("dropping malformed queue message");
-        return yield* dispatch(sessions, message.value).pipe(Effect.provide(yield* context));
-      });
-    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
-      queueResource,
-      { batchSize: 1, maxRetries: 3, retryDelay: "5 seconds" },
-      (stream) => Stream.runForEach(stream, (message) => consume(message.body)),
-    );
+    yield* subscribe({ events: queueResource, dead: deadLetterQueue, services: context });
 
-    // ── sweeper ──
-    yield* Cloudflare.Workers.cron(SWEEP_CRON, () =>
-      Effect.gen(function* () {
-        const services = yield* context;
-        const report = yield* sweep.pipe(Effect.provide(services));
-        yield* PendingStarts.pipe(
-          Effect.flatMap(({ expire }) => expire),
-          Effect.catchCause((cause) => Effect.logError("sweeper: expiring pending starts failed", cause)),
-          Effect.provide(services),
-        );
-        yield* Effect.logInfo(
-          `sweeper: ${report.registered} registered, ${report.deleted.length} deleted, ${report.confirmed} confirmed`,
-        );
-      }),
-    );
-
-    const VM_SOCKET = /^\/vm\/([A-Za-z0-9_-]+)\/ws$/;
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest;
@@ -135,6 +129,8 @@ export default Cloudflare.Worker(
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
+        layerSessionDO,
+        layerTenantDO,
         Cloudflare.Queues.WriteQueueBinding,
         Cloudflare.Queues.EventSourceLive,
         Cloudflare.Workers.CronEventSourceLive,

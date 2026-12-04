@@ -1,25 +1,26 @@
 /** Sessions without Durable Objects: the same engine and RPC surface over memory. */
 import { layerSession } from "@sortie/control-plane/Session";
 import { engineRpc } from "@sortie/control-plane/EngineRpc";
-import type { SessionRpc } from "@sortie/control-plane/Rpc";
+import * as Rpc from "@sortie/control-plane/Rpc";
+import { sessionCalls, tenantCalls } from "@sortie/control-plane/Stubs";
 import { makeTenant } from "@sortie/control-plane/Tenant";
-import type { TenantLookup } from "@sortie/control-plane/Tokens";
+import type { Settings } from "@sortie/control-plane/Settings";
 import {
   ACK_TAG,
   type AgentRegistry,
   ControlCommand,
   DurableStore,
+  type KvRpc,
   type McpServerRegistry,
   RunnerChannel,
   SandboxProvider,
   SessionKey,
   SessionStore,
-  type Settings,
   tenantKey,
 } from "@sortie/core";
 import { ControlConnectError, ControlConnector } from "@sortie/runner/ControlConnector";
 import { Background, SessionEngine, type SessionEnvironment } from "@sortie/session";
-import { makeMemoryStore } from "@sortie/testing";
+import { makeMemoryStore, memoryKv } from "@sortie/testing";
 import type { Done } from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -34,13 +35,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import { memoryKv } from "../../apps/control-plane/test/Harness.ts";
-import type { KvRpc } from "@sortie/control-plane/Rpc";
 
 /** The tenants' objects, and the owner's: credentials and deployment-wide stores. */
 export class Tenants extends Context.Service<
   Tenants,
-  { readonly lookup: TenantLookup; readonly dump: Effect.Effect<string> }
+  { readonly lookup: Rpc.Tenants["Service"]["get"]; readonly dump: Effect.Effect<string> }
 >()("test/Tenants") {}
 
 export const layerTenants = (settings: Settings): Layer.Layer<Tenants> =>
@@ -49,7 +48,7 @@ export const layerTenants = (settings: Settings): Layer.Layer<Tenants> =>
     Effect.gen(function* () {
       // Enough of them; each is made the first time it is asked for.
       const free = yield* Effect.all(Array.from({ length: 10 }, () => memoryKv));
-      const taken = new Map<string, KvRpc>();
+      const taken = new Map<string, KvRpc<never>>();
       const kvOf = (name: string) => {
         const kv = taken.get(name) ?? free[taken.size];
         if (kv === undefined) throw new Error("too many tenants");
@@ -57,8 +56,9 @@ export const layerTenants = (settings: Settings): Layer.Layer<Tenants> =>
         return kv;
       };
       return Tenants.of({
-        lookup: (source, tenantId) => makeTenant(kvOf(tenantKey(source, tenantId)), settings.encryptionKey),
-        dump: Effect.suspend(() => Effect.forEach([...taken.values()], (kv) => kv.kvList("", null, null))).pipe(
+        lookup: (source, tenantId) =>
+          tenantCalls(() => makeTenant(kvOf(tenantKey(source, tenantId)), settings.encryptionKey)),
+        dump: Effect.suspend(() => Effect.orDie(Effect.forEach([...taken.values()], (kv) => kv.kvList("", null, null)))).pipe(
           Effect.map((all) => JSON.stringify(all)),
         ),
       });
@@ -74,7 +74,7 @@ interface Hosted {
 export class Sessions extends Context.Service<
   Sessions,
   {
-    readonly lookup: (key: SessionKey) => SessionRpc;
+    readonly lookup: Rpc.Sessions["Service"]["get"];
     /** Run every alarm that is due; true if there was one. */
     readonly alarms: Effect.Effect<boolean>;
     readonly nextAlarm: Effect.Effect<Option.Option<number>>;
@@ -86,13 +86,13 @@ export class Sessions extends Context.Service<
 >()("test/Sessions") {}
 
 /** Arguments and answers cross the Durable Object boundary as structured clones. */
-const overRpc = (rpc: Effect.Effect<SessionRpc>): SessionRpc => {
-  const call = <A>(f: (rpc: SessionRpc) => Effect.Effect<A>) =>
+const overRpc = (rpc: Effect.Effect<Rpc.SessionRpc<Rpc.ObjectError>>): Rpc.SessionRpc<Rpc.ObjectError> => {
+  const call = <A>(f: (rpc: Rpc.SessionRpc<Rpc.ObjectError>) => Effect.Effect<A, Rpc.ObjectError>) =>
     rpc.pipe(Effect.flatMap(f), Effect.map((answer) => structuredClone(answer)));
   return {
     start: (event, origin) => call((s) => s.start(structuredClone(event), origin)),
     prompt: (event, credentials) => call((s) => s.prompt(structuredClone(event), structuredClone(credentials))),
-    stop: () => call((s) => s.stop()),
+    stop: (event) => call((s) => s.stop(structuredClone(event))),
     resume: () => call((s) => s.resume()),
     status: () => call((s) => s.status()),
     events: (after, limit) => call((s) => s.events(after, limit)),
@@ -151,7 +151,7 @@ export const layerSessions = ({
             close: () => closeAll(sockets),
           });
           const context = yield* Layer.buildWithScope(
-            layerSession({ settings, environments, tenants: tenants.lookup }).pipe(
+            layerSession({ settings, environments }).pipe(
               Layer.provide(
                 Layer.mergeAll(
                   Layer.succeed(SessionStore, store),
@@ -160,6 +160,7 @@ export const layerSessions = ({
                   Layer.succeed(Background, { run: (effect) => Effect.asVoid(Effect.forkIn(effect, scope)) }),
                 ),
               ),
+              Layer.provide(Layer.succeed(Rpc.Tenants, { get: tenants.lookup })),
               Layer.provide(Layer.succeedContext(services)),
             ),
             scope,
@@ -202,7 +203,7 @@ export const layerSessions = ({
       const keys = Ref.get(hosted).pipe(Effect.map((all) => [...all.keys()]));
 
       return Context.make(Sessions, {
-        lookup: (key) => overRpc(Effect.map(host(key), ({ engine }) => engineRpc(engine))),
+        lookup: (key) => sessionCalls(() => overRpc(Effect.map(host(key), ({ engine }) => engineRpc(engine)))),
         alarms: Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const ran = yield* Effect.forEach(yield* keys, (key) =>

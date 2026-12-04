@@ -64,6 +64,7 @@
       "name": "@sortie/fakes",
       "version": "0.1.0",
       "dependencies": {
+        "@effect/platform-bun": "^4.1.4",
         "@sortie/core": "workspace:*",
         "@sortie/github": "workspace:*",
         "effect": "^4.1.4",

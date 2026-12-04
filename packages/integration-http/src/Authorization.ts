@@ -2,6 +2,7 @@
 import {
   ApiCaller,
   Authorization,
+  type HttpKey,
   MalformedRequest,
   PayloadTooLarge,
   RequestValidation,
@@ -10,7 +11,7 @@ import {
   Unauthenticated,
   Unavailable,
 } from "@sortie/client";
-import { type DurableStore, type HttpKey, IdempotencyStore } from "@sortie/core";
+import { type DurableStore, IdempotencyStore } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

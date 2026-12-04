@@ -33,6 +33,19 @@ describe("IdempotencyStore", () => {
       }),
     ));
 
+  test("a forgotten key is claimed again; whoever held it before has lost it", () =>
+    run(
+      Effect.gen(function* () {
+        const store = yield* IdempotencyStore;
+        yield* store.claim(request);
+        expect(yield* store.complete(ref(1), "done")).toBe(true);
+        yield* store.forget(request);
+        yield* store.forget({ ...request, key: "never seen" });
+        expect(yield* store.claim(request)).toEqual({ _tag: "Claimed", claimId: 2 });
+        expect(yield* store.complete(ref(1), "late")).toBe(false);
+      }),
+    ));
+
   test("the same key with another body is refused; scopes and odd keys do not mix", () =>
     run(
       Effect.gen(function* () {

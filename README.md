@@ -24,7 +24,7 @@ the signed **HTTP API** (`/v1`), and only by their owner. Each is enabled by its
 ```sh
 bun install
 cp .env.example .env            # then paste a PKCS#8 key into GITHUB_APP_PRIVATE_KEY (see comments)
-export BOAT_API_KEY=boat_...    # or: bunx alchemy profile edit --reconfigure Boat
+export BOAT_API_KEY=boat_...    # or: bunx alchemy profile edit --add Boat
 cloudflared tunnel --url http://localhost:1337   # put the https://….trycloudflare.com URL in VM_PUBLIC_URL
 bun run fakes                   # fake Linear :4101, GitHub :4102, Anthropic :4103, Slack :4104
 bun run dev                     # alchemy dev → Worker on http://localhost:1337 (first run builds the Boat snapshots)
@@ -76,4 +76,5 @@ on PATH, or `E2E_VM_PUBLIC_URL`) and free ports 1337, 4101 and 4102.
 - **Different agent (e.g. opencode):** provide another `AgentRunner` layer in
   `packages/runner`.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.
+See [docs/CONNECTING.md](docs/CONNECTING.md) to deploy and connect it, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.

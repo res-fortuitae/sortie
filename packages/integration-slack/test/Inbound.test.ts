@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
+import { escape, USAGE } from "../src/index.ts";
 import { json } from "./FakeHttp.ts";
 import { BOT, bodyOf, calls, envelope, form, mention, message, NOW, ok, OWNER, run, runErr, runOk, signed, slashFields, TEAM } from "./Support.ts";
 import type { Options } from "./Support.ts";
@@ -79,7 +80,7 @@ describe("respond", () => {
       JSON.parse((await respond(form(slashFields(text, extra)), options, { form: true }))?.body ?? "null");
     expect(await answer("codr fix")).toEqual({
       response_type: "ephemeral",
-      text: "No agent named `codr`. Agents: `coder`, `reviewer`.",
+      text: `No agent named \`codr\`. Agents: \`coder\`, \`reviewer\`. ${escape(USAGE)}`,
     });
     expect((await answer("<!channel> x")).text).not.toContain("<!");
     expect((await answer("coder fix", { user_id: "UOTHER" })).text).toContain("not allowed");
@@ -101,9 +102,15 @@ describe("starting", () => {
         hints: { agent: "coder", repository: "acme/app" },
         meta: { channel: "C1", threadTs: "1700000000.000100", messageTs: "1700000000.000100", userId: OWNER },
         messageId: "1700000000.000100",
+        at: 1_700_000_000_000,
       },
     ]);
     expect(requests).toEqual([]);
+  });
+  test("an event always fits a queue message", async () => {
+    const { events } = await decode(mention(`<@${BOT}> coder ${"\u6f22\"\u{1f600}".repeat(16_000)}`));
+    expect(Buffer.byteLength(JSON.stringify(events[0]))).toBeLessThan(120_000);
+    expect(events).toMatchObject([{ task: { body: expect.stringMatching(/\[truncated\]$/) } }]);
   });
   test("a direct message needs no mention; its thread is the session", async () => {
     const im = { channel: "D1", channel_type: "im" };
@@ -128,7 +135,7 @@ describe("starting", () => {
     const { events, requests } = await decode(mention(`<@${BOT}> codr fix`));
     expect(events).toEqual([]);
     expect(calls(requests, "chat.postMessage")).toMatchObject([
-      { channel: "C1", thread_ts: "1700000000.000100", text: "No agent named `codr`. Agents: `coder`, `reviewer`." },
+      { channel: "C1", thread_ts: "1700000000.000100", text: `No agent named \`codr\`. Agents: \`coder\`, \`reviewer\`. ${escape(USAGE)}` },
     ]);
     expect(requests[0]?.headers["authorization"]).toBe("Bearer xoxb-secret");
     const retry = await decode(mention(`<@${BOT}> codr fix`), {}, { headers: { "x-slack-retry-num": "1" } });
@@ -244,7 +251,9 @@ describe("follow-ups and stop", () => {
   });
   test("stop, as a word", async () => {
     for (const body of [message("Stop", inThread), mention(`<@${BOT}> stop.`, inThread)]) {
-      expect((await decode(body, OPEN)).events).toMatchObject([{ _tag: "StopRequested", author: { id: OWNER } }]);
+      expect((await decode(body, OPEN)).events).toMatchObject([
+        { _tag: "StopRequested", author: { id: OWNER }, messageId: expect.any(String), at: 1_700_000_000_000 },
+      ]);
     }
     expect((await decode(message("stop using tabs", inThread), OPEN)).events).toMatchObject([{ _tag: "UserPrompted" }]);
     const { events, requests } = await decode(mention(`<@${BOT}> stop`));
@@ -254,7 +263,9 @@ describe("follow-ups and stop", () => {
   const stopped = (user = OWNER) =>
     envelope({ type: "agent_session_stopped", channel: "C1", thread_ts: THREAD, user, streaming_message_ts: [], event_ts: "1" });
   test("Slack's stop button", async () => {
-    expect((await decode(stopped(), OPEN)).events).toMatchObject([{ _tag: "StopRequested", externalSessionId: `C1:${THREAD}` }]);
+    expect((await decode(stopped(), OPEN)).events).toMatchObject([
+      { _tag: "StopRequested", externalSessionId: `C1:${THREAD}`, messageId: expect.any(String), at: 1000 },
+    ]);
     expect((await decode(stopped("UOTHER"), OPEN)).events).toEqual([]);
     const { events, requests } = await decode(stopped());
     expect(events).toEqual([]);
@@ -263,8 +274,12 @@ describe("follow-ups and stop", () => {
   const action = (actions: ReadonlyArray<unknown>, user: Record<string, string> = { id: OWNER, team_id: TEAM }) =>
     form({ payload: JSON.stringify({ type: "block_actions", trigger_id: "t.1", team: { id: TEAM }, user, actions }) });
   test("our stop button, and link buttons", async () => {
-    const stop = { action_id: "sortie_stop", value: `C1:${THREAD}` };
-    expect((await decode(action([stop]), OPEN, { form: true })).events).toMatchObject([{ _tag: "StopRequested" }]);
+    const stop = { action_id: "sortie_stop", value: `C1:${THREAD}`, action_ts: "1700000009.250000" };
+    expect((await decode(action([stop]), OPEN, { form: true })).events).toMatchObject([
+      { _tag: "StopRequested", messageId: "t.1", at: 1_700_000_009_250 },
+    ]);
+    const { action_ts: _, ...undated } = stop;
+    expect((await decode(action([undated]), OPEN, { form: true })).events[0]).not.toHaveProperty("at");
     expect((await decode(action([stop], { id: "UOTHER", team_id: TEAM }), OPEN, { form: true })).events).toEqual([]);
     expect((await decode(action([stop], { id: OWNER, team_id: "T2" }), OPEN, { form: true })).events).toEqual([]);
     expect((await decode(action([{ action_id: "sortie_link_0" }]), OPEN, { form: true })).events).toEqual([]);

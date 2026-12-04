@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { Crypto } from "@sortie/core";
-import { GitHub, GitHubError, layerGitHub, type GitHubSettings } from "../src/index.ts";
+import { GitHub, GitHubError, layerGitHubApp, layerGitHubOnApp, type GitHubSettings } from "../src/index.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -58,9 +59,9 @@ beforeAll(async () => {
 const settings = (overrides: Partial<GitHubSettings> = {}): GitHubSettings => ({
   appId: "12345",
   appSlug: "sortie-agent",
-  privateKey: pkcs8Pem,
+  privateKey: Redacted.make(pkcs8Pem),
   clientId: "Iv1.client",
-  clientSecret: "client-secret",
+  clientSecret: Redacted.make("client-secret"),
   apiUrl: "https://api.example.test",
   webUrl: "https://web.example.test",
   gitUrl: "https://git.example.test",
@@ -73,7 +74,7 @@ const run = <A, E>(
   overrides: Partial<GitHubSettings> = {},
 ) => {
   const mem = memoryClient(route);
-  const layer = layerGitHub(settings(overrides)).pipe(Layer.provide(mem.layer));
+  const layer = layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp(settings(overrides))), Layer.provide(mem.layer));
   return { mem, promise: Effect.runPromise(Effect.exit(Effect.provide(effect, layer))) };
 };
 
@@ -200,7 +201,7 @@ describe("installation tokens", () => {
     const { mem, promise } = run(
       GitHub.use((gh) => gh.installationToken({ owner: "acme", name: "sample" })),
       () => undefined,
-      { privateKey: "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n" },
+      { privateKey: Redacted.make("-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\n") },
     );
     const error = failure(await promise);
     expect(error._tag).toBe("GitHubError");
@@ -212,7 +213,7 @@ describe("installation tokens", () => {
     const { promise } = run(
       GitHub.use((gh) => gh.installationToken({ owner: "acme", name: "sample" })),
       installationRoutes(60 * 60 * 1000, { issued: 0 }),
-      { privateKey: pkcs8Pem.replace(/\n/g, "\\n") },
+      { privateKey: Redacted.make(pkcs8Pem.replace(/\n/g, "\\n")) },
     );
     expect((await promise)._tag).toBe("Success");
   });

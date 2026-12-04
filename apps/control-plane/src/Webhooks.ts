@@ -1,6 +1,6 @@
 /**
  * The webhook edge: answer challenges, verify and decode, drop repeats,
- * acknowledge, queue. Nothing here waits for a session.
+ * queue, acknowledge. Nothing here waits for a session.
  */
 import {
   type ClaimRef,
@@ -11,7 +11,6 @@ import {
   Integrations,
   type Integration,
   type InvalidWebhook,
-  type QueueMessage,
   sessionKey,
   type SessionStarted,
 } from "@sortie/core";
@@ -19,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Schema from "effect/Schema";
+import { EventSpool, type QueuedEvent } from "./EventSpool.ts";
 import { PendingStarts } from "./PendingStarts.ts";
 
 /** Integrations must acknowledge within their app's deadline (Linear: 10s). */
@@ -32,7 +32,7 @@ export class QueueUnavailable extends Schema.TaggedError<QueueUnavailable>()("Qu
 /** Where accepted events go. */
 export class WebhookSink extends Context.Service<
   WebhookSink,
-  { readonly send: (message: QueueMessage) => Effect.Effect<void, QueueUnavailable> }
+  { readonly send: (event: QueuedEvent) => Effect.Effect<void, QueueUnavailable> }
 >()("@sortie/control-plane/WebhookSink") {}
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -65,14 +65,26 @@ const acknowledge = (integration: Integration, event: SessionStarted) =>
     Effect.catchCause((cause) => Effect.logWarning(`acknowledge failed for ${sessionKey(event)}`, cause)),
   );
 
-const accept = (integration: Integration, events: ReadonlyArray<InboundEvent>, origin: string) =>
+/** Nobody is told of work before it is sure to be taken up. */
+const accept = (
+  integration: Integration,
+  events: ReadonlyArray<InboundEvent>,
+  origin: string,
+  claims: ReadonlyArray<ClaimRef>,
+) =>
   Effect.gen(function* () {
     const sink = yield* WebhookSink;
+    const spool = yield* EventSpool;
     const pending = yield* PendingStarts;
     const starts = events.filter((event) => event._tag === "SessionStarted");
+    const held = claims.map(({ scope, key }) => ({ scope, key }));
     yield* Effect.forEach(starts, (event) => pending.note(sessionKey(event), event.messageId), { discard: true });
+    yield* Effect.forEach(
+      events,
+      (event) => spool.pack({ event, origin }, held).pipe(Effect.flatMap(sink.send)),
+      { discard: true },
+    );
     yield* Effect.forEach(starts, (event) => acknowledge(integration, event), { discard: true, concurrency: "unbounded" });
-    yield* Effect.forEach(events, (event) => sink.send({ event, origin }), { discard: true });
   });
 
 /**
@@ -91,7 +103,7 @@ const claimKeys = (integration: Integration, request: InboundRequest) =>
 const once = <E, R>(
   integration: Integration,
   request: InboundRequest,
-  work: Effect.Effect<void, E, R>,
+  work: (claims: ReadonlyArray<ClaimRef>) => Effect.Effect<void, E, R>,
 ) =>
   Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
@@ -113,7 +125,7 @@ const once = <E, R>(
         return claim._tag === "Replay" ? accepted : retryLater;
       }
       // Not queued: the sender's next attempt starts over.
-      yield* restore(work).pipe(Effect.onError(() => release));
+      yield* restore(work(taken)).pipe(Effect.onError(() => release));
       // Unrecorded, a repeat is queued again; sessions drop what they have seen.
       yield* Effect.forEach(taken, (ref) => Effect.ignore(store.complete(ref, null)), { discard: true });
       return accepted;
@@ -127,10 +139,10 @@ const process = (integration: Integration, request: InboundRequest, origin: stri
       return HttpServerResponse.text(special.body, { status: special.status, contentType: special.contentType });
     }
     const events = yield* integration.decode(request);
-    return events.length === 0 ? accepted : yield* once(integration, request, accept(integration, events, origin));
+    return events.length === 0 ? accepted : yield* once(integration, request, (claims) => accept(integration, events, origin, claims));
   });
 
-export type WebhookServices = Integrations | IdempotencyStore | PendingStarts | WebhookSink;
+export type WebhookServices = EventSpool | Integrations | IdempotencyStore | PendingStarts | WebhookSink;
 
 export const handleWebhook = (
   id: string,

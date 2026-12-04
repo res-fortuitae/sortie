@@ -1,0 +1,189 @@
+/** What people ask of a session. Only commits; the lanes do the work. */
+import {
+  AgentRegistry,
+  type AgentBundle,
+  Crypto,
+  type InboundEvent,
+  sessionKey,
+  type SessionErrorCode,
+  type SessionStarted,
+  type StopRequested,
+} from "@sortie/core";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { effectiveLimits } from "../Limits.ts";
+import * as Machine from "../Machine.ts";
+import { branchName, followUpText } from "../Prompt.ts";
+import { LIVE, type SessionState } from "../Record.ts";
+import { EnvironmentCatalog, SessionSettings } from "../services.ts";
+import { RunCredentials, type SessionCredentials } from "./Credentials.ts";
+import { resolveRepository } from "./Repository.ts";
+import { type Op, SessionCommit } from "./SessionCommit.ts";
+import { grantOf, type SessionGrant, type SessionView, SessionViews } from "./SessionViews.ts";
+
+export type StartResult =
+  | { readonly _tag: "Accepted"; readonly replayed: boolean; readonly session: SessionView }
+  /** Nothing was created. */
+  | { readonly _tag: "Rejected"; readonly code: SessionErrorCode; readonly message: string };
+
+export type PromptResult =
+  | { readonly _tag: "Accepted"; readonly replayed: boolean; readonly session: SessionView }
+  /** Told to the requester as a warning, too. */
+  | { readonly _tag: "Rejected"; readonly reason: "handoff_not_allowed" | "unknown_agent"; readonly message: string }
+  | { readonly _tag: "UnknownSession" };
+
+export type UserPrompted = Extract<InboundEvent, { _tag: "UserPrompted" }>;
+
+export class SessionRequests extends Context.Service<
+  SessionRequests,
+  {
+    readonly start: (event: SessionStarted, origin: string) => Op<StartResult>;
+    readonly prompt: (event: UserPrompted, credentials?: SessionCredentials) => Op<PromptResult>;
+    readonly stop: Op<SessionView | null>;
+    readonly requestStop: (event: StopRequested) => Op<SessionView | null>;
+    readonly resume: Op<SessionView | null>;
+    readonly view: Op<SessionView | null>;
+    readonly authorize: (token: string) => Op<SessionGrant | null>;
+    readonly audit: (calls: ReadonlyArray<Machine.McpCall>) => Op<void>;
+  }
+>()("@sortie/session/SessionRequests") {}
+
+const reject = (code: SessionErrorCode, message: string): StartResult => ({ _tag: "Rejected", code, message });
+
+export const layerSessionRequests: Layer.Layer<
+  SessionRequests,
+  never,
+  SessionCommit | SessionViews | RunCredentials | AgentRegistry | EnvironmentCatalog | SessionSettings
+> = Layer.effect(
+  SessionRequests,
+  Effect.gen(function* () {
+    const { load, create, commit } = yield* SessionCommit;
+    const views = yield* SessionViews;
+    const runCredentials = yield* RunCredentials;
+    const agents = yield* AgentRegistry;
+    const environments = yield* EnvironmentCatalog;
+    const settings = yield* SessionSettings;
+
+    /** A start of a session that exists: a redelivery, or a new request in the same thread. */
+    const startAgain = (existing: SessionState, event: SessionStarted): Op<StartResult> =>
+      Effect.gen(function* () {
+        const { messageId } = event;
+        const replayed = messageId === undefined || Machine.isDuplicateMessage(existing.record, messageId);
+        if (!replayed) {
+          // A refusal is told in the thread by the session itself.
+          yield* prompt({
+            _tag: "UserPrompted",
+            source: event.source,
+            tenantId: event.tenantId,
+            externalSessionId: event.externalSessionId,
+            author: event.requester,
+            body: followUpText(event.task),
+            messageId,
+            ...(event.at === undefined ? {} : { at: event.at }),
+            ...(event.hints.agent === undefined ? {} : { agent: event.hints.agent }),
+          });
+        }
+        return { _tag: "Accepted", replayed, session: yield* views.of((yield* load) ?? existing) };
+      });
+
+    const start = (event: SessionStarted, origin: string): Op<StartResult> =>
+      Effect.gen(function* () {
+        const known = yield* load;
+        if (known !== null) return yield* startAgain(known, event);
+        const bundle = yield* agents.get(event.hints.agent ?? agents.defaultAgent).pipe(Effect.result);
+        if (bundle._tag === "Failure") return reject("unknown_agent", bundle.failure.message);
+        const environment = environments.get(bundle.success.spec.environment);
+        if (environment === undefined) {
+          return reject("internal", `Agent "${bundle.success.spec.name}" names an unknown environment.`);
+        }
+        const repo = resolveRepository(bundle.success, environment, event.hints);
+        if ("refused" in repo) return reject("repository_not_allowed", repo.refused);
+        if (repo.baseBranch === branchName(event.task, event.externalSessionId)) {
+          return reject("repository_not_allowed", `"${repo.baseBranch}" is the session's own branch; it cannot be its base.`);
+        }
+        const { state, created } = yield* create({ requester: event.requester, task: event.task }, (now) =>
+          Machine.create(
+            {
+              key: sessionKey(event),
+              event,
+              bundle: bundle.success,
+              repo,
+              limits: effectiveLimits(
+                bundle.success.spec.limits,
+                environment.limits,
+                Option.getOrUndefined(settings.maxSessionSeconds),
+              ),
+              origin,
+            },
+            now,
+          ),
+        );
+        if (!created) return yield* startAgain(state, event);
+        return { _tag: "Accepted", replayed: false, session: yield* views.of(state) };
+      });
+
+    const prompt = (event: UserPrompted, credentials: SessionCredentials = {}): Op<PromptResult> =>
+      Effect.gen(function* () {
+        const current = yield* load;
+        if (current === null) return { _tag: "UnknownSession" };
+        const replayed = Machine.isDuplicateMessage(current.record, event.messageId);
+        const handTo = event.agent === undefined || event.agent === current.record.agent ? undefined : event.agent;
+        let target: AgentBundle | undefined;
+        const refuse = (reason: "handoff_not_allowed" | "unknown_agent", message: string) =>
+          commit((s) => Machine.refusePrompt(s, event.messageId, message)).pipe(
+            Effect.as<PromptResult>({ _tag: "Rejected", reason, message }),
+          );
+        if (handTo !== undefined && !replayed) {
+          const bundle = yield* agents.get(handTo).pipe(Effect.result);
+          if (bundle._tag === "Failure") {
+            return yield* refuse("unknown_agent", bundle.failure.message);
+          }
+          target = bundle.success;
+          const { record } = current;
+          const refusal = !Machine.canHandOffTo(record, handTo)
+            ? `Agent "${record.agent}" may not hand off to "${handTo}".`
+            : target.spec.environment !== record.environment
+              ? `Agent "${handTo}" works in another environment; start a new session for it.`
+              : record.status === "queued" || record.status === "provisioning"
+                ? `Agent "${record.agent}" has not run yet.`
+                : null;
+          if (refusal !== null) return yield* refuse("handoff_not_allowed", refusal);
+        }
+        const name = target?.spec.name;
+        const given = replayed ? {} : credentials;
+        const brings = Object.keys(given).length > 0;
+        const take = commit((s, now) =>
+          Machine.prompt(
+            s,
+            { text: event.body, messageId: event.messageId, at: event.at, handTo: name, credentials: brings },
+            now,
+          ),
+        );
+        const after = yield* brings ? runCredentials.bring(current.record.key, given, take) : take;
+        return after === null
+          ? { _tag: "UnknownSession" }
+          : { _tag: "Accepted", replayed, session: yield* views.of(after) };
+      });
+
+    return SessionRequests.of({
+      start,
+      prompt,
+      stop: commit((s, now) => Machine.stop(s, "user", now)).pipe(Effect.flatMap(views.orNull)),
+      requestStop: (event) =>
+        commit((s, now) => Machine.stopRequested(s, event, now)).pipe(Effect.flatMap(views.orNull)),
+      resume: commit(Machine.revive).pipe(Effect.flatMap(views.orNull)),
+      view: load.pipe(Effect.flatMap(views.orNull)),
+      authorize: (token) =>
+        Effect.gen(function* () {
+          const state = yield* load;
+          if (state === null) return null;
+          const { record } = state;
+          if (record.tokenHash === null || !LIVE.has(record.status)) return null;
+          return Crypto.timingSafeEqual(yield* Crypto.sha256Hex(token), record.tokenHash) ? grantOf(record) : null;
+        }),
+      audit: (calls) => Effect.asVoid(commit((s) => Machine.mcpCalled(s, calls))),
+    });
+  }),
+);

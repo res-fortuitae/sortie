@@ -1,112 +1,51 @@
 /**
  * One Durable Object per session, named `sessionKey(ref)`: the platform under
  * the session engine (`@sortie/session`). Its storage is the `SessionStore`,
- * the runner's hibernatable WebSocket the `RunnerChannel`, its alarm the
- * engine's clock. It decides nothing.
+ * the runner's hibernatable WebSocket the `RunnerChannel` (`SessionHost.ts`),
+ * its alarm the engine's clock. It decides nothing.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import {
-  ACK_TAG,
-  type CommandFrame,
-  ControlCommand,
-  DurableStore,
-  loadSettings,
-  RunnerChannel,
-  SessionStore,
-} from "@sortie/core";
 import { environments } from "@sortie/environments";
 import { Background, SessionEngine } from "@sortie/session";
-import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { bindBoatCalls, layerBoatProvider, SandboxBindings } from "./Boat.ts";
 import { engineRpc } from "./EngineRpc.ts";
-import { kvOver, storeOver } from "./Kv.ts";
+import { OBJECT_ERRORS, type ObjectError, type SessionRpc } from "./Rpc.ts";
 import { layerRegistries } from "./Services.ts";
 import { layerSession } from "./Session.ts";
-import { tenantLookup } from "./Stubs.ts";
-import TenantDO from "./TenantDO.ts";
+import { closeSockets, inEvent, layerRunnerChannel, layerSessionStore } from "./SessionHost.ts";
+import { SettingsConfig } from "./Settings.ts";
+import { layerTenantStubs } from "./Stubs.ts";
+import { layerTenantDO, TenantDO } from "./TenantDO.ts";
 import { layerHttpClient } from "./Upstream.ts";
 
 const RUNNER_TAG = "runner";
-type State = Cloudflare.DurableObjectState["Service"];
 
-const encodeCommand = Schema.encodeSync(ControlCommand);
+export class SessionDO extends Cloudflare.DurableObject<SessionDO, SessionRpc<ObjectError>>()("SessionDO", {
+  errors: OBJECT_ERRORS,
+}) {}
 
-/** Runtime calls are only made inside this object's own events. */
-const inEvent = <A, E>(effect: Effect.Effect<A, E, RuntimeContext>): Effect.Effect<A, E> =>
-  Effect.provide(effect, RuntimeContext.phantom);
-
-const layerStore = (state: State): Layer.Layer<SessionStore> => {
-  const failure = (operation: string) => (defect: unknown) =>
-    Effect.fail(new DurableStore.StoreError({ operation, key: "alarm", message: String(defect) }));
-  return Layer.succeed(SessionStore, {
-    ...storeOver(kvOver(state.storage)),
-    removeAll: inEvent(state.storage.deleteAll()).pipe(Effect.catchDefect(failure("removeAll"))),
-    setAlarm: (at) =>
-      inEvent(
-        Effect.gen(function* () {
-          const current = yield* state.storage.getAlarm();
-          if (at === current) return;
-          // "Now" may be said as 0, which workerd refuses.
-          yield* at === null ? state.storage.deleteAlarm() : state.storage.setAlarm(Math.max(1, at));
-        }),
-      ).pipe(Effect.catchDefect(failure("setAlarm"))),
-    getAlarm: inEvent(state.storage.getAlarm()).pipe(
-      Effect.map(Option.fromNullishOr),
-      Effect.catchDefect(failure("getAlarm")),
-    ),
-  });
-};
-
-const sockets = (state: State) => inEvent(state.getWebSockets(RUNNER_TAG));
-
-const closeSockets = (state: State, code: number, reason: string) =>
-  sockets(state).pipe(
-    Effect.flatMap(Effect.forEach((socket) => Effect.ignoreCause(socket.close(code, reason)), { discard: true })),
-  );
-
-const layerChannel = (state: State): Layer.Layer<RunnerChannel> => {
-  /** A socket may be closed already, and workerd throws then. */
-  const broadcast = (text: string) =>
-    sockets(state).pipe(
-      Effect.flatMap(
-        Effect.forEach((socket) =>
-          Effect.suspend(() => socket.send(text)).pipe(Effect.as(true), Effect.catchCause(() => Effect.succeed(false))),
-        ),
-      ),
-      Effect.map((sent) => sent.some((ok) => ok)),
-    );
-  return Layer.succeed(RunnerChannel, {
-    send: ({ seq, command }: CommandFrame) => broadcast(JSON.stringify({ ...encodeCommand(command), seq })),
-    ack: (seq) => Effect.asVoid(broadcast(JSON.stringify({ _tag: ACK_TAG, ack: seq }))),
-    connected: Effect.map(sockets(state), (open) => open.length > 0),
-    close: (reason) => closeSockets(state, 1000, reason),
-  });
-};
-
-export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
-  "SessionDO",
+export const layerSessionDO = SessionDO.make(
   Effect.gen(function* () {
     // ── construction phase ──
-    const settings = yield* loadSettings;
+    const settings = yield* SettingsConfig;
     const state = yield* Cloudflare.DurableObjectState;
-    const tenants = tenantLookup(yield* TenantDO);
-    const calls = yield* bindBoatCalls(environments);
+    const tenants = yield* TenantDO;
+    const { calls } = yield* bindBoatCalls(environments);
 
     return Effect.gen(function* () {
       // ── instance phase ──
+      const sockets = state.getWebSockets(RUNNER_TAG);
       const context = yield* Layer.build(
-        layerSession({ settings, environments, tenants }).pipe(
+        layerSession({ settings, environments }).pipe(
           Layer.provide(
             Layer.mergeAll(
-              layerStore(state),
-              layerChannel(state),
+              layerSessionStore(state.storage),
+              layerRunnerChannel(sockets),
               Layer.succeed(Background, { run: (effect) => inEvent(state.waitUntil(effect)) }),
               layerBoatProvider({
                 calls,
@@ -114,6 +53,7 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
                 boatEnvironment: settings.boat.environment,
               }),
               layerRegistries,
+              layerTenantStubs(tenants),
             ),
           ),
           Layer.provide(layerHttpClient),
@@ -136,11 +76,17 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
             return HttpServerResponse.text("invalid session token", { status: 401 });
           }
           // One runner per session: a reconnect replaces a stale socket.
-          yield* closeSockets(state, 4000, "replaced by a new connection");
+          yield* closeSockets(sockets, 4000, "replaced by a new connection");
           const [response] = yield* Cloudflare.upgrade({ tags: [RUNNER_TAG] });
           yield* engine.connected;
           return response;
-        }).pipe(Effect.orDie),
+        }).pipe(
+          Effect.catchTag("StoreError", (error) =>
+            Effect.logError("runner connection failed", error).pipe(
+              Effect.as(HttpServerResponse.text("try again", { status: 503 })),
+            ),
+          ),
+        ),
 
         webSocketMessage: (_socket: Cloudflare.WebSocket, message: string | ArrayBuffer) =>
           engine
@@ -154,5 +100,9 @@ export default class SessionDO extends Cloudflare.DurableObject<SessionDO>()(
           ),
       };
     });
-  }).pipe(Effect.provide(SandboxBindings)),
-) {}
+  }).pipe(
+    // The entry point of the object: an unusable deployment does not start.
+    Effect.orDie,
+    Effect.provide(SandboxBindings),
+  ),
+).pipe(Layer.provide(layerTenantDO));

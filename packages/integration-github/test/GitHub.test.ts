@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { AgentName, layerTriggerAllowlist, reportEvent, sessionKey } from "@sortie/core";
 import type { HandoffResult, InboundEvent, InboundRequest, Integration, ReporterContext, SessionEvent, SessionEventBody, SessionStarted } from "@sortie/core";
-import { GitHubApiError } from "@sortie/github";
+import { GitHubError } from "@sortie/github";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -48,6 +48,8 @@ beforeAll(async () => {
 
 const SECRET = "ghwh_secret";
 const OWNER = 1001;
+/** When the fake's comments are written. */
+const AT = Date.parse("2026-12-03T12:00:00Z");
 const STRANGER = { id: 6666, login: "eve", type: "User" };
 
 const run = <A, E>(
@@ -251,6 +253,7 @@ describe("starting", () => {
         commentCount: "1",
       },
       messageId: "comment:555",
+      at: AT,
     });
   });
 
@@ -317,7 +320,7 @@ describe("forks", () => {
   test("a head that cannot be checked does not start", async () => {
     const github = memoryGitHub();
     github.state.fail = (operation) =>
-      operation === "getPullRequest" ? Effect.fail(new GitHubApiError({ operation, kind: "server", message: "down" })) : Effect.void;
+      operation === "getPullRequest" ? Effect.fail(new GitHubError({ operation, kind: "server", message: "down" })) : Effect.void;
     expect(await decode(issueComment({ text: "/sortie coder x", onPullRequest: true }), github)).toEqual([]);
     expect(github.state.comments.map((c) => c.body)).toEqual([LOOKUP_REFUSAL]);
   });
@@ -362,6 +365,7 @@ describe("steering", () => {
         author: { id: "1001", name: "octo-fake" },
         body: "also add a test",
         messageId: "comment:77",
+        at: AT,
       },
     ]);
   });
@@ -382,8 +386,19 @@ describe("steering", () => {
         tenantId: "50001",
         externalSessionId: "100001#12",
         author: { id: "1001", name: "octo-fake" },
+        messageId: "comment:555",
+        at: AT,
       },
     ]);
+  });
+
+  test("an event always fits a queue message", async () => {
+    const huge = "\u6f22\"\u{1f600}".repeat(16_000);
+    const [event] = await decode(issueComment({ text: `/sortie coder ${huge}`, body: huge, title: huge }));
+    expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThan(120_000);
+    expect(event).toMatchObject({ task: { body: expect.stringMatching(/\[truncated\]$/) } });
+    const [prompt] = await decode(issueComment({ text: huge }));
+    expect(Buffer.byteLength(JSON.stringify(prompt))).toBeLessThan(60_000);
   });
 });
 
@@ -423,7 +438,7 @@ describe("untrusted text", () => {
 
   test("enrich keeps the event when GitHub is down", async () => {
     const github = memoryGitHub();
-    github.state.fail = (operation) => Effect.fail(new GitHubApiError({ operation, kind: "server", message: "down" }));
+    github.state.fail = (operation) => Effect.fail(new GitHubError({ operation, kind: "server", message: "down" }));
     const event = await started(issueComment({ text: "/sortie coder x", commentCount: 3 }));
     expect(await run((integration) => integration.enrich!(event), github)).toEqual(event);
   });
@@ -494,7 +509,7 @@ describe("acknowledge", () => {
     const github = memoryGitHub();
     github.state.fail = (operation) =>
       operation === "react" || operation === "createCheckRun"
-        ? Effect.fail(new GitHubApiError({ operation, kind: "forbidden", message: "no" }))
+        ? Effect.fail(new GitHubError({ operation, kind: "forbidden", message: "no" }))
         : Effect.void;
     await run((i) => i.acknowledge(event), github);
     expect(github.state.comments).toHaveLength(1);
@@ -541,7 +556,7 @@ describe("deliver", () => {
       await run((i) => i.acknowledge(event), github);
       let left = 1;
       github.state.fail = (operation) =>
-        operation === dies && left-- > 0 ? Effect.fail(new GitHubApiError({ operation, kind: "server", message: "502" })) : Effect.void;
+        operation === dies && left-- > 0 ? Effect.fail(new GitHubError({ operation, kind: "server", message: "502" })) : Effect.void;
       const failed = make(1, { _tag: "Failed", handoff: handoff({ outcome: "failed", pushed: false, error: { code: "internal", message: "boom" } }) });
       for (let attempt = 0; attempt < 3; attempt++) await run((i) => Effect.ignore(i.deliver!(failed, context)), github);
       const texts = github.state.comments.map((c) => c.body);
@@ -628,9 +643,9 @@ describe("deliver", () => {
 
   test("errors say whether and when to retry", async () => {
     const { context, make } = await session();
-    const fails = async (error: Partial<GitHubApiError> & Pick<GitHubApiError, "kind">) => {
+    const fails = async (error: Partial<GitHubError> & Pick<GitHubError, "kind">) => {
       const github = memoryGitHub();
-      github.state.fail = (operation) => Effect.fail(new GitHubApiError({ operation, message: "x", ...error }));
+      github.state.fail = (operation) => Effect.fail(new GitHubError({ operation, message: "x", ...error }));
       return run((i) => Effect.flip(i.deliver!(make(1, { _tag: "Warning", text: "w" }), context)), github);
     };
     expect(await fails({ kind: "rate_limited", retryAfterMs: 42_000 })).toMatchObject({ retryable: true, retryAfterMs: 42_000 });

@@ -9,7 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { AgentAuthMismatch, AgentFailure, type AgentEvent } from "../src/AgentRunner.ts";
 import { layerCheckpointer } from "../src/Checkpointer.ts";
 import { layerPublisher } from "../src/Publisher.ts";
-import { layerSessionProgressNone, runSession } from "../src/Session.ts";
+import { reported, session, SessionProgress } from "../src/Session.ts";
 import { GitError } from "../src/Workspace.ts";
 import {
   layerAgentMemory,
@@ -33,7 +33,7 @@ const scenario = <A, E>(
   Effect.runPromise(
     Effect.gen(function* () {
       if (options.before) yield* options.before;
-      const fiber = yield* Effect.forkChild(runSession);
+      const fiber = yield* Effect.forkChild(reported(session));
       yield* settle;
       return yield* body(fiber);
     }).pipe(
@@ -47,7 +47,7 @@ const scenario = <A, E>(
               layerWorkspaceMemory,
               layerAgentMemory,
               layerProcessesFake,
-              layerSessionProgressNone,
+              Layer.succeed(SessionProgress, { set: () => Effect.void }),
             ),
           ),
           Layer.provideMerge(layerStarted(options.request)),
@@ -292,6 +292,20 @@ describe("runSession", () => {
       }),
     ),
   );
+
+  test("a bug in the conversation publishes what there is first", () =>
+    scenario((fiber) =>
+      Effect.gen(function* () {
+        const agent = yield* TestAgent;
+        yield* agent.dieOn("crash");
+        yield* emit(ended("one"));
+        yield* (yield* TestWorkspace).edit;
+        yield* command("crash");
+        yield* Fiber.await(fiber);
+        expect((yield* (yield* TestControl).tags).slice(-3)).toEqual(["Pushing", "Pushed", "Failed"]);
+        expect(yield* last).toMatchObject({ code: "internal" });
+      }),
+    ));
 
   test("a workspace that cannot be prepared fails the session", () =>
     scenario(

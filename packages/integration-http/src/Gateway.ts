@@ -1,10 +1,8 @@
 /** What the HTTP API needs of the session engine; the control plane implements it over its RPC. */
 import type {
   AgentNotFound,
-  ConcurrencyLimit,
   MessageAccepted,
   RepositoryNotAllowed,
-  SessionClosed,
   SessionNotFound,
   SessionStatus,
   SessionView,
@@ -54,11 +52,11 @@ export class SessionGateway extends Context.Service<
     /** Idempotent by `sessionKey`: an existing session answers its status and nothing starts. */
     readonly create: (
       request: GatewayCreate,
-    ) => Effect.Effect<SessionStatus, AgentNotFound | RepositoryNotAllowed | ConcurrencyLimit | Unavailable>;
+    ) => Effect.Effect<SessionStatus, AgentNotFound | RepositoryNotAllowed | Unavailable>;
     /** Idempotent by `messageId`. */
     readonly message: (
       request: GatewayMessage,
-    ) => Effect.Effect<MessageAccepted, SessionNotFound | SessionClosed | ConcurrencyLimit | Unavailable>;
+    ) => Effect.Effect<MessageAccepted, SessionNotFound | Unavailable>;
     /** Idempotent; the state after the request was taken. */
     readonly stop: (request: GatewaySession) => Effect.Effect<SessionView, SessionNotFound | Unavailable>;
     readonly status: (request: GatewaySession) => Effect.Effect<SessionView, SessionNotFound | Unavailable>;

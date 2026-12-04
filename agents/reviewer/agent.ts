@@ -16,7 +16,7 @@ export default defineAgent({
     builtin: ["Read", "Glob", "Grep", "Bash"],
     allow: ["Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)"],
   },
-  mcp: { linear: { allow: ["get_issue", "list_comments"] } },
+  mcp: { board: {}, linear: { allow: ["get_issue", "list_comments"] } },
   handoffs: ["coder"],
   limits: { maxTurns: 60, maxBudgetUsd: 8 },
   result: Review,

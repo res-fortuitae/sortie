@@ -6,6 +6,8 @@
  */
 import * as Effect from "effect/Effect";
 import { Crypto } from "@sortie/core";
+import { randomUuid } from "./http.ts";
+import { type SignedWebhook } from "./send.ts";
 import { issueComment, label, pullRequest, repository, reviewComment, simpleUser, webhookIssue, type UserInfo } from "./github-shapes.ts";
 
 export interface GitHubWebhookOptions {
@@ -47,7 +49,7 @@ export interface GitHubEvent {
 
 const API = "https://api.github.com";
 const WEB = "https://github.com";
-export const DEFAULT_SENDER: UserInfo = { id: 1001, login: "octo-fake", type: "User" };
+const DEFAULT_SENDER: UserInfo = { id: 1001, login: "octo-fake", type: "User" };
 const DEFAULT_SHA = "0123456789abcdef0123456789abcdef01234567";
 
 const resolve = (options: GitHubWebhookOptions) => {
@@ -227,27 +229,22 @@ export const pingEvent = (): GitHubEvent => ({
   },
 });
 
-export interface SignedGitHubWebhook {
-  readonly body: string;
-  readonly headers: Record<string, string>;
-}
+const signGitHubWebhook = (secret: string, { event, payload }: GitHubEvent): Effect.Effect<SignedWebhook> =>
+  Effect.gen(function* () {
+    const body = JSON.stringify(payload);
+    return {
+      body,
+      headers: {
+        "content-type": "application/json",
+        "user-agent": "GitHub-Hookshot/fake",
+        "x-github-delivery": yield* randomUuid,
+        "x-github-event": event,
+        "x-github-hook-id": "1",
+        "x-hub-signature-256": `sha256=${yield* Crypto.hmacSha256Hex(secret, body)}`,
+      },
+    };
+  });
 
-export const signedGitHubWebhook = async (secret: string, { event, payload }: GitHubEvent): Promise<SignedGitHubWebhook> => {
-  const body = JSON.stringify(payload);
-  return {
-    body,
-    headers: {
-      "content-type": "application/json",
-      "user-agent": "GitHub-Hookshot/fake",
-      "x-github-delivery": crypto.randomUUID(),
-      "x-github-event": event,
-      "x-github-hook-id": "1",
-      "x-hub-signature-256": `sha256=${await Effect.runPromise(Crypto.hmacSha256Hex(secret, body))}`,
-    },
-  };
-};
-
-export const sendGitHubWebhook = async (url: string, secret: string, event: GitHubEvent): Promise<Response> => {
-  const signed = await signedGitHubWebhook(secret, event);
-  return fetch(url, { method: "POST", headers: signed.headers, body: signed.body });
-};
+/** For code that is not an effect. */
+export const signedGitHubWebhook = (secret: string, event: GitHubEvent): Promise<SignedWebhook> =>
+  Effect.runPromise(signGitHubWebhook(secret, event));

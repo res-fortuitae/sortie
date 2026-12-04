@@ -98,7 +98,7 @@ export const systemPromptAppend = (record: Pick<SessionRecord, "branch" | "repo"
 
 const toWebSocketOrigin = (origin: string): string => origin.replace(/^http(s?):/i, (_, s: string) => `ws${s}:`);
 
-export const vmUrls = (vmOrigin: string, key: SessionKey, repo: { readonly owner: string; readonly name: string }) => {
+const vmUrls = (vmOrigin: string, key: SessionKey, repo: { readonly owner: string; readonly name: string }) => {
   const base = vmOrigin.replace(/\/+$/, "");
   return {
     controlUrl: `${toWebSocketOrigin(base)}/vm/${key}/ws`,
@@ -150,6 +150,8 @@ export const buildStartRequest = (options: {
   readonly token: Redacted.Redacted<string>;
   readonly bundle: AgentBundle;
   readonly oauthToken: Redacted.Redacted<string> | null;
+  /** Of the bundle's, those that can be used. */
+  readonly mcpServers: ReadonlyArray<string>;
   readonly workdir: string;
   readonly setupCommands: ReadonlyArray<string>;
   readonly git: GitIdentity;
@@ -180,7 +182,7 @@ export const buildStartRequest = (options: {
       maxBudgetUsd: Math.max(0, record.limits.maxBudgetUsd - record.costUsd),
       maxTurns: record.limits.maxTurns,
     },
-    mcp: Object.keys(bundle.spec.mcp).map((server) => ({
+    mcp: options.mcpServers.map((server) => ({
       server: McpServerName.make(server),
       url: `${urls.mcpBaseUrl}/${server}`,
     })),
@@ -192,7 +194,13 @@ export const buildStartRequest = (options: {
   };
 };
 
-export const pullRequestTitle = (task: Task): string => (task.identifier ? `${task.identifier}: ${task.title}` : task.title);
+/** GitHub's limit. */
+const MAX_PULL_TITLE = 256;
+
+export const pullRequestTitle = (task: Task): string => {
+  const title = (task.displayTitle ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim() || task.title;
+  return clamp(task.identifier ? `${task.identifier}: ${title}` : title, MAX_PULL_TITLE);
+};
 
 export const pullRequestBody = (input: SessionInput): string =>
   [

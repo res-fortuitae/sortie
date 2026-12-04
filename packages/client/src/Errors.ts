@@ -76,17 +76,6 @@ export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()("sess
   sessionId: Schema.String,
 }) {}
 
-/** Ended, and its agent does not allow revival. */
-export class SessionClosed extends Schema.TaggedError<SessionClosed>()("session_closed", {
-  message,
-  sessionId: Schema.String,
-}) {}
-
-export class ConcurrencyLimit extends Schema.TaggedError<ConcurrencyLimit>()("concurrency_limit", {
-  message,
-  retryAfterSeconds: Schema.Int,
-}) {}
-
 const code = { _tag: "error" } as const;
 const retryBody = <const Tag extends string>(tag: Tag) =>
   Schema.Struct({ error: Schema.Literal(tag), message, retryAfterSeconds: Schema.Int });
@@ -106,7 +95,6 @@ export const Wire = {
   KeyReused: KeyReused.pipe(Schema.encodeKeys(code), HttpApiSchema.status(409)),
   RequestInProgress: RequestInProgress.pipe(Schema.encodeKeys(code), HttpApiSchema.status(409)),
   SessionNotFound: SessionNotFound.pipe(Schema.encodeKeys(code), HttpApiSchema.status(404)),
-  SessionClosed: SessionClosed.pipe(Schema.encodeKeys(code), HttpApiSchema.status(409)),
   Unavailable: Unavailable.pipe(
     HttpApiSchema.encodeToWithHeaders(
       { body: retryBody("unavailable").pipe(HttpApiSchema.status(503)), headers: retryHeaders },
@@ -114,18 +102,6 @@ export const Wire = {
         decode: ({ body }) => new Unavailable(body),
         encode: ({ message, retryAfterSeconds }) => ({
           body: { error: "unavailable" as const, message, retryAfterSeconds },
-          headers: { "retry-after": retryAfterSeconds },
-        }),
-      },
-    ),
-  ),
-  ConcurrencyLimit: ConcurrencyLimit.pipe(
-    HttpApiSchema.encodeToWithHeaders(
-      { body: retryBody("concurrency_limit").pipe(HttpApiSchema.status(429)), headers: retryHeaders },
-      {
-        decode: ({ body }) => new ConcurrencyLimit(body),
-        encode: ({ message, retryAfterSeconds }) => ({
-          body: { error: "concurrency_limit" as const, message, retryAfterSeconds },
           headers: { "retry-after": retryAfterSeconds },
         }),
       },

@@ -7,8 +7,8 @@ export interface UntrustedText {
   readonly text: string;
 }
 
-export const MAX_BLOCK_CHARS = 8_000;
-export const MAX_CONTEXT_CHARS = 40_000;
+const MAX_BLOCK_CHARS = 8_000;
+const MAX_CONTEXT_CHARS = 40_000;
 
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const MARKDOWN_IMAGE = /!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])/g;

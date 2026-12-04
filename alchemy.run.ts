@@ -2,7 +2,7 @@
  * The whole system as one Alchemy stack. `bun run dev` runs the Worker +
  * Durable Objects locally in workerd; session sandboxes run on Boat
  * (boat.dev), so the stack needs Boat credentials (`BOAT_API_KEY`, or
- * `alchemy profile edit --reconfigure Boat`) and a public `VM_PUBLIC_URL`
+ * `alchemy profile edit --add Boat`) and a public `VM_PUBLIC_URL`
  * tunnelled to the local Worker.
  *
  *   Linear ─webhook─▶ ControlPlane Worker ─Queue─▶ SessionDO ─CreateSandbox─▶ Boat sandbox (runner)

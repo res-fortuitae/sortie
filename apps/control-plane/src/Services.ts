@@ -10,44 +10,36 @@ import {
   layerIds,
   layerTriggerAllowlist,
   type McpServerRegistry,
-  type Settings,
   type TenantTokens,
   type TriggerAllowlist,
 } from "@sortie/core";
-import { type GitHub, type GitHubSettings, layerGitHub, layerGitHubApi } from "@sortie/github";
+import { type GitHub, type GitHubApi, type GitHubApp, layerGitHubApiOnApp, layerGitHubApp, layerGitHubOnApp } from "@sortie/github";
 import type { SlackThreads } from "@sortie/integration-slack";
-import { RescueLinks } from "@sortie/session";
+import type { RescueLinks } from "@sortie/session";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
-import * as Redacted from "effect/Redacted";
-import { IntegrationsLive } from "./Integrations.ts";
-import type { PendingStarts } from "./PendingStarts.ts";
-import { layerOwnerStores, ownerStore, type OwnerStores } from "./OwnerStores.ts";
+import { type ConfigServices, layerConfig } from "./Config.ts";
+import { type InstallFlows, layerInstallFlows } from "./InstallFlows.ts";
+import { layerIntegrations } from "./Integrations.ts";
+import { layerOwnerStore, layerOwnerStores, type OwnerStores } from "./OwnerStores.ts";
 import { layerRescueLinks } from "./Rescue.ts";
-import type { TenantLookup } from "./Tokens.ts";
-
-export const githubSettings = (settings: Settings): GitHubSettings => ({
-  appId: settings.github.appId,
-  appSlug: settings.github.appSlug,
-  privateKey: Redacted.value(settings.github.privateKey),
-  clientId: settings.github.clientId,
-  clientSecret: Redacted.value(settings.github.clientSecret),
-  apiUrl: settings.github.apiUrl,
-  webUrl: settings.github.webUrl,
-  gitUrl: settings.github.gitUrl,
-});
+import type { Tenants } from "./Rpc.ts";
+import type { Settings } from "./Settings.ts";
+import { layerTenantTokens } from "./Tokens.ts";
 
 export type ControlPlaneServices =
-  | Integrations
-  | TenantTokens
+  | ConfigServices
   | GitHub
-  | AgentRegistry
-  | McpServerRegistry
-  | TriggerAllowlist
+  | GitHubApi
+  | GitHubApp
   | Ids
+  | InstallFlows
+  | Integrations
   | OwnerStores
-  | RescueLinks;
+  | RescueLinks
+  | TenantTokens
+  | TriggerAllowlist;
 
 /** What this deployment declares. A bad declaration is a build error, not a runtime state. */
 export const layerRegistries: Layer.Layer<AgentRegistry | McpServerRegistry> = Layer.mergeAll(
@@ -58,22 +50,26 @@ export const layerRegistries: Layer.Layer<AgentRegistry | McpServerRegistry> = L
 /** `threads`: which Slack threads are sessions, asked at the edge only. */
 export const layerControlPlane = (
   settings: Settings,
-  tenants: TenantLookup,
-  threads: Layer.Layer<SlackThreads, never, PendingStarts>,
-): Layer.Layer<
-  Exclude<ControlPlaneServices, AgentRegistry | McpServerRegistry>,
-  never,
-  AgentRegistry | McpServerRegistry | HttpClient.HttpClient
-> =>
-  IntegrationsLive(settings, tenants).pipe(
-    Layer.provide(Layer.mergeAll(layerGitHubApi(githubSettings(settings)), threads)),
+  threads: Layer.Layer<SlackThreads, never, OwnerStores>,
+): Layer.Layer<ControlPlaneServices, never, AgentRegistry | HttpClient.HttpClient | Tenants> =>
+  layerIntegrations(settings).pipe(
+    Layer.provide(threads),
     Layer.provideMerge(
       Layer.mergeAll(
-        layerGitHub(githubSettings(settings)),
-        layerTriggerAllowlist(settings.owner),
+        layerTenantTokens,
+        layerOwnerStores.pipe(Layer.provide(layerOwnerStore)),
+        layerGitHubOnApp,
+        layerGitHubApiOnApp,
+        layerRescueLinks,
+      ),
+    ),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        layerConfig(settings),
+        layerGitHubApp(settings.github),
         layerIds.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
-        layerOwnerStores(settings, ownerStore(tenants)),
-        layerRescueLinks(settings.encryptionKey, settings.publicUrl),
+        layerInstallFlows(settings),
+        layerTriggerAllowlist(settings.owner),
       ),
     ),
   );

@@ -50,6 +50,7 @@ const StoppedEvent = Schema.Struct({
   channel: Schema.String,
   thread_ts: Schema.String,
   user: Schema.String,
+  event_ts: opt(Schema.String),
 });
 
 const Authorization = Schema.Struct({ user_id: opt(Schema.String), is_bot: opt(Schema.Boolean) });
@@ -80,7 +81,7 @@ const BlockActions = Schema.Struct({
   trigger_id: Schema.String,
   team: opt(Schema.Struct({ id: Schema.String })),
   user: Schema.Struct({ id: Schema.String, team_id: opt(Schema.String) }),
-  actions: Schema.Array(Schema.Struct({ action_id: Schema.String, value: opt(Schema.String) })),
+  actions: Schema.Array(Schema.Struct({ action_id: Schema.String, value: opt(Schema.String), action_ts: opt(Schema.String) })),
 });
 
 /** Channel plus thread root: one session. */
@@ -94,6 +95,12 @@ export const externalSessionId = (thread: Thread): string => `${thread.channel}:
 export const parseThread = (id: string): Option.Option<Thread> => {
   const match = /^([A-Z0-9]+):(\d+\.\d+)$/.exec(id);
   return match?.[1] && match[2] ? Option.some({ channel: match[1], threadTs: match[2] }) : Option.none();
+};
+
+/** Epoch ms of a Slack timestamp (seconds, with a fraction). */
+export const epochMs = (ts: string | undefined): number | undefined => {
+  const ms = Math.floor(Number(ts ?? "x") * 1000);
+  return Number.isSafeInteger(ms) ? ms : undefined;
 };
 
 export interface Actor {
@@ -119,7 +126,15 @@ export type Incoming =
       readonly text: string;
       readonly retry: boolean;
     }
-  | { readonly _tag: "Stop"; readonly actor: Actor; readonly thread: Thread }
+  | {
+      readonly _tag: "Stop";
+      readonly actor: Actor;
+      readonly thread: Thread;
+      /** Kept across Slack's retries. */
+      readonly id: string;
+      /** Slack's timestamp of the request. */
+      readonly ts: string | undefined;
+    }
   | {
       readonly _tag: "Slash";
       readonly actor: Actor;
@@ -190,6 +205,8 @@ const parseEvent = Effect.fnUntraced(function* (body: string, retry: boolean): E
         _tag: "Stop",
         actor: { teamId: envelope.team_id, userId: event.user },
         thread: { channel: event.channel, threadTs: event.thread_ts },
+        id: envelope.event_id,
+        ts: event.event_ts ?? undefined,
       };
     }
     default:
@@ -208,7 +225,13 @@ const parseInteraction = Effect.fnUntraced(function* (payload: string): Effect.f
   if (!teamId || (interaction.user.team_id && interaction.user.team_id !== teamId)) {
     return ignored("sender from another workspace");
   }
-  return { _tag: "Stop", actor: { teamId, userId: interaction.user.id }, thread: thread.value };
+  return {
+    _tag: "Stop",
+    actor: { teamId, userId: interaction.user.id },
+    thread: thread.value,
+    id: interaction.trigger_id,
+    ts: stop?.action_ts ?? undefined,
+  };
 });
 
 const parseForm = Effect.fnUntraced(function* (body: string): Effect.fn.Return<Incoming, InvalidWebhook> {

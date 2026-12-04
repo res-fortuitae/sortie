@@ -1,6 +1,8 @@
 node_modules
 .alchemy
 .env
+.env.*
+!.env.example
 *.pem
 .tsbuild
 *.tsbuildinfo

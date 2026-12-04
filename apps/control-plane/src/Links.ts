@@ -6,6 +6,7 @@
 import { Crypto } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import { trimOrigin } from "./Config.ts";
 
 export const SETTINGS_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const OAUTH_STATE_TTL_MS = 15 * 60 * 1000;
@@ -115,9 +116,6 @@ export const verifyForm = (secret: string, token: string, form: string, now?: nu
   verifyPurpose(secret, token, "form", now).pipe(
     Effect.map((claims) => claims !== undefined && str(claims, "form") === form),
   );
-
-/** Strip a trailing slash so paths can be appended with a leading one. */
-export const trimOrigin = (origin: string): string => origin.replace(/\/+$/, "");
 
 /** `https://…/settings?t=<signed>` for a user (optionally tied to a session). */
 export const settingsUrl = (

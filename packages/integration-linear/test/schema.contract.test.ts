@@ -17,7 +17,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Crypto, TenantTokens } from "@sortie/core";
-import type { InboundEvent, Integration, LinearSettings, Reporter, SessionEventBody } from "@sortie/core";
+import type { InboundEvent, Integration, Reporter, SessionEventBody } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -38,7 +38,7 @@ import {
   validate,
 } from "graphql";
 import type { GraphQLField, GraphQLObjectType, GraphQLOutputType, OperationDefinitionNode } from "graphql";
-import { AgentSessionEvent, decodeWebhook, GRAPHQL_DOCUMENTS, LinearIntegration, layerLinear } from "../src/index.ts";
+import { AgentSessionEvent, decodeWebhook, GRAPHQL_DOCUMENTS, LinearIntegration, layerLinear, type LinearSettings, makeLinearInstall } from "../src/index.ts";
 import { eventOf, handoff } from "./Events.ts";
 import { allowing } from "./Owner.ts";
 import { fakeHttp, json } from "./FakeHttp.ts";
@@ -119,7 +119,8 @@ const schemaBackedLinear = () => {
         return yield* f(yield* LinearIntegration);
       }).pipe(Effect.provide(layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(http.layer, tokensLayer, owner))))),
     );
-  return { sent, run };
+  const install = makeLinearInstall(settings).pipe(Effect.provide(http.layer));
+  return { sent, run, install };
 };
 
 const signedRequest = async (payload: unknown) => {
@@ -193,8 +194,10 @@ const exerciseAll = async () => {
     { _tag: "Stopped", handoff: handoff({ outcome: "stopped" }) },
   ];
   for (const [i, body] of bodies.entries()) await linear.run((l) => l.deliver!(eventOf(i + 1, body), context));
-  const installed = await linear.run((l) =>
-    l.install!.complete({ redirectUri: "https://worker.test/oauth/linear/callback", code: "c" }),
+  const installed = await Effect.runPromise(
+    Effect.flatMap(linear.install, (flow) =>
+      flow.complete({ redirectUri: "https://worker.test/oauth/linear/callback", code: "c" }),
+    ),
   );
   const decoded = await linear.run((l) =>
     Effect.promise(() => signedRequest(minimalCreated())).pipe(Effect.flatMap(l.decode)),

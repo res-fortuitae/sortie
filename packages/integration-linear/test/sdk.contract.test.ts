@@ -25,17 +25,13 @@ import {
   LinearWebhookClient,
 } from "@linear/sdk/webhooks";
 import type { AgentSessionEventWebhookPayload, LinearWebhookPayload } from "@linear/sdk/webhooks";
-import { TenantTokens } from "@sortie/core";
-import type { InboundEvent, LinearSettings } from "@sortie/core";
+import type { InboundEvent } from "@sortie/core";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { decodeWebhook, LinearIntegration, layerLinear, MAX_SKEW_MS, OAUTH_SCOPES } from "../src/index.ts";
-import { allowing } from "./Owner.ts";
+import { decodeWebhook, MAX_SKEW_MS, OAUTH_SCOPES, type LinearSettings, makeLinearInstall } from "../src/index.ts";
 import { fakeHttp } from "./FakeHttp.ts";
 
-const owner = allowing("user-1");
 const SECRET = "lin_wh_contract_secret";
 const NOW = Date.UTC(2026, 10, 18, 12, 0, 0);
 
@@ -309,17 +305,10 @@ describe("OAuth install vs Linear's docs", () => {
       apiUrl: "https://api.linear.app",
       authorizeUrl: "https://linear.app/oauth/authorize",
     };
-    const tokens = Layer.succeed(TenantTokens)({ accessToken: () => Effect.succeed("tok") });
-    const href = await Effect.runPromise(
-      Effect.gen(function* () {
-        const l = yield* LinearIntegration;
-        return l.install!.authorizeUrl({ redirectUri: "https://worker.test/install/linear/callback", state: "st" });
-      }).pipe(
-        Effect.provide(
-          layerLinear(settings).pipe(Layer.provide(Layer.mergeAll(fakeHttp(() => new Response(null, { status: 500 })).layer, tokens, owner))),
-        ),
-      ),
+    const install = await Effect.runPromise(
+      makeLinearInstall(settings).pipe(Effect.provide(fakeHttp(() => new Response(null, { status: 500 })).layer)),
     );
+    const href = install.authorizeUrl({ redirectUri: "https://worker.test/install/linear/callback", state: "st" });
     const url = new URL(href);
     expect(`${url.origin}${url.pathname}`).toBe("https://linear.app/oauth/authorize");
     for (const k of url.searchParams.keys()) expect(DOCUMENTED_AUTHORIZE_PARAMS.has(k)).toBe(true);

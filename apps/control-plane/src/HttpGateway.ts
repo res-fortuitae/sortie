@@ -17,19 +17,20 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { trimOrigin } from "./Links.ts";
-import type { SessionLookup } from "./Rpc.ts";
+import { PublicOrigin } from "./Config.ts";
+import { type CallError, Sessions } from "./Rpc.ts";
 import { requestUrl } from "./Upstream.ts";
 
 const unavailable = new Unavailable({ message: "The session could not be reached.", retryAfterSeconds: 5 });
 
-/** A Durable Object call fails by dying; the reason may quote what was sent. */
-const call = <A, E>(operation: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E | Unavailable> =>
+const call = <A>(operation: string, effect: Effect.Effect<A, CallError>): Effect.Effect<A, Unavailable> =>
   effect.pipe(
-    Effect.catchDefect(() => Effect.logError(`v1: ${operation} failed`).pipe(Effect.andThen(Effect.fail(unavailable)))),
+    Effect.catch((error) =>
+      Effect.logError(`v1: ${operation} failed (${error._tag})`).pipe(Effect.andThen(Effect.fail(unavailable))),
+    ),
   );
 
-export const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lingering">): SessionStatus => {
+const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lingering">): SessionStatus => {
   switch (status) {
     case "provisioning":
       return "starting";
@@ -40,7 +41,7 @@ export const toStatus = ({ status, lingering }: Pick<EngineView, "status" | "lin
   }
 };
 
-export const toView = (view: EngineView): SessionView => ({
+const toView = (view: EngineView): SessionView => ({
   sessionId: SessionId.make(view.externalSessionId),
   agent: view.agent,
   status: toStatus(view),
@@ -59,28 +60,25 @@ export const toView = (view: EngineView): SessionView => ({
 
 const encodeCredentials = Schema.encodeEffect(Schema.Record(Schema.String, SessionMcpCredential));
 
-export const layerSessionGateway = (
-  sessions: SessionLookup,
-  publicUrl: Option.Option<string>,
-): Layer.Layer<SessionGateway, never, AgentRegistry> =>
+export const layerSessionGateway: Layer.Layer<SessionGateway, never, AgentRegistry | PublicOrigin | Sessions> =
   Layer.effect(
     SessionGateway,
     Effect.gen(function* () {
       const agents = yield* AgentRegistry;
+      const sessions = yield* Sessions;
+      const publicOrigin = yield* PublicOrigin;
 
       /** Where the request arrived; a gateway call is always made while one is handled. */
       const origin = Effect.serviceOption(HttpServerRequest).pipe(
         Effect.map((request) =>
-          trimOrigin(
-            Option.getOrElse(publicUrl, () => Option.match(request, { onNone: () => "", onSome: (r) => requestUrl(r).origin })),
-          ),
+          publicOrigin.resolve(Option.match(request, { onNone: () => "", onSome: (r) => requestUrl(r).origin })),
         ),
       );
 
       const found = <A>(sessionId: string, value: A | null): Effect.Effect<A, SessionNotFound> =>
         value === null ? Effect.fail(new SessionNotFound({ sessionId, message: "No such session." })) : Effect.succeed(value);
 
-      const view = (operation: string, { sessionId }: GatewaySession, effect: Effect.Effect<EngineView | null>) =>
+      const view = (operation: string, { sessionId }: GatewaySession, effect: Effect.Effect<EngineView | null, CallError>) =>
         call(operation, effect).pipe(
           Effect.flatMap((value) => found(sessionId, value)),
           Effect.map(toView),
@@ -89,7 +87,7 @@ export const layerSessionGateway = (
       return SessionGateway.of({
         create: ({ sessionKey, agent, event }) =>
           Effect.gen(function* () {
-            const result = yield* call("create", sessions(sessionKey).start(event, yield* origin));
+            const result = yield* call("create", sessions.get(sessionKey).start(event, yield* origin));
             if (result._tag === "Accepted") return toStatus(result.session);
             switch (result.code) {
               case "repository_not_allowed":
@@ -109,7 +107,7 @@ export const layerSessionGateway = (
             const encoded = yield* Effect.orDie(encodeCredentials(credentials));
             const result = yield* call(
               "message",
-              sessions(sessionKey).prompt(
+              sessions.get(sessionKey).prompt(
                 {
                   _tag: "UserPrompted",
                   source: SOURCE,
@@ -127,10 +125,10 @@ export const layerSessionGateway = (
             if (result._tag === "Rejected") return yield* unavailable;
             return yield* new SessionNotFound({ sessionId, message: "No such session." });
           }),
-        stop: (request) => view("stop", request, sessions(request.sessionKey).stop()),
-        status: (request) => view("status", request, sessions(request.sessionKey).status()),
+        stop: (request) => view("stop", request, sessions.get(request.sessionKey).stop()),
+        status: (request) => view("status", request, sessions.get(request.sessionKey).status()),
         events: ({ sessionKey, sessionId, after, limit }) =>
-          call("events", sessions(sessionKey).events(after, limit)).pipe(Effect.flatMap((page) => found(sessionId, page))),
+          call("events", sessions.get(sessionKey).events(after, limit)).pipe(Effect.flatMap((page) => found(sessionId, page))),
       });
     }),
   );

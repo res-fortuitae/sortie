@@ -11,7 +11,10 @@ import {
   IntegrationError,
   Integrations,
   layerEventOutbox,
+  layerMcpServers,
   makeIntegrations,
+  McpServerName,
+  type McpServerRegistry,
   type PullRequests,
   PullRequestFailed,
   PullRequests as PullRequestsTag,
@@ -185,7 +188,8 @@ export type Infra =
   | ModelKeys
   | SessionSecrets
   | RescueLinks
-  | Background;
+  | Background
+  | McpServerRegistry;
 
 export interface Options {
   readonly agents?: readonly [AgentBundle, ...ReadonlyArray<AgentBundle>];
@@ -215,12 +219,16 @@ const layerInfra = (options: Options) =>
     layerIdsTest,
     layerWorld,
     layerPlatform,
+    layerMcpServers([
+      { name: McpServerName.make("board"), description: "Board.", auth: { _tag: "Session" }, denyTools: [] },
+      { name: McpServerName.make("wiki"), description: "Wiki.", auth: { _tag: "None" }, url: "https://wiki.test/mcp", denyTools: [] },
+    ]),
   );
 
 export interface Session {
   readonly call: <A, E>(f: (engine: SessionEngine["Service"]) => Effect.Effect<A, E>) => Effect.Effect<A, E>;
   readonly start: (event?: SessionStarted) => Effect.Effect<StartResult>;
-  readonly say: (body: string, options?: { readonly messageId?: string; readonly agent?: string }) => Effect.Effect<PromptResult>;
+  readonly say: (body: string, options?: { readonly messageId?: string; readonly agent?: string; readonly at?: number }) => Effect.Effect<PromptResult>;
   readonly stop: Effect.Effect<void>;
   /** Run the alarm until nothing is due now. */
   readonly settle: Effect.Effect<void>;

@@ -80,22 +80,35 @@ export type PushDecision =
 /** Shown for an allowed ref of a push that is refused as a whole. */
 export const SIBLING_REJECTED = "push refused: another ref in this push is not allowed";
 
-/** The body git sends before a push it will send in chunks. */
-export const isPushProbe = (body: Uint8Array): boolean =>
-  body.byteLength === PktLine.FLUSH.length && new TextDecoder().decode(body) === PktLine.FLUSH;
+/** Whether `prefix` is all of the body git sends before a push it will send in chunks. */
+export const isFlush = (prefix: Uint8Array): boolean =>
+  prefix.byteLength === PktLine.FLUSH.length && new TextDecoder().decode(prefix) === PktLine.FLUSH;
 
-/** Inspect a (decompressed) receive-pack body against the session branch. */
-export const decidePush = (body: Uint8Array, branch: string, maxBytes: number): PushDecision => {
-  const parsed = PktLine.parseReceivePackRequest(body);
-  if (Result.isFailure(parsed)) {
-    if (body.byteLength > maxBytes) return { ok: false, reason: tooLarge(maxBytes) };
-    return { ok: false, reason: `malformed push: ${parsed.failure.message}` };
+/** A push names one ref: its commands are far smaller. */
+export const MAX_COMMAND_BYTES = 256 * 1024;
+
+/**
+ * Whether a receive-pack body has to be read further to inspect its commands.
+ * The pack behind them is never looked at.
+ */
+export const needsMore = (prefix: Uint8Array): boolean => {
+  if (prefix.byteLength > MAX_COMMAND_BYTES) return false;
+  let offset = 0;
+  while (offset + 4 <= prefix.byteLength) {
+    const header = new TextDecoder().decode(prefix.subarray(offset, offset + 4));
+    const length = /^[0-9a-f]{4}$/i.test(header) ? Number.parseInt(header, 16) : 0;
+    // A flush, or something the parser refuses.
+    if (length < 4) return false;
+    offset += length;
   }
+  return true;
+};
+
+/** Inspect the start of a (decompressed) receive-pack body against the session branch. */
+export const decidePush = (prefix: Uint8Array, branch: string): PushDecision => {
+  const parsed = PktLine.parseReceivePackRequest(prefix);
+  if (Result.isFailure(parsed)) return { ok: false, reason: `malformed push: ${parsed.failure.message}` };
   const { updates, capabilities } = parsed.success;
-  if (body.byteLength > maxBytes) {
-    const reason = tooLarge(maxBytes);
-    return { ok: false, reason, request: { capabilities, refs: updates.map(({ ref }) => ({ ref, rejection: reason })) } };
-  }
   const policy = { allowedRef: `refs/heads/${branch}` };
   const reason = PktLine.checkPush(updates, policy);
   if (reason === undefined) return { ok: true, updates };
@@ -106,8 +119,6 @@ export const decidePush = (body: Uint8Array, branch: string, maxBytes: number): 
   }));
   return { ok: false, reason, request: { capabilities, refs } };
 };
-
-const tooLarge = (maxBytes: number) => `push is larger than the ${Math.floor(maxBytes / (1024 * 1024))} MiB limit`;
 
 /**
  * A rejection git prints verbatim: a `text/plain` body is shown as
@@ -150,11 +161,16 @@ export const pushRejection = (decision: Extract<PushDecision, { ok: false }>): G
 };
 
 /** Request headers forwarded upstream (hop-by-hop + credentials dropped). */
-export const upstreamGitHeaders = (incoming: Headers, authorization: string): Headers => {
+export const upstreamGitHeaders = (
+  incoming: Headers,
+  authorization: string,
+  /** The body is sent on inflated. */
+  inflated = false,
+): Headers => {
   const out = new Headers();
   for (const name of ["content-type", "content-encoding", "accept", "git-protocol", "user-agent"]) {
     const value = incoming.get(name);
-    if (value !== null) out.set(name, value);
+    if (value !== null && !(inflated && name === "content-encoding")) out.set(name, value);
   }
   out.set("authorization", authorization);
   return out;

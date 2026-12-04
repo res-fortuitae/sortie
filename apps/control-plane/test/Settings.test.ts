@@ -3,7 +3,8 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { SettingsConfig } from "../src/index.ts";
+import * as Result from "effect/Result";
+import { SettingsConfig } from "../src/Settings.ts";
 
 const required = {
   ENCRYPTION_KEY: "e",
@@ -33,6 +34,20 @@ describe("SettingsConfig", () => {
       expect(Option.isNone(settings.claude.oauthToken)).toBe(true);
       expect(settings.owner.slack.userIds).toEqual([]);
       expect(settings.mcp.secrets).toEqual({});
+    }
+  });
+
+  test("a blank variable is an unset one, whatever provides it", async () => {
+    // A Worker's bindings keep empty strings.
+    const given = { ...required, PUBLIC_URL: "", VM_PUBLIC_URL: " ", ANTHROPIC_API_URL: "", GITHUB_API_URL: "", SESSION_MAX_SECONDS: "" };
+    const parse = (env: Record<string, string>) =>
+      Effect.runPromise(Effect.result(SettingsConfig.parse(ConfigProvider.fromUnknown(env))));
+    const settings = Option.getOrThrow(Result.getSuccess(await parse(given)));
+    expect([settings.publicUrl, settings.vmPublicUrl].every((o) => Option.isNone(o))).toBe(true);
+    expect(Option.isNone(settings.limitOverrides.maxSessionSeconds)).toBe(true);
+    expect([settings.anthropic.apiUrl, settings.github.apiUrl]).toEqual(["https://api.anthropic.com", "https://api.github.com"]);
+    for (const name of ["ENCRYPTION_KEY", "GITHUB_APP_PRIVATE_KEY"]) {
+      for (const blank of ["", "  "]) expect((await parse({ ...required, [name]: blank }))._tag).toBe("Failure");
     }
   });
 

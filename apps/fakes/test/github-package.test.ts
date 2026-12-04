@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Option from "effect/Option";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { GitHub, layerGitHub } from "@sortie/github";
+import { GitHub, layerGitHubApp, layerGitHubOnApp } from "@sortie/github";
 import { git, startFakeGitHub, type FakeGitHub } from "../src/index.ts";
 
 let github: FakeGitHub;
@@ -32,16 +33,16 @@ afterAll(async () => {
 });
 
 test("@sortie/github works end to end against the fake", async () => {
-  const layer = layerGitHub({
+  const layer = layerGitHubOnApp.pipe(Layer.provide(layerGitHubApp({
     appId: "1",
     appSlug: "sortie-agent",
-    privateKey,
+    privateKey: Redacted.make(privateKey),
     clientId: "client",
-    clientSecret: "secret",
+    clientSecret: Redacted.make("secret"),
     apiUrl: github.url,
     webUrl: github.url,
     gitUrl: github.url,
-  }).pipe(Layer.provide(FetchHttpClient.layer));
+  })), Layer.provide(FetchHttpClient.layer));
 
   const result = await Effect.runPromise(
     Effect.gen(function* () {
