@@ -27,6 +27,7 @@ export class SessionSettings extends Context.Service<
   {
     /** Origin sandboxes reach the control plane on; absent: the one the session was requested through. */
     readonly vmOrigin: Option.Option<string>;
+    readonly agentSourceRepository: Option.Option<string>;
     readonly maxSessionSeconds: Option.Option<number>;
   }
 >()("@sortie/session/SessionSettings") {}

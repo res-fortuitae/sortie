@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import { AgentAuthMismatch, AgentFailure, type AgentEvent } from "../src/AgentRunner.ts";
 import { layerCheckpointer } from "../src/Checkpointer.ts";
+import { Isolation, IsolationUnavailable } from "../src/Isolation.ts";
 import { layerPublisher } from "../src/Publisher.ts";
 import { reported, session, SessionProgress } from "../src/Session.ts";
 import { GitError } from "../src/Workspace.ts";
@@ -28,7 +29,7 @@ type Env = TestAgent | TestControl | TestWorkspace;
 
 const scenario = <A, E>(
   body: (fiber: Fiber.Fiber<void, unknown>) => Effect.Effect<A, E, Env>,
-  options: { readonly request?: Partial<StartRequest>; readonly before?: Effect.Effect<void, never, Env> } = {},
+  options: { readonly request?: Partial<StartRequest>; readonly before?: Effect.Effect<void, never, Env>; readonly isolation?: Isolation["Service"]["check"] } = {},
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -47,6 +48,7 @@ const scenario = <A, E>(
               layerWorkspaceMemory,
               layerAgentMemory,
               layerProcessesFake,
+              Layer.succeed(Isolation, { check: options.isolation ?? Effect.void }),
               Layer.succeed(SessionProgress, { set: () => Effect.void }),
             ),
           ),
@@ -82,6 +84,22 @@ const completions = TestControl.pipe(
 );
 
 describe("runSession", () => {
+  test("isolation failure is reported before workspace preparation or agent startup", () =>
+    scenario(
+      () => Effect.gen(function* () {
+        expect(yield* (yield* TestAgent).started).toEqual([]);
+        expect(yield* (yield* TestControl).sent).toContainEqual({
+          _tag: "Failed", code: "sandbox_isolation_unavailable", message: "bubblewrap unavailable",
+        });
+      }),
+      {
+        before: Effect.gen(function* () {
+          yield* (yield* TestWorkspace).setPrepare(Effect.die("workspace must not be prepared"));
+        }),
+        isolation: Effect.fail(new IsolationUnavailable({ message: "bubblewrap unavailable" })),
+      },
+    ));
+
   test("setup, turn, push before completion, follow-up, stop while idle", () =>
     scenario(
       (fiber) =>

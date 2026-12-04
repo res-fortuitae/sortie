@@ -13,6 +13,7 @@ import { layerClaudeRunner } from "@sortie/runner/ClaudeRunner";
 import type { ClaudeSdk } from "@sortie/runner/ClaudeSdk";
 import { ControlConnector } from "@sortie/runner/ControlConnector";
 import { Host } from "@sortie/runner/Host";
+import { Isolation } from "@sortie/runner/Isolation";
 import { layerProcesses, Processes } from "@sortie/runner/Processes";
 import { handleRequest } from "@sortie/runner/Server";
 import { layerSessionHost, layerSessionLauncher } from "@sortie/runner/SessionHost";
@@ -86,7 +87,7 @@ export const layerVms = (root: string): Layer.Layer<Vms | SandboxProvider, never
         Layer.buildWithScope(
           layerSessionHost.pipe(
             Layer.provide(layerSessionLauncher),
-            Layer.provide(layerClaudeRunner),
+            Layer.provide(Layer.mergeAll(layerClaudeRunner, Layer.succeed(Isolation, { check: Effect.void }))),
             Layer.provide(Layer.mergeAll(layerAgentPlugin, layerCountedProcesses)),
             Layer.provide(hostOf(vm.dir)),
             Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),

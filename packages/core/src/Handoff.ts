@@ -44,6 +44,7 @@ export const SessionErrorCode = Schema.Literals([
   "vm_lost",
   "work_at_risk",
   "runner_failed",
+  "sandbox_isolation_unavailable",
   "internal",
 ]);
 export type SessionErrorCode = typeof SessionErrorCode.Type;

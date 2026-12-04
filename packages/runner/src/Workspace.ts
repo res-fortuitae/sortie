@@ -29,6 +29,10 @@ export class GitError extends Schema.TaggedError<GitError>()("GitError", {
   message: Schema.String,
 }) {}
 
+export class AgentSourceRefused extends Schema.TaggedError<AgentSourceRefused>()("AgentSourceRefused", {
+  message: Schema.String,
+}) {}
+
 export class PushError extends Schema.TaggedError<PushError>()("PushError", {
   reason: PushFailureReason,
   message: Schema.String,
@@ -62,6 +66,7 @@ export class Workspace extends Context.Service<
     readonly prepare: Effect.Effect<void, GitError>;
     /** Check out the session branch, continuing the remote one when it exists. */
     readonly checkoutBranch: Effect.Effect<{ readonly reused: boolean }, GitError>;
+    readonly verifyAgentSource: Effect.Effect<void, GitError | AgentSourceRefused>;
     /** The repository's CLAUDE.md / AGENTS.md, bounded; `null` when it has none. */
     readonly notes: Effect.Effect<string | null, GitError>;
     /** Commits of the branch and uncommitted files, for a prompt. */
@@ -218,6 +223,25 @@ const layerWorkspaceEffect = Effect.gen(function* () {
     yield* git(["checkout", "-q", "-B", branch, reused ? remoteRef : baseRef]);
     return { reused };
   }).pipe(Effect.withSpan("Workspace.checkoutBranch"));
+
+  const markerPath = "agents/package.json";
+  const marker = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ name: Schema.Literal("@sortie/agents") })));
+  const verifyAgentSource = Effect.gen(function* () {
+    if (session.agent.bundle.spec.allowAgentSource === true) return;
+    for (const ref of [baseRef, "HEAD"]) {
+      // Inspect regular tracked blobs, so neither a symlink nor a submodule is followed.
+      const entry = yield* git(["ls-tree", ref, "--", markerPath]);
+      if (!/^100(?:644|755) blob /.test(entry)) continue;
+      const object = `${ref}:${markerPath}`;
+      const size = Number(yield* git(["cat-file", "-s", object]));
+      if (size > 64 * 1024) continue;
+      if (Option.isSome(marker(yield* git(["cat-file", "blob", object])))) {
+        return yield* new AgentSourceRefused({
+          message: `Agent "${session.agent.bundle.spec.name}" requires allowAgentSource to work on a checkout containing @sortie/agents.`,
+        });
+      }
+    }
+  });
 
   const readNote = (name: string) =>
     Effect.gen(function* () {
@@ -413,7 +437,7 @@ const layerWorkspaceEffect = Effect.gen(function* () {
     status: git(["status", "--short"]).pipe(Effect.map((out) => truncate(out.trim(), 4000))),
   });
 
-  return Workspace.of({ prepare, checkoutBranch, notes, summary, state, commitAll, push, rescue });
+  return Workspace.of({ prepare, checkoutBranch, verifyAgentSource, notes, summary, state, commitAll, push, rescue });
 });
 
 export const layerWorkspace: Layer.Layer<

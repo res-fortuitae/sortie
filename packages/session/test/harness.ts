@@ -147,9 +147,9 @@ const layerWorld: Layer.Layer<World | Integrations | PullRequests> = Layer.effec
   }),
 ).pipe((layer) => Layer.provide(layer, Layer.empty));
 
-const layerPlatform = Layer.mergeAll(
+const layerPlatform = (options: Options) => Layer.mergeAll(
   Layer.succeed(EnvironmentCatalog, { get: (id) => (id === "sample" ? environment : undefined) }),
-  Layer.succeed(SessionSettings, { vmOrigin: Option.some("https://vm.test"), maxSessionSeconds: Option.none() }),
+  Layer.succeed(SessionSettings, { vmOrigin: Option.some("https://vm.test"), maxSessionSeconds: Option.none(), agentSourceRepository: Option.fromNullishOr(options.agentSourceRepository) }),
   Layer.succeed(GitIdentities, {
     resolve: () => Effect.succeed({ authorName: "Bot", authorEmail: "bot@example.com", coAuthors: [] }),
   }),
@@ -194,6 +194,7 @@ export type Infra =
 export interface Options {
   readonly agents?: readonly [AgentBundle, ...ReadonlyArray<AgentBundle>];
   readonly slots?: number;
+  readonly agentSourceRepository?: string;
   readonly token?: boolean;
   /** A new engine over the same storage for every call: nothing may live in memory. */
   readonly restart?: boolean;
@@ -218,7 +219,7 @@ const layerInfra = (options: Options) =>
     layerAgentRegistryTest(options.agents ?? defaultAgents),
     layerIdsTest,
     layerWorld,
-    layerPlatform,
+    layerPlatform(options),
     layerMcpServers([
       { name: McpServerName.make("board"), description: "Board.", auth: { _tag: "Session" }, denyTools: [] },
       { name: McpServerName.make("wiki"), description: "Wiki.", auth: { _tag: "None" }, url: "https://wiki.test/mcp", denyTools: [] },

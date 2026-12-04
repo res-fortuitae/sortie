@@ -96,6 +96,22 @@ const commitAndPush = (workspace: Workspace["Service"], message: string) =>
 const NOTHING = { artifacts: [], missed: [] };
 
 describe("workspace against a local bare repository", () => {
+  test("the agent source check reads a tracked manifest and does not follow symlinks", () =>
+    run(Effect.gen(function* () {
+      const workspace = yield* ready;
+      const marker = join(workdir, "agents", "package.json");
+      mkdirSync(join(workdir, "agents"));
+      writeFileSync(join(workdir, "other.json"), '{"name":"@sortie/agents"}');
+      symlinkSync("../other.json", marker);
+      yield* workspace.commitAll("Track a symlink", []);
+      yield* workspace.verifyAgentSource;
+
+      rmSync(marker);
+      writeFileSync(marker, '{"name":"@sortie/agents"}');
+      yield* workspace.commitAll("Track the declaration manifest", []);
+      expect(yield* Effect.flip(workspace.verifyAgentSource)).toMatchObject({ _tag: "AgentSourceRefused" });
+    })));
+
   test("clone, branch, commit with trailers, push", () =>
     run(
       Effect.gen(function* () {

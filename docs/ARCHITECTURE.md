@@ -21,7 +21,8 @@ VM ── /git /mcp /llm /rescue (session bearer) ─▶ Worker ─▶ GitHub, M
 - **`/v1`**: HMAC over timestamp, method, path, query, idempotency key and body. Create is idempotent by key, messages
   by `messageId`. `depth` counts the sessions between a person and this one (`HTTP_MAX_DEPTH`).
 - **`/mcp/<session>/<server>`**: the VM holds only its session bearer. Tools are filtered per server
-  and agent, every `tools/call` is recorded in the session's event log (server, tool, decision).
+  and agent before Claude sees the discovery results. The proxy checks calls against the same policy,
+  and every `tools/call` is recorded in the session's event log (server, tool, decision).
   Per-session credentials are sealed, and deleted when the session ends; a follow-up may bring new ones.
 - **`/git/…`**: only the session's repository, only its branch, no deletes.
 - **`/rescue`**: work that could not be pushed, in R2 for 30 days, behind signed links.
@@ -37,7 +38,10 @@ the record owes, from the request or from the alarm. A crash at any point resume
 Outbound events are appended with a gapless `seq` and delivered in order, at least once, by the
 integration's `deliver`. A VM is deleted only once its work is pushed, rescued or given up at its
 deadline; deletions are verified. A second start in the same thread steers a running agent, or runs
-an ended session again. The sweeper (every 5 minutes) deletes what a session lost track of.
+an ended session again. A handoff sends the receiving agent's own bundle to a fresh VM. Earlier
+turns travel as a digest of prompts and final answers, along with commit references. Material quoted
+in those answers can therefore reach the receiving agent. Previous system instructions, skills and
+subagent definitions are absent from the new bundle. The sweeper (every 5 minutes) deletes what a session lost track of.
 
 ### What can be lost
 
@@ -66,6 +70,19 @@ Agents run on the owner's subscription: the token is sealed in the owner's Durab
 only in the runner's start request. `api_key` agents go through `/llm` instead. A usage limit is a
 cooldown of the credential: every session waits for it.
 
+The tooling snapshot installs bubblewrap and socat. The snapshot tests the Linux namespace and
+mount operations used by Claude's Bash sandbox as the session user. On a host with Ubuntu's
+AppArmor user namespace restriction, the build can load a persistent profile for `/usr/bin/bwrap`
+and verify it. The runner repeats the probe before checkout or model startup. Claude's subprocess
+environment scrub stays enabled.
+
+Each VM receives one agent bundle. By default, the runner loads only that agent's declared skills
+and ignores repository and user Claude config. `repoConfig: "text"` quotes repository notes as
+untrusted text. `repoConfig: "trusted"` enables the SDK's project config. Sessions on the deployed
+agent source repository require `allowAgentSource: true`. The session engine checks its configured
+repository identity. The runner also checks the tracked `agents/package.json` marker in both the
+base and session branch, including forks and renamed repositories.
+
 ## Untrusted text
 
 Only what an allowlisted person wrote is an instruction. Issue bodies, threads and Linear's
@@ -77,3 +94,4 @@ Only what an allowlisted person wrote is an instruction. Issue bodies, threads a
 - Contracts: GitHub's OpenAPI description, Linear's schema and SDK, the Anthropic SDK, Slack's manifest.
 - `test/integration`: the whole system in one process, and the bundled Worker in workerd.
 - `test/e2e.test.ts`: `alchemy dev` with real Boat VMs (`E2E=1`); needs accounts.
+- `test/container`: the production runner bundle and pinned SDK in Ubuntu Docker with a fake model and control channel (`SORTIE_CONTAINER_TEST=1`).
