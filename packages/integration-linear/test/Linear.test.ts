@@ -365,7 +365,7 @@ describe("reporter", () => {
       input: {
         id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/),
         agentSessionId: "sess-1",
-        content: { type: "thought", body: "Starting a sandbox for this task…" },
+        content: { type: "thought", body: "Preparing this task…" },
       },
     });
     // Repeated when queueing failed: the same activity.

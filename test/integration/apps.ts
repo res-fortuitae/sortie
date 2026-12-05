@@ -69,9 +69,13 @@ export const gitHubDelivery = (event: GitHubEvent) =>
     Effect.map((signed): Delivery => ({ path: "/hooks/github", ...signed })),
   );
 
-export const linearDelivery = (options: Omit<AgentSessionEventOptions, "organizationId" | "now">) =>
+export const linearDelivery = (options: Omit<AgentSessionEventOptions, "organizationId" | "now"> & { readonly repository?: string | null }) =>
   Effect.gen(function* () {
+    const { repository = "acme/sample", ...eventOptions } = options;
+    const { linear } = yield* World;
+    const labels = linear.state.issueLabels.get("issue_eng-1") ?? [];
+    if (repository !== null && !labels.some((label) => label.startsWith("repo:"))) linear.state.issueLabels.set("issue_eng-1", [...labels, `repo:${repository}`]);
     const now = yield* Clock.currentTimeMillis;
-    const signed = yield* Effect.promise(() => signedAgentSessionEvent(SECRETS.linearWebhook, { ...options, organizationId: ORG, now }));
+    const signed = yield* Effect.promise(() => signedAgentSessionEvent(SECRETS.linearWebhook, { ...eventOptions, organizationId: ORG, now }));
     return { path: "/hooks/linear", ...signed } satisfies Delivery;
   });

@@ -57,9 +57,22 @@ describe("declared agents", () => {
   test("production agents cover the organization including the opted-in agent source", () => {
     for (const { spec } of bundles) {
       expect(spec.repoConfig).toBe("none");
-      expect(spec.repositories).toEqual(["res-fortuitae/*"]);
+      expect(spec.repositories).toEqual(["res-fortuitae/*", "StvyaSharma/*"]);
       expect(spec.allowAgentSource).toBe(true);
     }
+  });
+
+  test("all agents can read Linear and GitHub while reviewer cannot write", () => {
+    for (const { spec } of bundles) {
+      expect(Object.keys(spec.mcp)).toContain("linear");
+      expect(Object.keys(spec.mcp)).toContain("github");
+    }
+    const reviewer = bundles.find(({ spec }) => spec.name === "reviewer")!.spec;
+    const grants = Object.fromEntries(Object.entries(reviewer.mcp));
+    expect(grants.github?.allow).toContain("get_pull_request");
+    expect(grants.github?.allow).not.toContain("create_issue");
+    expect(grants.linear?.allow).toContain("get_issue");
+    expect(grants.linear?.allow).not.toContain("create_issue");
   });
 
   test("environments and MCP servers exist", async () => {

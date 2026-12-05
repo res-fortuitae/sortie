@@ -380,3 +380,34 @@ describe("the queue's retries", () => {
     await run(abandon("x").pipe(Effect.provide(down)));
   });
 });
+
+test("a repository question survives a fresh store wrapper and queue notes; it expires after 24 hours", () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const store = yield* makeMemoryStore;
+    const pending = makePendingStarts(store);
+    yield* pending.waitForRepository({ event: started, origin: "https://sortie.test" });
+    yield* pending.note(key, "another-delivery");
+    const reopened = makePendingStarts(store);
+    expect(Option.getOrThrow(yield* reopened.find(key)).repositoryRequest?.event).toEqual(started);
+    yield* TestClock.adjust(24 * 60 * 60 * 1000);
+    expect(Option.isNone(yield* reopened.find(key))).toBe(true);
+    yield* reopened.expire;
+  }).pipe(Effect.provide(TestClock.layer()))));
+
+test("another user cannot select or cancel the original requester's repository question", async () => {
+  const { run, said } = world({ id: "slack" });
+  const initial = { ...started, source: "slack" };
+  const seen: SessionStarted[] = [];
+  const rpc = layerSessionsOf(() => ({
+    status: () => Effect.succeed(null),
+    start: (event) => Effect.sync(() => { seen.push(event); return { _tag: "Rejected" as const, code: "repository_not_allowed" as const, message: "not allowed" }; }),
+  }));
+  await run(Effect.gen(function* () {
+    yield* dispatch({ event: initial, origin: "https://sortie.test" });
+    yield* dispatch({ event: { ...prompted, source: "slack", author: { id: "other" }, body: "acme/app" }, origin: "https://sortie.test" });
+    yield* dispatch({ event: { _tag: "StopRequested", source: "slack", tenantId: "t", externalSessionId: "s", author: { id: "other" } }, origin: "https://sortie.test" });
+    expect(Option.isSome(yield* (yield* PendingStarts).find(sessionKey(initial)))).toBe(true);
+  }).pipe(Effect.provide(rpc)));
+  expect(seen).toEqual([]);
+  expect(await run(said)).toHaveLength(1);
+});

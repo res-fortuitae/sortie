@@ -215,9 +215,10 @@ a trigger names none: a bare `/sortie`, a Linear delegation, or a Linear mention
 
 ## 8. MCP servers
 
-Two are registered in `agents/mcp.ts`: `linear` (shared bearer) and `board` (credential per session). An agent
-gets only the servers in its own `mcp`; the shipped agents list `board` (there only when a request brings its
-credential), and `reviewer` also `linear`.
+Three are registered in `agents/mcp.ts`: `linear` (the configured workspace app install, automatically refreshed),
+`github` (served by the control plane), and `board` (credential per session). All three agents have Linear and
+GitHub access. Reviewer has explicit read tool allowlists; planner and coder may also write. Board appears only
+when a request brings its credential. Update the Linear install tenant ID in `agents/mcp.ts` for another workspace.
 
 1. Register it:
 
@@ -233,14 +234,32 @@ credential), and `reviewer` also `linear`.
    ```
 
 2. Grant it to an agent, narrowing further: `mcp: { docs: { allow: ["search", "read_page"] } }`.
-3. Add the secret and deploy: `MCP_SECRETS={"linear":"…","docs":"…"}`. There is no page for these; rotate by deploying.
+3. Add the secret and deploy: `MCP_SECRETS={"docs":"…"}`. There is no page for these; rotate by deploying.
 
 The VM reaches `/mcp/<session>/<server>` with its session bearer. The Worker adds the real credential, hides
 and refuses tools outside the policy (names are exact), and records each call without its arguments.
-OAuth sign-in flows and stdio servers are not supported. A missing secret is a 502 for that server;
-the session still runs. Linear's server takes an API key or OAuth token as bearer (unverified live); prefer a read-only key.
+Interactive MCP OAuth sign-in and stdio servers are not supported. `Install` auth reuses a configured integration's
+OAuth installation through `TenantTokens`, including refresh; no upstream token enters the VM. A missing install
+or secret is a 502 for that server; the session still runs.
 
 A `Session` server's credential comes with the `/v1` request, per session; see [the HTTP API](connecting/http-api.md#per-session-mcp-credentials).
+
+### GitHub tools and temporary access
+
+`/mcp/<session>/github` rechecks the session bearer and agent grant on every request. Tools implicitly use only
+the session repository; caller-provided owners, repositories, URLs and PR heads are refused. Installation tokens
+are narrowed to that repository and each operation's `issues` or `pull_requests` read/write permission. Access
+ends when the session stops or expires. The Worker audits tool names and decisions, without arguments.
+
+Tools list/read PRs, changed files, issues and comments; create draft PRs from the session branch; update PR
+titles/descriptions; create/update issues; and post comments. Merge, delete and arbitrary GitHub API requests
+are not exposed. New code is pushed at the end of a turn, so create its PR in a follow-up or let the existing
+runner open it. This is a session-duration grant; timed mid-session escalation is not implemented.
+
+Personal repositories under `StvyaSharma/*` and organization repositories under `res-fortuitae/*` are allowed.
+The GitHub App must also be installed on each selected repository with Contents, Pull requests and Issues
+permissions. To install the org-owned App on a personal account, its distribution must permit other accounts.
+Repository privacy remains unchanged.
 
 ## 9. Agents and environments
 
@@ -317,3 +336,7 @@ If the other system can sign requests itself, use the HTTP API instead: no code 
 | Warning "The push to … failed" | App not installed, no Contents write, or the push touches `.github/workflows` (needs Workflows, which sortie does not request). The work is a rescue link, good for a day; `GET /v1/sessions/<id>` gives a new one. Kept 30 days |
 | "Sortie could not start this session; an internal service was unavailable" | The queue retried for a quarter of an hour, then gave the event up to its dead-letter consumer. Ask again, or redeliver the webhook |
 | "Stored token cannot be read" | `ENCRYPTION_KEY` changed. Add it again |
+
+### Repository questions in Slack and Linear
+
+A new Slack or Linear request without an explicit repository (or a Linear repository label) waits for the requester to choose one. There is no silent environment-repository fallback for these conversations. Sortie asks in the same thread/session, retains the task for 24 hours, and provisions no sandbox until the requester replies with `owner/name`, `repo:owner/name`, or a GitHub repository URL. Existing sessions retain their selected repository. GitHub issue/PR triggers already identify their repository; programmatic HTTP requests retain their existing environment-default behavior.

@@ -214,6 +214,7 @@ export const layerMcpProxy = (
               return yield* vault.mcpSecret(spec.auth.secret).pipe(
                 Effect.mapError(() => new Errors.McpCredentialUnavailable()),
               );
+            case "Install":
             case "Session":
               return yield* new Errors.McpCredentialUnavailable();
           }

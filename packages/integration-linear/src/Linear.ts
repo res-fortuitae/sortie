@@ -25,7 +25,7 @@ import { decodeWebhook, labelAgents, labelRepositories, SOURCE, UNKNOWN_USER } f
 
 export class LinearIntegration extends Context.Service<LinearIntegration, Integration>()("LinearIntegration") {}
 
-const ACKNOWLEDGE_TEXT = "Starting a sandbox for this task…";
+const ACKNOWLEDGE_TEXT = "Preparing this task…";
 export const ACKNOWLEDGE_TIMEOUT = "4 seconds";
 export const OAUTH_SCOPES = "read,write,app:assignable,app:mentionable";
 

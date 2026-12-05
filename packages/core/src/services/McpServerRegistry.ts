@@ -9,6 +9,8 @@ export const McpServerAuth = Schema.TaggedUnion({
   None: {},
   /** A long-lived bearer from the vault (`MCP_SECRETS` bootstraps it). */
   Bearer: { secret: Schema.NonEmptyString },
+  /** A configured integration install, refreshed by the control plane. */
+  Install: { source: Schema.NonEmptyString, tenantId: Schema.NonEmptyString },
   /** A credential the session's requester supplied, deleted with the session. */
   Session: {},
 });

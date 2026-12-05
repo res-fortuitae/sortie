@@ -8,8 +8,8 @@ export default defineAgent({
   name: "planner",
   description: "Turns a task into a reviewable implementation plan. Never edits files.",
   environment: "sample",
-  // The environment's repository by default; a trigger may name any other `res-fortuitae` repository.
-  repositories: ["res-fortuitae/*"],
+  // Access still requires a GitHub App installation on the selected repository.
+  repositories: ["res-fortuitae/*", "StvyaSharma/*"],
   allowAgentSource: true,
   auth: "boat",
   model: "opus",
@@ -20,7 +20,7 @@ export default defineAgent({
     builtin: ["Read", "Glob", "Grep", "Bash"],
     allow: ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(git status)"],
   },
-  mcp: { board: {} },
+  mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["coder"],
   limits: { maxTurns: 40, maxBudgetUsd: 5 },
   result: Plan,

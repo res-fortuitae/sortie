@@ -31,3 +31,7 @@ off the allowlist are ignored. Tool output is never posted to a channel.
 
 **Unverified live:** creating the app while the request URL still fails, and agent sessions on your Slack plan (if the workspace lacks
 them, the status calls fail harmlessly and messages still work).
+
+## Repository selection
+
+`repo:owner/name` is optional. Without it, Sortie asks which repository to use in the thread; it does not silently choose Sortie or start a sandbox. Reply with `owner/name`, `repo:owner/name`, or a GitHub repository URL. The original task is retained for 24 hours. Only the original requester can select the repository; `stop` cancels the pending request.

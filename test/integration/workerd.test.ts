@@ -354,7 +354,7 @@ describe("in workerd", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    expect(mcp.status).toBe(404);
+    expect(mcp.status).toBe(502); // Linear is granted, but this fixture has no installed OAuth credential.
 
     await client((sortie) => sortie.stop(sessionId));
     await eventually("the stop command", () => commands.includes("Stop"));

@@ -9,8 +9,8 @@ export default defineAgent({
   name: "coder",
   description: "Implements a task on the session branch and verifies it.",
   environment: "sample",
-  // The environment's repository by default; a trigger may name any other `res-fortuitae` repository.
-  repositories: ["res-fortuitae/*"],
+  // Access still requires a GitHub App installation on the selected repository.
+  repositories: ["res-fortuitae/*", "StvyaSharma/*"],
   allowAgentSource: true,
   auth: "boat",
   model: "sonnet",
@@ -32,7 +32,7 @@ export default defineAgent({
   },
   permissionMode: "acceptEdits",
   git: { push: true, openPullRequest: true },
-  mcp: { board: {} },
+  mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["reviewer"],
   limits: { maxTurns: 200, maxBudgetUsd: 20 },
   result: CodeResult,

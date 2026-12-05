@@ -28,6 +28,7 @@ import * as Redacted from "effect/Redacted";
 import { handleAdmin, isAdminPath } from "../Admin.ts";
 import type { BoatKey } from "../BoatKey.ts";
 import { EncryptionKey, HttpApiConfig, PublicOrigin } from "../Config.ts";
+import { handleGitHubMcp, isGitHubMcpPath } from "../GitHubMcp.ts";
 import { handleGit, isGitPath } from "../GitProxy.ts";
 import { handleLlm, isLlmPath } from "../LlmProxy.ts";
 import { handlePages, isPagePath } from "../Pages.ts";
@@ -140,6 +141,7 @@ export const routes: ReadonlyArray<Route> = [
     matches: (path) => path === "/v1" || path.startsWith("/v1/"),
     handle: PublicApi.pipe(Effect.flatMap(({ handle }) => handle ?? Effect.succeed(notFound))),
   },
+  { name: "github-mcp", matches: isGitHubMcpPath, handle: given(handleGitHubMcp) },
   { name: "mcp", matches: isMcpPath, handle: handleMcp },
   { name: "hooks", matches: (path) => HOOK.test(path), handle: hooks },
   { name: "git", matches: isGitPath, handle: given(handleGit) },

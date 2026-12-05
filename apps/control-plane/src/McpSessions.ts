@@ -1,5 +1,5 @@
 /** The MCP proxy's view of sessions: who may call what, and where calls are recorded. */
-import { CredentialVault, McpServerName, McpServerRegistry, type SessionKey, type SessionMcpCredential } from "@sortie/core";
+import { CredentialVault, McpServerName, McpServerRegistry, type SessionKey, type SessionMcpCredential, TenantTokens } from "@sortie/core";
 import {
   McpAudit,
   McpAuthorizerUnavailable,
@@ -18,7 +18,7 @@ const unavailable = () => new McpAuthorizerUnavailable();
 export const layerMcpAuthorizer: Layer.Layer<
   McpSessionAuthorizer,
   never,
-  CredentialVault | McpServerRegistry | Sessions
+  CredentialVault | McpServerRegistry | Sessions | TenantTokens
 > =
   Layer.effect(
     McpSessionAuthorizer,
@@ -26,6 +26,7 @@ export const layerMcpAuthorizer: Layer.Layer<
       const sessions = yield* Sessions;
       const vault = yield* CredentialVault;
       const registry = yield* McpServerRegistry;
+      const tokens = yield* TenantTokens;
       const perSession: ReadonlySet<string> = new Set(
         registry.list.filter(({ auth }) => auth._tag === "Session").map(({ name }) => name),
       );
@@ -50,10 +51,18 @@ export const layerMcpAuthorizer: Layer.Layer<
             if (grant === null) return yield* new McpSessionRefused();
             const own = Object.keys(grant.mcp).filter((name) => perSession.has(name)).map((name) => McpServerName.make(name));
             const credentials = yield* Effect.forEach(own, (server) => credential(key, server), { concurrency: "unbounded" });
+            const installs = registry.list.filter((spec) => spec.auth._tag === "Install" && Object.hasOwn(grant.mcp, spec.name));
+            const installed = yield* Effect.forEach(installs, (spec) => {
+              if (spec.auth._tag !== "Install") return Effect.succeed([]);
+              return tokens.accessToken(spec.auth.source, spec.auth.tenantId).pipe(
+                Effect.map((token): ReadonlyArray<readonly [McpServerName, SessionMcpCredential]> => [[spec.name, { bearer: Redacted.make(token) }]]),
+                Effect.catch(() => Effect.succeed([])),
+              );
+            });
             return {
               servers: grant.mcp,
               depth: grant.depth,
-              credentials: Object.fromEntries(credentials.flat()),
+              credentials: Object.fromEntries([...credentials.flat(), ...installed.flat()]),
             } satisfies McpGrant;
           }),
       });

@@ -8,6 +8,7 @@ import {
   layerMcpServers,
   makeIntegrations,
   McpServerName,
+  TenantTokens,
 } from "@sortie/core";
 import { SessionId } from "@sortie/client";
 import { SessionGateway } from "@sortie/integration-http";
@@ -108,6 +109,7 @@ describe("what depends on a session that fails", () => {
     const authorize = (rpc: Partial<SessionRpc>) =>
       Effect.flatMap(McpSessionAuthorizer, (service) => service.authorize(grant.sessionKey, Redacted.make("good"))).pipe(
         Effect.provide(layerMcpAuthorizer),
+        Effect.provideService(TenantTokens, { accessToken: () => Effect.die("unexpected install lookup") }),
         Effect.provide(Layer.mergeAll(layerSessionsOf(() => rpc), layerCredentialVaultMemory(), layerMcpServers([]))),
         Effect.runPromiseExit,
       );
@@ -152,6 +154,7 @@ test("only the credentials of the agent's own per-session servers are handed on"
         service.authorize(grant.sessionKey, Redacted.make("good")),
       ).pipe(
         Effect.provide(layerMcpAuthorizer),
+        Effect.provideService(TenantTokens, { accessToken: () => Effect.die("unexpected install lookup") }),
         Effect.provide(
           Layer.mergeAll(
             layerSessionsGranting({ mcp: { [board]: {} } }),
@@ -162,3 +165,20 @@ test("only the credentials of the agent's own per-session servers are handed on"
       expect(Object.keys(got.credentials)).toEqual(["board"]);
     }).pipe(Effect.provide(layerCredentialVaultMemory())),
   ));
+
+test("install MCP credentials use only the configured tenant, refresh through TenantTokens, and are not taken from the VM", () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const linear = McpServerName.make("linear");
+    const lookups: string[] = [];
+    const result = yield* Effect.flatMap(McpSessionAuthorizer, (service) => service.authorize(grant.sessionKey, Redacted.make("good"))).pipe(
+      Effect.provide(layerMcpAuthorizer),
+      Effect.provide(Layer.mergeAll(
+        layerCredentialVaultMemory(),
+        layerSessionsGranting({ source: "slack", tenantId: "unrelated-slack", mcp: { [linear]: {} } }),
+        layerMcpServers([{ name: linear, description: "Linear", url: "https://mcp.linear.app/mcp", auth: { _tag: "Install", source: "linear", tenantId: "configured-workspace" }, denyTools: [] }]),
+        Layer.succeed(TenantTokens, { accessToken: (source, tenantId) => Effect.sync(() => { lookups.push(`${source}/${tenantId}`); return "refreshed"; }) }),
+      )),
+    );
+    expect(lookups).toEqual(["linear/configured-workspace"]);
+    expect(Redacted.value(result.credentials[linear]!.bearer)).toBe("refreshed");
+  })));

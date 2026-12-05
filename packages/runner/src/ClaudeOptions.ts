@@ -26,7 +26,7 @@ You are running unattended inside an isolated sandbox on behalf of the person wh
 
 const PUSH_PROMPT = `
 - Keep changes focused on the task. Prefer small, reviewable commits with clear messages if you commit; uncommitted changes are committed for you, including periodic "wip: checkpoint" commits.
-- Do not run \`git push\` and do not open pull requests: the runner pushes after each turn.
+- Do not run \`git push\`: the runner pushes after each turn. It also opens a draft PR for code changes. Use the GitHub MCP tools for requested PR/issue work; avoid creating a duplicate PR for this branch.
 `.trim();
 
 const READ_ONLY_PROMPT = "- Do not change the repository: nothing you change leaves this sandbox.";

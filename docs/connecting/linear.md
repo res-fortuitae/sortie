@@ -36,5 +36,7 @@
 
 The first word after the mention is the agent: `@App fix this` asks for `fix`. Two `agent:` labels, or labels
 that cannot be read, refuse the run. The repository is `repo:owner/name` after the agent, else the issue's
-`repo:owner/name` label, else the environment's; two `repo:` labels refuse the run. The agent's `repositories`
+`repo:owner/name` label, otherwise Sortie asks which repository to use and waits for your reply; two `repo:` labels refuse the run. The agent's `repositories`
 must cover it. Progress, a three-step plan and the pull request link appear on the agent session.
+
+When asked for a repository, reply with `owner/repository` or `repo:owner/repository` in the agent conversation. Sortie retains the original task for 24 hours and starts no sandbox until you choose. Reply `stop` to cancel. Only the original requester may select the repository.
