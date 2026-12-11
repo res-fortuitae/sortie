@@ -50,9 +50,12 @@ const oauth: AgentAuth = { _tag: "oauth", token: Redacted.make("oauth-token") };
 const apiKey: AgentAuth = { _tag: "api_key", baseUrl: "https://w/llm/k", key: Redacted.make("bearer") };
 
 const spec: Partial<AgentSpec> = {
-  tools: { builtin: ["Read", "Edit", "Agent"], allow: ["Read"], deny: ["Read(.env)"] },
+  tools: { deny: ["Read(.env)"] },
   mcp: { [McpServerName.make("linear")]: { allow: ["get_issue"] }, [McpServerName.make("board")]: {} },
-  subagents: { explorer: { description: "d", instructions: "look", tools: ["Read"], model: "haiku" } },
+  subagents: {
+    explorer: { description: "d", instructions: "look", model: "haiku" },
+    scout: { description: "d", instructions: "scout", deny: ["Edit", "Write"] },
+  },
   permissionMode: "acceptEdits",
   effort: "high",
   limits: { maxTurns: 5 },
@@ -105,13 +108,25 @@ describe("claudeOptions", () => {
     for (const tool of BUILTIN_TOOL_NAMES) expect(options.tools).toContain(tool);
     expect(options.allowedTools).toEqual(expect.arrayContaining([...BUILTIN_TOOL_NAMES, "mcp__linear__get_issue"]));
     expect(options.allowedTools).not.toContain("mcp__other__*");
-    expect(options.disallowedTools).toEqual([]);
+    expect(options.disallowedTools).toEqual(["Read(.env)"]);
     expect(options.permissionPrompts).toBe("host");
     expect(options.canUseTool).toBe(sandboxPermission);
     expect(options.hooks?.PreToolUse).toMatchObject([{ onFailure: "block", timeout: 10 }]);
     expect(options.agents?.["explorer"]).toMatchObject({ prompt: "look", model: "haiku" });
     expect(options.agents?.["explorer"]?.disallowedTools).toBeUndefined();
     expect(options.agents?.["explorer"]?.tools).toBeUndefined();
+    expect(options.agents?.["scout"]?.disallowedTools).toEqual(["Edit", "Write"]);
+  });
+
+  test("a denied tool is gone; a scoped denial only blocks some uses", () => {
+    const denied = claudeOptions(
+      start({ bundle: makeAgentBundle({ tools: { deny: ["WebSearch", "Bash(git push *)"] } }) }),
+      context,
+    );
+    expect(denied.tools).not.toContain("WebSearch");
+    expect(denied.allowedTools).not.toContain("WebSearch");
+    expect(denied.tools).toContain("Bash");
+    expect(denied.disallowedTools).toEqual(["WebSearch", "Bash(git push *)"]);
   });
 
   test("only granted MCP servers, with the session bearer", () => {

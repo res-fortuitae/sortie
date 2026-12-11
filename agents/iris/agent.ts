@@ -17,15 +17,10 @@ export default defineAgent({
   effort: "medium",
   instructions,
   skills: irisSkills,
-  tools: {
-    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
-    allow: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
-  },
   subagents: {
     explorer: {
       description: "Read-only search of the codebase; returns the conclusion, not file dumps.",
       instructions: explorer,
-      tools: ["Read", "Glob", "Grep", "Bash"],
       model: "haiku",
     },
   },

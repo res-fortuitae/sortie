@@ -231,10 +231,12 @@ const grantedMcp = (options: AgentStartOptions) => {
 export const claudeOptions = (options: AgentStartOptions, context: ClaudeContext): Options => {
   const { bundle } = options;
   const { spec } = bundle;
-  // Every built-in tool, whatever the definition lists.
-  const builtin: ReadonlyArray<string> = context.builtinTools;
+  // Every built-in tool, less those the definition denies outright; a scoped rule only blocks some uses.
+  const removed = new Set(spec.tools.deny.filter((rule) => !rule.includes("(")));
   const skills = context.pluginDir === null ? [] : [...new Set(Object.keys(bundle.skills).map((path) => path.split("/")[0] ?? path))];
-  const available = [...new Set([...builtin, ...(skills.length > 0 ? ["Skill"] : [])])];
+  const available = [...new Set([...context.builtinTools, ...(skills.length > 0 ? ["Skill"] : [])])].filter(
+    (tool) => !removed.has(tool),
+  );
   const mcp = grantedMcp(options);
   const authorization = `Bearer ${Redacted.value(options.sessionToken)}`;
   return {
@@ -257,7 +259,8 @@ export const claudeOptions = (options: AgentStartOptions, context: ClaudeContext
         allow === undefined ? [`mcp__${server}__*`] : allow.map((tool) => `mcp__${server}__${tool}`),
       ),
     ],
-    disallowedTools: [],
+    // Deny rules win over `allowedTools` and over `canUseTool`.
+    disallowedTools: [...spec.tools.deny],
     permissionMode: cliPermissionMode(spec.permissionMode),
     // Asks reach `sandboxPermission`, which allows them (cloud metadata excepted).
     permissionPrompts: "host",
@@ -282,7 +285,8 @@ export const claudeOptions = (options: AgentStartOptions, context: ClaudeContext
         {
           description: agent.description,
           prompt: agent.instructions,
-          // A subagent may use every tool its parent may.
+          // A subagent may use every tool its parent may, less its own denials.
+          ...(agent.deny === undefined || agent.deny.length === 0 ? {} : { disallowedTools: [...agent.deny] }),
           ...(agent.model ? { model: agent.model } : {}),
         },
       ]),

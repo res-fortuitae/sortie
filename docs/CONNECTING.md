@@ -288,8 +288,10 @@ use `/agent debugger <task>` in Slack or `@Sortie debugger <task>` in Linear. Sc
 Rules (checked by `bun test` and at start-up, `agents/src/Compile.ts`):
 
 - `name` matches `^[a-z][a-z0-9-]{1,31}$`; `environment` is the id of a registered one.
-- `tools.builtin` is what exists, `tools.allow` what may run unprompted. Everything else is denied.
-- Editing tools need `git: { push: true }`; `openPullRequest` needs `push`.
+- Every agent has every built-in tool, and none of them asks first. `tools.deny` is the only control: a bare name
+  (`WebSearch`) removes a tool, a scoped rule (`Bash(git push *)`) blocks just those uses. A subagent has its
+  parent's tools; its own `deny` blocks more.
+- `openPullRequest` needs `git: { push: true }`.
 - Skills: `skills/<skill>/SKILL.md` with frontmatter `name` and `description`, imported with `?raw`.
 - `repositories` lists repositories beyond the environment's own: `owner/name`, or `owner/*` for every repository of
   that owner. A trigger in any other repository is refused, and so is the agent source repository unless

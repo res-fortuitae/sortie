@@ -11,7 +11,7 @@ export const makeAgentSpec = (overrides: Partial<AgentSpec> = {}): AgentSpec => 
   environment: "sample",
   model: "sonnet",
   auth: "subscription",
-  tools: { builtin: ["Read"], allow: ["Read"], deny: [] },
+  tools: { deny: [] },
   mcp: {},
   subagents: {},
   permissionMode: "dontAsk",

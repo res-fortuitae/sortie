@@ -16,10 +16,6 @@ export default defineAgent({
   effort: "high",
   instructions,
   skills: { triage },
-  tools: {
-    builtin: ["Read", "Glob", "Grep", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Bash"],
-  },
   mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["coder"],
   result: Plan,

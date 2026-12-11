@@ -305,7 +305,7 @@ export const runRealCliCheck = async (options: RealCliOptions): Promise<Readonly
   const env = { ...options.env, HOME: home };
   const start: AgentStartOptions = {
     bundle: makeAgentBundle({
-      tools: { builtin: ["Bash"], allow: ["Bash"], deny: [] },
+      tools: { deny: [] },
       permissionMode: options.permissionMode ?? "acceptEdits",
       repoConfig: "none",
     }),

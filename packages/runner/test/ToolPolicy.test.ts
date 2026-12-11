@@ -6,9 +6,9 @@ import { decideTool, type ToolCall, type ToolScope } from "../src/ToolPolicy.ts"
 const HOME = "/home/agent";
 const coder: Partial<AgentSpec> = {
   name: AgentName.make("coder"),
-  tools: { builtin: ["Read"], allow: ["Read"], deny: ["Bash(git push *)"] },
+  tools: { deny: ["Bash(git push *)"] },
   permissionMode: "plan",
-  subagents: { explorer: { description: "d", instructions: "i", tools: ["Read"] } },
+  subagents: { explorer: { description: "d", instructions: "i" } },
   mcp: { [McpServerName.make("linear")]: { allow: ["get_issue"] }, [McpServerName.make("board")]: {} },
 };
 /** `/w/link` is a symlink to Boat's secrets. */

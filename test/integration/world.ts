@@ -87,7 +87,7 @@ export const agents = [
   makeAgentBundle({
     name: AgentName.make("coder"),
     description: "Writes code.",
-    tools: { builtin: ["Read", "Edit", "Write"], allow: ["Read", "Edit", "Write"], deny: [] },
+    tools: { deny: [] },
     mcp: { [board]: { allow: ["note"] } },
     handoffs: [AgentName.make("reviewer")],
   }),

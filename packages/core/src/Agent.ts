@@ -25,23 +25,7 @@ export type ModelId = typeof ModelId.Type;
 export const Effort = Schema.Literals(["low", "medium", "high", "xhigh", "max"]);
 export type Effort = typeof Effort.Type;
 
-/** Built-in Claude Code tools an agent may be granted (`Skill` follows from `skills`). */
-export const BuiltinTool = Schema.Literals([
-  "Read",
-  "Glob",
-  "Grep",
-  "Edit",
-  "Write",
-  "NotebookEdit",
-  "Bash",
-  "WebFetch",
-  "WebSearch",
-  "TodoWrite",
-  "Agent",
-]);
-export type BuiltinTool = typeof BuiltinTool.Type;
-
-/** A permission rule: `Read`, `Bash(git diff *)`. MCP tools are granted through `mcp`, never here. */
+/** A tool, or a scoped use of one: `WebFetch`, `Bash(git push *)`. MCP tools are governed through `mcp`, never here. */
 const ToolRule = pattern(/^[A-Z][A-Za-z]*(\(.+\))?$/);
 
 export const McpServerName = pattern(/^[a-z][a-z0-9-]{0,31}$/).pipe(Schema.brand("McpServerName"));
@@ -54,8 +38,8 @@ export type AgentAuthMode = typeof AgentAuthMode.Type;
 export const AgentSubagent = Schema.Struct({
   description: Schema.NonEmptyString,
   instructions: Schema.NonEmptyString,
-  /** Required: the SDK lets a subagent without `tools` inherit every parent tool. */
-  tools: Schema.NonEmptyArray(BuiltinTool),
+  /** Blocked for this subagent on top of its parent's blocks; it has every other tool its parent has. */
+  deny: Schema.optionalKey(Schema.Array(ToolRule)),
   model: Schema.optionalKey(Schema.Union([ModelId, Schema.Literal("inherit")])),
   maxTurns: Schema.optionalKey(PositiveInt),
 });
@@ -83,14 +67,11 @@ export const AgentSpec = Schema.Struct({
   model: ModelId,
   effort: Schema.optionalKey(Effort),
   auth: AgentAuthMode,
-  tools: Schema.Struct({
-    /** What exists for the model (SDK `tools`). */
-    builtin: Schema.NonEmptyArray(BuiltinTool),
-    /** What may run unprompted (SDK `allowedTools`). */
-    allow: Schema.Array(ToolRule),
-    /** Scoped denials (SDK `disallowedTools`), in depth only: the VM is the boundary. */
-    deny: Schema.Array(ToolRule),
-  }),
+  /**
+   * Every built-in tool is available and runs without asking. `deny` is the only control: a bare name (`WebSearch`)
+   * removes the tool, a scoped rule (`Bash(git push *)`) blocks those uses (SDK `disallowedTools`).
+   */
+  tools: Schema.Struct({ deny: Schema.Array(ToolRule) }),
   /** MCP servers from the registry; `allow` narrows the tools (absent = all the server grants). */
   mcp: Schema.Record(McpServerName, Schema.Struct({ allow: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) })),
   subagents: Schema.Record(Schema.String, AgentSubagent),

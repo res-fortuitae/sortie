@@ -17,10 +17,6 @@ export default defineAgent({
   effort: "high",
   instructions,
   skills: { "review-diff": reviewDiff },
-  tools: {
-    builtin: ["Read", "Glob", "Grep", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Bash"],
-  },
   mcp: { board: {}, linear: { allow: ["get_issue", "list_issues", "list_comments", "list_teams", "get_team", "list_projects", "get_project", "list_documents", "get_document", "list_issue_statuses", "list_issue_labels", "get_user", "list_users", "list_cycles"] }, github: { allow: githubReadTools } },
   handoffs: ["coder"],
   result: Review,

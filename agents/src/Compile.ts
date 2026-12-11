@@ -14,29 +14,9 @@ export class AgentConfigError extends Schema.TaggedError<AgentConfigError>()("Ag
   }
 }
 
-const EDITING: ReadonlySet<string> = new Set(["Edit", "Write", "NotebookEdit"]);
-
-/** Cross-field rules. */
+/** Cross-field rules. Tools need none: every agent has them all, less what it denies. */
 const specIssues = (spec: AgentSpec): ReadonlyArray<string> => {
-  const granted: ReadonlySet<string> = new Set(spec.tools.builtin);
-  const hasSubagents = Object.keys(spec.subagents).length > 0;
   const issues: string[] = [];
-  if (hasSubagents && !granted.has("Agent")) issues.push('subagents declared but "Agent" is not in tools.builtin');
-  if (!hasSubagents && granted.has("Agent")) {
-    issues.push('"Agent" granted without subagents (it would spawn unrestricted built-in ones)');
-  }
-  for (const rule of spec.tools.allow) {
-    const tool = rule.split("(")[0] ?? rule;
-    if (!granted.has(tool)) issues.push(`allow rule ${rule} names a tool not in tools.builtin`);
-  }
-  for (const [name, subagent] of Object.entries(spec.subagents)) {
-    const extra = subagent.tools.filter((tool) => !granted.has(tool));
-    if (extra.length > 0) issues.push(`subagent ${name} has tools its parent lacks: ${extra.join(", ")}`);
-    if (subagent.tools.includes("Agent")) issues.push(`subagent ${name} may not spawn subagents`);
-  }
-  if (!spec.git.push && spec.tools.builtin.some((tool) => EDITING.has(tool))) {
-    issues.push("editing tools granted but git.push is false: the work could never leave the VM");
-  }
   if (spec.git.openPullRequest && !spec.git.push) issues.push("git.openPullRequest needs git.push");
   if (spec.handoffs.includes(spec.name)) issues.push("an agent cannot hand off to itself");
   return issues;
@@ -107,7 +87,7 @@ const withDefaults = (input: AgentInput): unknown => {
     repositories: [],
     limits: {},
     ...spec,
-    tools: { allow: [], deny: [], ...spec.tools },
+    tools: { deny: [], ...spec.tools },
   };
 };
 

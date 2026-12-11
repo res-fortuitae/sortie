@@ -945,7 +945,7 @@ describe("handoffs", () => {
       agents: [
         makeAgentBundle({
           handoffs: [AgentName.make("reviewer")],
-          subagents: { helper: { description: "Helper", instructions: "FIRST_SUBAGENT", tools: ["Read"] } },
+          subagents: { helper: { description: "Helper", instructions: "FIRST_SUBAGENT" } },
         }, { instructions: "FIRST_INSTRUCTIONS", skills: { "helper/SKILL.md": "FIRST_SKILL" } }),
         makeAgentBundle({ name: AgentName.make("reviewer") }, { instructions: "REVIEW_INSTRUCTIONS" }),
       ],

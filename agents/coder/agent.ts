@@ -17,15 +17,10 @@ export default defineAgent({
   effort: "medium",
   instructions,
   skills: { verify },
-  tools: {
-    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
-    allow: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
-  },
   subagents: {
     explorer: {
       description: "Read-only search of the codebase; returns the conclusion, not file dumps.",
       instructions: explorer,
-      tools: ["Read", "Glob", "Grep", "Bash"],
       model: "haiku",
     },
   },

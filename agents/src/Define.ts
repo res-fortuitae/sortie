@@ -19,8 +19,7 @@ export type SkillFiles = string | Readonly<Record<string, string>>;
 /** What an agent must say; the rest has restrictive defaults (see `compileAgent`). */
 export interface AgentInput
   extends Pick<Encoded, "name" | "description" | "environment" | "model">,
-    Partial<Omit<Encoded, "name" | "description" | "environment" | "model" | "tools">> {
-  readonly tools: Pick<Encoded["tools"], "builtin"> & Partial<Encoded["tools"]>;
+    Partial<Omit<Encoded, "name" | "description" | "environment" | "model">> {
   /** Text of `instructions.md`. */
   readonly instructions: string;
   readonly skills?: Readonly<Record<string, SkillFiles>>;
