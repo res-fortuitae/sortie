@@ -1,6 +1,7 @@
 import { type KvEntry, type KvRpc, SessionKey } from "@sortie/core";
 import { GitHub, GitHubApp } from "@sortie/github";
-import { memoryKv } from "@sortie/testing";
+import { makeMemoryStore, memoryKv } from "@sortie/testing";
+import { BranchLeaseStore, type BranchLeaseStoreShape, makeBranchLeaseStore } from "../src/BranchLeases.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -67,7 +68,25 @@ export const grant: ProxyGrant = {
   maxBudgetUsd: 1,
   mcp: {},
   depth: 0,
+  leaseGeneration: 1,
 };
+
+/** The head the branch of `grant` is at when its lease is taken. */
+export const LEASED_HEAD = "1".repeat(40);
+
+/** Branch leases over memory; by default `grant`'s session holds its branch at generation 1, head `LEASED_HEAD`. */
+export const layerLeases = (
+  setup: (store: BranchLeaseStoreShape) => Effect.Effect<unknown, unknown> = (store) =>
+    store.acquire({ repo: grant.repo, branch: grant.branch, holder: grant.sessionKey, expectedHead: LEASED_HEAD }),
+): Layer.Layer<BranchLeaseStore> =>
+  Layer.effect(
+    BranchLeaseStore,
+    Effect.gen(function* () {
+      const store = makeBranchLeaseStore(yield* makeMemoryStore);
+      yield* Effect.orDie(setup(store));
+      return store;
+    }),
+  );
 
 /** Sessions that know one bearer, `good`. */
 export const layerSessionsGranting = (overrides: Partial<ProxyGrant> = {}): Layer.Layer<Sessions> =>

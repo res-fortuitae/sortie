@@ -63,6 +63,8 @@ import {
   ModelKeys,
   RescueLinks,
   RepositoryBranches,
+  BranchLeases,
+  type LeaseAcquired,
   RepositoryLookupFailed,
   SealFailed,
   SessionSecrets,
@@ -74,7 +76,8 @@ export const environment = {
   repo: { owner: "acme", name: "app", baseBranch: "main" },
   workdir: "/home/user/workspace/app",
   setupCommands: ["bun install"],
-  limits: {},
+  // The session machinery still enforces limits a deployment sets; production sets none. These are the tests' own.
+  limits: { maxSessionSeconds: 4 * 60 * 60, maxBudgetUsd: 20, maxTurns: 200 },
 };
 
 export const startEvent = (overrides: Partial<SessionStarted> = {}): SessionStarted => ({
@@ -149,7 +152,53 @@ const layerWorld: Layer.Layer<World | Integrations | PullRequests> = Layer.effec
   }),
 ).pipe((layer) => Layer.provide(layer, Layer.empty));
 
+/** The branch write leases, as the control plane keeps them (per repository branch). */
+export class TestLeases extends Context.Service<
+  TestLeases,
+  {
+    readonly all: Effect.Effect<ReadonlyMap<string, { readonly holder: string; readonly generation: number; readonly released: boolean }>>;
+    /** Another session takes the branch (or gives it back). */
+    readonly set: (branch: string, lease: { readonly holder: string; readonly generation: number; readonly released: boolean } | undefined) => Effect.Effect<void>;
+  }
+>()("test/TestLeases") {}
+
+const layerLeases: Layer.Layer<BranchLeases | TestLeases> = Layer.effectContext(
+  Effect.gen(function* () {
+    const leases = yield* Ref.make(new Map<string, { holder: string; generation: number; released: boolean }>());
+    const holds = (branch: string, holder: string, generation: number) =>
+      Ref.get(leases).pipe(Effect.map((all) => {
+        const lease = all.get(branch);
+        return lease !== undefined && !lease.released && lease.holder === holder && lease.generation === generation;
+      }));
+    return Context.make(TestLeases, {
+      all: Ref.get(leases),
+      set: (branch, lease) => Ref.update(leases, (all) => {
+        const next = new Map(all);
+        if (lease === undefined) next.delete(branch); else next.set(branch, lease);
+        return next;
+      }),
+    }).pipe(Context.add(BranchLeases, {
+      acquire: ({ branch, holder }) =>
+        Ref.modify(leases, (all): readonly [LeaseAcquired, Map<string, { holder: string; generation: number; released: boolean }>] => {
+          const lease = all.get(branch);
+          if (lease !== undefined && !lease.released) {
+            return lease.holder === holder ? [{ _tag: "Acquired", generation: lease.generation }, all] : [{ _tag: "Busy" }, all];
+          }
+          const generation = (lease?.generation ?? 0) + 1;
+          return [{ _tag: "Acquired", generation }, new Map(all).set(branch, { holder, generation, released: false })];
+        }),
+      release: ({ branch, holder, generation }) =>
+        Ref.update(leases, (all) => {
+          const lease = all.get(branch);
+          return lease?.holder === holder && lease.generation === generation ? new Map(all).set(branch, { ...lease, released: true }) : all;
+        }),
+      holds: ({ branch, holder, generation }) => holds(branch, holder, generation),
+    }));
+  }),
+);
+
 const layerPlatform = (options: Options) => Layer.mergeAll(
+  layerLeases,
   Layer.succeed(RepositoryBranches, { defaultBranch: (repo) => options.defaultBranch?.(repo) ?? Effect.succeed("main") }),
   Layer.succeed(EnvironmentCatalog, { get: (id) => (id === "sample" ? environment : undefined) }),
   Layer.succeed(SessionSettings, { vmOrigin: Option.some("https://vm.test"), maxSessionSeconds: Option.none(), agentSourceRepository: Option.fromNullishOr(options.agentSourceRepository) }),
@@ -189,6 +238,8 @@ export type Infra =
   | SessionSettings
   | GitIdentities
   | RepositoryBranches
+  | BranchLeases
+  | TestLeases
   | ModelKeys
   | SessionSecrets
   | RescueLinks

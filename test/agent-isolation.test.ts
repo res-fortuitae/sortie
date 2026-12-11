@@ -21,6 +21,24 @@ test("each registered agent's request contains only its own declarations and the
     return yield* Effect.forEach(registry.list, ({ name }) => registry.get(name));
   }).pipe(Effect.provide(layerAgents)));
   const runner = new TextDecoder().decode(await Effect.runPromise(bundleRunner));
+  // Uniqueness and runner isolation do not depend on the active session. Large skill libraries make
+  // recomputing these checks for every agent needlessly multiply the work.
+  const probes = bundles.map((bundle) => {
+    const others = bundles.filter((item) => item !== bundle).flatMap(textOf);
+    const fragments = new Set<string>();
+    for (const text of textOf(bundle)) {
+      const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.length >= 24);
+      for (const fragment of [text, ...lines]) {
+        if (fragment.trim() && !others.some((other) => other.includes(fragment))) fragments.add(fragment);
+      }
+    }
+    const encoded = [...fragments].map((fragment) => {
+      const encoded = encodedFragment(fragment);
+      expect(runner.includes(fragment) || runner.includes(encoded), bundle.spec.name).toBe(false);
+      return encoded;
+    });
+    return { bundle, encoded };
+  });
   for (const active of bundles) {
     const request = await scenario((session) => Effect.gen(function* () {
       yield* session.start(startEvent({ hints: { agent: active.spec.name } }));
@@ -28,14 +46,9 @@ test("each registered agent's request contains only its own declarations and the
     }), { agents: [active, ...bundles.filter((bundle) => bundle !== active)] });
     const encoded = Schema.encodeSync(StartRequestJson)(request);
     expect(request.agent.bundle).toEqual(active);
-    for (const bundle of bundles) {
-      const others = bundles.filter((item) => item !== bundle).flatMap(textOf);
-      for (const text of textOf(bundle)) {
-        const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.length >= 24);
-        for (const fragment of [text, ...lines].filter((item) => item.trim() && !others.some((other) => other.includes(item)))) {
-          expect(runner.includes(fragment) || runner.includes(encodedFragment(fragment)), bundle.spec.name).toBe(false);
-          expect(encoded.includes(encodedFragment(fragment)), bundle.spec.name).toBe(bundle === active);
-        }
+    for (const { bundle, encoded: fragments } of probes) {
+      for (const fragment of fragments) {
+        expect(encoded.includes(fragment), bundle.spec.name).toBe(bundle === active);
       }
     }
   }

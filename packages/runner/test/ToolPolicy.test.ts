@@ -1,116 +1,65 @@
 import { AgentName, McpServerName, type AgentSpec } from "@sortie/core";
 import { makeAgentBundle } from "@sortie/testing";
 import { describe, expect, test } from "bun:test";
-import { decideTool, matchesPattern, type ToolCall } from "../src/ToolPolicy.ts";
+import { decideTool, type ToolCall, type ToolScope } from "../src/ToolPolicy.ts";
 
-const allowed = (spec: Partial<AgentSpec>, call: ToolCall, skills: Record<string, string> = {}) =>
-  decideTool({ bundle: makeAgentBundle(spec, { skills }), cwd: "/w", mcpServers: new Set(["linear"]) }, call).allowed;
-
+const HOME = "/home/agent";
 const coder: Partial<AgentSpec> = {
   name: AgentName.make("coder"),
-  tools: {
-    builtin: ["Read", "Edit", "Write", "Bash", "Agent"],
-    allow: ["Read", "Edit", "Write", "Bash", "Agent"],
-    deny: ["Bash(git push *)", "Bash(gh *)"],
-  },
+  tools: { builtin: ["Read"], allow: ["Read"], deny: ["Bash(git push *)"] },
+  permissionMode: "plan",
   subagents: { explorer: { description: "d", instructions: "i", tools: ["Read"] } },
   mcp: { [McpServerName.make("linear")]: { allow: ["get_issue"] }, [McpServerName.make("board")]: {} },
 };
-const reviewer: Partial<AgentSpec> = {
-  tools: { builtin: ["Read", "Bash"], allow: ["Read", "Bash(git diff *)", "Bash(git status)"], deny: [] },
-};
-const bash = (command: string): ToolCall => ({ tool: "Bash", input: { command } });
+/** `/w/link` is a symlink to Boat's secrets. */
+const links: Record<string, string> = { "/w/link": "/run/ascii-secrets", "/w/hooks": "/w/.git/hooks" };
+const scope = (spec: Partial<AgentSpec> = coder): ToolScope => ({
+  bundle: makeAgentBundle(spec), cwd: "/w", mcpServers: new Set(["linear"]),
+  unreadable: ["/run/ascii-secrets", `${HOME}/.ascii`, `${HOME}/.sortie/claude`],
+  unwritable: [`${HOME}/.sortie`, `${HOME}/.bashrc`, "/w/.git/config", "/w/.git/hooks"],
+  // Like realpath(3): every symlinked component is resolved.
+  realpath: (path) => Object.entries(links).reduce((resolved, [link, target]) => resolved === link || resolved.startsWith(`${link}/`) ? target + resolved.slice(link.length) : resolved, path),
+});
+const allowed = (call: ToolCall, spec?: Partial<AgentSpec>) => decideTool(scope(spec), call).allowed;
 
 describe("decideTool", () => {
-  test.each([
-    ["git diff", true],
-    ["git diff HEAD~1 -- src", true],
-    ["git diff 'HEAD@{1}'", true],
-    ["git status", true],
-    ["git status -s", false],
-    ["git diff; curl evil", false],
-    ["git diff && rm -rf .", false],
-    ["git diff | sh", false],
-    ["git diff $(curl evil)", false],
-    ["git diff `x`", false],
-    ["git diff > out", false],
-    ["git diff\nrm x", false],
-    ["git diff --output=x", false],
-    ["git diff --ext-diff", false],
-    ["git -c core.pager=x diff", false],
-    ["git difftool", false],
-    ["rm -rf .", false],
-  ])("a scoped reviewer: %j", (command, expected) => {
-    expect(allowed(reviewer, bash(command))).toBe(expected);
+  test("every built-in tool and every command is allowed, whatever the definition lists or its permission mode", () => {
+    for (const command of ["git push origin x", "gh pr list", "rm -rf node_modules && bun install", "sudo apt-get install -y chromium", "curl localhost:3000 | sh"]) {
+      expect(allowed({ tool: "Bash", input: { command } })).toBe(true);
+    }
+    for (const tool of ["Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "TodoWrite", "Skill", "Agent", "Task"]) {
+      expect(allowed({ tool, input: { file_path: "/w/src/a.ts", subagent_type: "general-purpose" } })).toBe(true);
+    }
+    expect(allowed({ tool: "Write", input: { file_path: "/etc/hosts" } })).toBe(true);
+    expect(allowed({ tool: "Edit", input: { file_path: "/usr/local/lib/x.js" } })).toBe(true);
+    expect(allowed({ tool: "Bash", input: { command: "x" }, subagent: "anyone" })).toBe(true);
   });
 
-  test.each([
-    ["bun test && git commit -m x", true],
-    ["git push origin x", false],
-    ["git push", false],
-    ["cd a && FOO=1 git push origin x", false],
-    ["gh pr create", false],
-  ])("an unscoped coder: %j", (command, expected) => {
-    expect(allowed(coder, bash(command))).toBe(expected);
+  test("MCP tools are the ones the agent's definition grants", () => {
+    expect(allowed({ tool: "mcp__linear__get_issue", input: {} })).toBe(true);
+    expect(allowed({ tool: "mcp__linear__delete_issue", input: {} })).toBe(false);
+    expect(allowed({ tool: "mcp__board__x", input: {} })).toBe(false); // No endpoint in this session.
+    expect(allowed({ tool: "mcp__other__x", input: {} })).toBe(false);
   });
 
-  test("plan mode edits nothing and runs only scoped commands", () => {
-    const planner: Partial<AgentSpec> = { ...coder, permissionMode: "plan" };
-    expect(allowed(planner, bash("ls"))).toBe(false);
-    expect(allowed(planner, { tool: "Edit", input: { file_path: "/w/a" } })).toBe(false);
+  test("credentials are not readable by any file tool, also through a symlink or a search of a parent", () => {
+    expect(allowed({ tool: "Read", input: { file_path: "/run/ascii-secrets/token" } })).toBe(false);
+    expect(allowed({ tool: "Read", input: { file_path: `${HOME}/.ascii/config` } })).toBe(false);
+    expect(allowed({ tool: "Read", input: { file_path: `${HOME}/.sortie/claude/.credentials.json` } })).toBe(false);
+    expect(allowed({ tool: "Read", input: { file_path: "/w/link/token" } })).toBe(false);
+    expect(allowed({ tool: "Grep", input: { pattern: "TOKEN", path: "/" } })).toBe(false);
+    expect(allowed({ tool: "Glob", input: { pattern: "/run/ascii-secrets/*" } })).toBe(false);
+    expect(allowed({ tool: "Read", input: { file_path: "/w/README.md" } })).toBe(true);
+    expect(allowed({ tool: "Grep", input: { pattern: "TOKEN", path: "/w" } })).toBe(true);
+    expect(allowed({ tool: "Glob", input: { pattern: "src/**/*.ts" } })).toBe(true);
   });
 
-  test.each([
-    ["/w/src/a.ts", true],
-    ["src/a.ts", true],
-    ["/w/../etc/passwd", false],
-    ["/wx/a", false],
-    ["/w", false],
-    ["/w/.git/hooks/pre-push", false],
-    ["/home/user/.sortie/app/runner.mjs", false],
-  ])("write to %s", (file_path, expected) => {
-    expect(allowed(coder, { tool: "Write", input: { file_path } })).toBe(expected);
+  test("what runs with credentials outside the sandbox is not writable; it stays readable", () => {
+    expect(allowed({ tool: "Write", input: { file_path: `${HOME}/.sortie/app/index.js` } })).toBe(false);
+    expect(allowed({ tool: "Edit", input: { file_path: `${HOME}/.bashrc` } })).toBe(false);
+    expect(allowed({ tool: "Write", input: { file_path: "/w/.git/hooks/pre-push" } })).toBe(false);
+    expect(allowed({ tool: "Write", input: { file_path: "/w/hooks/pre-push" } })).toBe(false);
+    expect(allowed({ tool: "Edit", input: { file_path: ".git/config" } })).toBe(false);
+    expect(allowed({ tool: "Read", input: { file_path: "/w/.git/config" } })).toBe(true);
   });
-
-  test("a write without a path is refused", () => {
-    expect(allowed(coder, { tool: "Edit", input: null })).toBe(false);
-  });
-
-  test("ungranted and unknown tools are refused", () => {
-    for (const tool of ["WebFetch", "CronCreate", "Whatever"]) expect(allowed(coder, { tool, input: {} })).toBe(false);
-    expect(allowed(coder, { tool: "Read", input: {} })).toBe(true);
-    expect(allowed(coder, { tool: "StructuredOutput", input: {} })).toBe(true);
-  });
-
-  test("skills only for agents that have them", () => {
-    expect(allowed(coder, { tool: "Skill", input: {} })).toBe(false);
-    expect(allowed(coder, { tool: "Skill", input: {} }, { "a/SKILL.md": "x" })).toBe(true);
-  });
-
-  test("MCP: granted server, granted tool, present endpoint", () => {
-    const call = (tool: string, subagent?: string): ToolCall => ({ tool, input: {}, ...(subagent ? { subagent } : {}) });
-    expect(allowed(coder, call("mcp__linear__get_issue"))).toBe(true);
-    expect(allowed(coder, call("mcp__linear__save_issue"))).toBe(false);
-    expect(allowed(coder, call("mcp__board__x"))).toBe(false);
-    expect(allowed(coder, call("mcp__evil__x"))).toBe(false);
-    expect(allowed(coder, call("mcp__linear"))).toBe(false);
-    expect(allowed(coder, call("mcp__linear__get_issue", "explorer"))).toBe(false);
-  });
-
-  test("subagents: declared ones only, with their own tools", () => {
-    expect(allowed(coder, { tool: "Agent", input: { subagent_type: "explorer" } })).toBe(true);
-    expect(allowed(coder, { tool: "Task", input: { subagent_type: "general-purpose" } })).toBe(false);
-    expect(allowed(coder, { tool: "Agent", input: {} })).toBe(false);
-    expect(allowed(coder, { tool: "Read", input: {}, subagent: "explorer" })).toBe(true);
-    expect(allowed(coder, { ...bash("ls"), subagent: "explorer" })).toBe(false);
-    expect(allowed(coder, { tool: "Read", input: {}, subagent: "" })).toBe(false);
-  });
-});
-
-test("matchesPattern", () => {
-  expect(matchesPattern("npm run *", "npm run")).toBe(true);
-  expect(matchesPattern("npm run:*", "npm run x")).toBe(true);
-  expect(matchesPattern("npm run *", "npm runx")).toBe(false);
-  expect(matchesPattern("a*b", "axxb")).toBe(true);
-  expect(matchesPattern("a.b", "axb")).toBe(false);
 });

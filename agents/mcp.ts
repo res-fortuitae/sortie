@@ -4,7 +4,8 @@ import * as Schema from "effect/Schema";
 
 const server = (input: typeof McpServerSpec.Encoded): McpServerSpec => Schema.decodeSync(McpServerSpec)(input);
 
-export const githubReadTools = ["list_pull_requests", "get_pull_request", "list_pull_request_files", "list_issues", "get_issue", "list_comments"];
+/** Read-only GitHub tools. `repository` reaches only what the agent's own `repositories` cover. */
+export const githubReadTools = ["get_repository", "list_repository_files", "get_file_contents", "list_pull_requests", "get_pull_request", "list_pull_request_files", "list_issues", "get_issue", "list_comments"];
 
 export const mcpServers: ReadonlyArray<McpServerSpec> = [
   server({
@@ -16,7 +17,7 @@ export const mcpServers: ReadonlyArray<McpServerSpec> = [
   }),
   server({
     name: "github",
-    description: "GitHub PRs and issues in the live session repository; served inside the control plane.",
+    description: "GitHub PRs, issues and files of the live session repository, and reads of the repositories the agent is configured for; served inside the control plane.",
     auth: { _tag: "None" },
     denyTools: [],
   }),

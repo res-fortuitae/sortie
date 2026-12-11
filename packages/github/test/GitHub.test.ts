@@ -376,7 +376,8 @@ describe("users, bot, PRs", () => {
     const exit = await promise;
     if (exit._tag !== "Success") throw new Error(String(exit.cause));
     expect(Option.isNone(exit.value.none)).toBe(true);
-    expect(exit.value.created).toEqual({ number: 1, url: "https://web/acme/sample/pull/1" });
+    // This call opened it.
+    expect(exit.value.created).toEqual({ number: 1, url: "https://web/acme/sample/pull/1", created: true });
     expect(exit.value.found).toEqual(Option.some({ number: 1, url: "https://web/acme/sample/pull/1" }));
     const get = mem.requests[0]!;
     expect(get.url.searchParams.get("state")).toBe("open");

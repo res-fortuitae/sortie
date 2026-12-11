@@ -2,6 +2,12 @@
   "files": [],
   "references": [
     {
+      "path": "packages/coordinator"
+    },
+    {
+      "path": "apps/board"
+    },
+    {
       "path": "packages/core"
     },
     {

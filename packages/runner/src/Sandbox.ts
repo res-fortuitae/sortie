@@ -46,12 +46,53 @@ export type SandboxType = "small" | "default" | "large" | "xlarge";
 /** Where the runner writes agents' plugin directories, outside every repository. */
 export const AGENT_PLUGINS_DIR = `${SORTIE_DIR}/agents`;
 
+/**
+ * Parent of each session's scratch directory for package-manager caches and temp files (see `scratchEnv`). Claude's
+ * Bash sandbox may write there: it is listed in the sandbox's `allowWrite` (`agentSandbox` in `ClaudeOptions.ts`).
+ * Per session, so caches never leak between sessions.
+ */
+export const AGENT_SCRATCH_ROOT = "/tmp";
+
+/**
+ * Where Boat keeps a VM's secrets: the secret environment its login shells source (the Claude credential of
+ * `auth: "boat"` agents included). Never readable by the agent's commands.
+ */
+export const BOAT_SECRETS_DIR = "/run/ascii-secrets";
+
+/**
+ * Boat's box token, which `.bashrc` exports. Unset for the agent's commands; a bash that re-reads the masked `.bashrc`
+ * sets it again, to the mask's sentinel.
+ */
+export const BOAT_TOKEN_VARIABLES: ReadonlyArray<string> = ["ASCII_TOKEN"];
+
+/**
+ * Paths under `$HOME` that hold Boat, CLI or third-party credentials on a Boat VM (Boat's tooling and host token
+ * live in `.ascii`). The agent's commands may neither read nor write them.
+ */
+export const HOME_SECRET_PATHS: ReadonlyArray<string> = [
+  ".ascii", ".ascii-agent", ".claude", ".claude.json", ".config/gh", ".ssh", ".system-config", ".netrc", ".npmrc",
+  ".docker", ".aws", ".codex", ".kimi-code", ".prime", ".pi", ".vibe",
+];
+
+/**
+ * Shell startup files under `$HOME`: later privileged shells (the runner's own start, `boat exec`) run them. Boat
+ * also exports its box token from `.bashrc`, which bash reads on every start, so that file is masked, not hidden.
+ */
+export const HOME_STARTUP_FILES: ReadonlyArray<string> = [
+  ".bashrc", ".profile", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin",
+];
+
 /** The agent process's own Claude config, so no baked-in login or settings is ever used. */
 export const CLAUDE_CONFIG_DIR = `${SORTIE_DIR}/claude`;
 
 const APT = "sudo env DEBIAN_FRONTEND=noninteractive apt-get";
 
-// Namespace and mount flags from the pinned CLI's Linux Bash sandbox.
+/**
+ * Whether bubblewrap can create the namespaces the CLI's Linux Bash sandbox needs (a new user and PID namespace,
+ * no capabilities, its own `/proc`). A capability probe only: not the CLI's real argv. The real sandbox binds the
+ * write roots of `agentSandbox` (`ClaudeOptions.ts`) read-write over a read-only `/`, then bind-mounts each denied
+ * path read-only (writes there fail with EROFS) or hides it (reads fail); see docs/research/boat-filesystem-oxlint-triage.md.
+ */
 const BUBBLEWRAP_ARGS = [
   "--new-session", "--die-with-parent", "--ro-bind", "/", "/", "--bind", "/tmp", "/tmp",
   "--dev", "/dev", "--unshare-pid", "--unshare-user", "--cap-drop", "ALL",

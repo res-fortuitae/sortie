@@ -8,7 +8,8 @@
     "typecheck": "tsc -b && tsc -p tsconfig.stack.json",
     "test": "bun test",
     "fakes": "bun run apps/fakes/src/main.ts",
-    "test:e2e": "E2E=1 bun test test/e2e.test.ts --timeout 1000000"
+    "test:e2e": "E2E=1 bun test test/e2e.test.ts --timeout 1000000",
+    "agent:add": "bun run agents/cli/add.ts"
   },
   "workspaces": [
     "packages/*",

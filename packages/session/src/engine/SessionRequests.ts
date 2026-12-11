@@ -118,7 +118,29 @@ export const layerSessionRequests: Layer.Layer<
           if (!isBranchName(resolved.success)) return reject("repository_not_allowed", "The repository's default branch is invalid.");
           repo = { ...repo, baseBranch: resolved.success };
         }
-        if (repo.baseBranch === branchName(event.task, event.externalSessionId)) {
+        const workBranch = event.hints.workBranch;
+        if (workBranch !== undefined) {
+          // A requester's explicit work target: never a protected line of development, and only for agents that push.
+          if (!isBranchName(workBranch)) return reject("repository_not_allowed", `"${workBranch}" is not a branch name.`);
+          if (!bundle.success.spec.git.push) {
+            return reject("repository_not_allowed", `Agent "${bundle.success.spec.name}" does not push; it cannot be given a work branch.`);
+          }
+          if (workBranch === repo.baseBranch) return reject("repository_not_allowed", "The work branch cannot be the base branch.");
+          const fallback = repo.baseBranch;
+          const defaultBranch = yield* branches.defaultBranch(repo).pipe(Effect.orElseSucceed(() => fallback));
+          if (workBranch === defaultBranch) return reject("repository_not_allowed", "The work branch cannot be the repository's default branch.");
+          const expected = event.hints.expectedHead;
+          if (expected !== undefined && expected !== null && !/^[a-f0-9]{40,64}$/.test(expected)) {
+            return reject("repository_not_allowed", "The expected head must be a full commit SHA.");
+          }
+        }
+        const inspectHead = event.hints.inspectHead;
+        if (inspectHead !== undefined) {
+          // A read-only pin of the checkout; a writer's base is its work target instead.
+          if (bundle.success.spec.git.push) return reject("repository_not_allowed", `Agent "${bundle.success.spec.name}" pushes; only a read-only agent can be pinned to a commit.`);
+          if (!/^[a-f0-9]{40,64}$/i.test(inspectHead)) return reject("repository_not_allowed", "The inspected head must be a full commit SHA.");
+        }
+        if (repo.baseBranch === (workBranch ?? branchName(event.task, event.externalSessionId))) {
           return reject("repository_not_allowed", `"${repo.baseBranch}" is the session's own branch; it cannot be its base.`);
         }
         const { state, created } = yield* create({ requester: event.requester, task: event.task }, (now) =>

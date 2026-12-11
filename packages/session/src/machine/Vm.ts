@@ -15,6 +15,31 @@ export const postpone = (state: SessionState, notBefore: number, announce?: Sess
   return patch(told, { queue: { notBefore, announced: announce?.text ?? queue.announced } });
 };
 
+/** "21:26 UTC". */
+export const utcTime = (at: number): string => `${new Date(at).toISOString().slice(11, 16)} UTC`;
+
+/** What the session says while the provider's VM start allowance is used up; told once per reset time. */
+export const startLimitNotice = (until: number): SessionEventBody & { readonly text: string } => ({
+  _tag: "RateLimited",
+  text: `Boat's hourly VM start limit is reached. Starting automatically at ${utcTime(until)}.`,
+  resetsAt: until,
+});
+
+/**
+ * The provider's VM start allowance is used up: nothing failed. The session keeps its place and tries the create
+ * again at `until` (its alarm); the wait uses no create attempt, and the start timeout counts again from `until`.
+ */
+export const waitForStarts = (state: SessionState, until: number): SessionState => {
+  const { record } = state;
+  if (record.status !== "provisioning" || record.provision === null) return state;
+  const told = record.startLimitUntil === until ? state : emit(state, startLimitNotice(until));
+  return patch(told, { startLimitUntil: until, provision: { ...record.provision, startedAt: until, nextAt: until } });
+};
+
+/** A queued session waits for the provider's VM starts to come back before it takes a slot. */
+export const queueForStarts = (state: SessionState, until: number): SessionState =>
+  state.record.status !== "queued" ? state : patch(postpone(state, until, startLimitNotice(until)), { startLimitUntil: until });
+
 /** Admitted: the slot is held and the VM's bearer minted. */
 export const admit = (state: SessionState, tokenHash: string, now: number): SessionState =>
   state.record.status === "queued"
@@ -22,6 +47,7 @@ export const admit = (state: SessionState, tokenHash: string, now: number): Sess
         status: "provisioning",
         provisions: state.record.provisions + 1,
         provision: { startedAt: now, attempts: 0, nextAt: now, includedPrompts: null },
+        startLimitUntil: null,
         tokenHash,
         credentialsHeld: true,
         startedAt: state.record.startedAt ?? now,
@@ -49,6 +75,7 @@ export const created = (state: SessionState, provisions: number, sandboxId: Sand
         runnerStarted: false,
       },
       provision: { ...record.provision, attempts: 0, nextAt: now },
+      startLimitUntil: null,
     });
   }
   // The session moved on while the create was in flight: the VM only has to go.

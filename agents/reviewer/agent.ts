@@ -19,10 +19,9 @@ export default defineAgent({
   skills: { "review-diff": reviewDiff },
   tools: {
     builtin: ["Read", "Glob", "Grep", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)"],
+    allow: ["Read", "Glob", "Grep", "Bash"],
   },
   mcp: { board: {}, linear: { allow: ["get_issue", "list_issues", "list_comments", "list_teams", "get_team", "list_projects", "get_project", "list_documents", "get_document", "list_issue_statuses", "list_issue_labels", "get_user", "list_users", "list_cycles"] }, github: { allow: githubReadTools } },
   handoffs: ["coder"],
-  limits: { maxTurns: 60, maxBudgetUsd: 8 },
   result: Review,
 });

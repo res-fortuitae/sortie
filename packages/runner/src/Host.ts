@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { AGENT_PLUGINS_DIR, CLAUDE_CONFIG_DIR } from "./Sandbox.ts";
+import { AGENT_PLUGINS_DIR, AGENT_SCRATCH_ROOT, CLAUDE_CONFIG_DIR } from "./Sandbox.ts";
 
 /** The only variables a child process may inherit. */
 const INHERITED_VARIABLES = ["PATH", "HOME", "USER", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"] as const;
@@ -21,6 +21,11 @@ export class Host extends Context.Service<
     readonly boatOAuthToken?: Redacted.Redacted<string> | undefined;
     /** Overrides the `claude` binary bundled with the SDK. */
     readonly claudeExecutable: Option.Option<string>;
+    /**
+     * Where each session's writable scratch directory (tool caches, TMPDIR) is created. The agent's Bash sandbox
+     * lists it as a write root (`agentSandbox` in `ClaudeOptions.ts`).
+     */
+    readonly scratchRoot?: string;
   }
 >()("@sortie/runner/Host") {}
 
@@ -41,6 +46,7 @@ export const layerHost: Layer.Layer<Host, Config.ConfigError> = Layer.effect(
       claudeConfigDir: CLAUDE_CONFIG_DIR,
       boatOAuthToken: Option.getOrUndefined(yield* Config.Redacted("CLAUDE_CODE_OAUTH_TOKEN").pipe(Config.option)),
       claudeExecutable: yield* Config.String("CLAUDE_CODE_EXECUTABLE").pipe(Config.option),
+      scratchRoot: AGENT_SCRATCH_ROOT,
     });
   }),
 );

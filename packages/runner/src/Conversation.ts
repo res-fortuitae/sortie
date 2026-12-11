@@ -25,6 +25,7 @@ import { turnCommitMessage } from "./CommitMessage.ts";
 import { Control } from "./Control.ts";
 import { Publisher } from "./Publisher.ts";
 import { StartedSession } from "./StartedSession.ts";
+import { Workspace } from "./Workspace.ts";
 
 export type Mail =
   | { readonly _tag: "Prompt"; readonly text: string }
@@ -81,11 +82,14 @@ export const converse = (options: {
     const session = yield* StartedSession;
     const control = yield* Control;
     const publisher = yield* Publisher;
+    const workspace = yield* Workspace;
     const { agent, mailbox } = options;
     const { limits } = session.agent.bundle.spec;
     const maxTurns = Math.min(session.agent.maxTurns, limits.maxTurns ?? Infinity);
     const turnTimeout = Duration.seconds(limits.maxTurnSeconds ?? Limits.maxTurnSeconds);
     const usage = yield* Ref.make({ costUsd: 0, numTurns: 0 });
+    /** An older control plane refuses a frame it does not know: live model reports only where accepted. */
+    const liveModels = session.accepts?.includes("ModelObserved") === true;
 
     const onEvent = (event: AgentEvent) =>
       Effect.gen(function* () {
@@ -100,6 +104,8 @@ export const converse = (options: {
             if (event.numTurns > maxTurns) yield* Queue.offer(mailbox, { _tag: "TurnsExhausted" });
             return;
           }
+          case "ModelsObserved":
+            return liveModels ? yield* control.send({ _tag: "ModelObserved", models: event.models }) : undefined;
           case "RateLimit": {
             const { _tag, ...limit } = event;
             yield* control.send({ _tag: "RateLimited", ...limit });
@@ -125,9 +131,14 @@ export const converse = (options: {
 
     const complete = (prompt: string, turn: TurnEnded) =>
       Effect.gen(function* () {
-        yield* publisher.publish(turnCommitMessage(prompt, turn.text));
+        const refusal = yield* publisher.publish(turnCommitMessage(prompt, turn.text));
+        const inspected = yield* workspace.inspected;
         yield* control.send({ _tag: "Usage", costUsd: turn.costUsd, numTurns: turn.numTurns });
-        yield* control.send({ _tag: "TurnCompleted", ...turn });
+        // A refused compare-and-swap or write lease is the turn's error: nothing was written over anyone's work.
+        const reported: TurnEnded = refusal === null || turn.isError
+          ? turn
+          : { ...turn, isError: true, code: refusal.code, text: `${turn.text}\n\n${refusal.message}`.trim() };
+        yield* control.send({ _tag: "TurnCompleted", ...reported, ...(inspected === null ? {} : { inspected }) });
       });
 
     /** Publish what a dying session has, then die of `cause`. */

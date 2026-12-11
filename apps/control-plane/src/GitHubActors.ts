@@ -43,7 +43,13 @@ export const layerPullRequests: Layer.Layer<PullRequests, never, GitHub | Tenant
                   body: options.body,
                   draft: options.draft,
                 });
-            return { number: pull.number, url: pull.url };
+            // GitHub's own answer: whether it is a draft, and whether this call opened it.
+            return {
+              number: pull.number,
+              url: pull.url,
+              ...(pull.draft === undefined ? {} : { draft: pull.draft }),
+              origin: Option.isSome(existing) || pull.created !== true ? "existing" : "created",
+            } satisfies PullRequestRef;
           });
         const asApp = github.installationToken(repo).pipe(
           Effect.flatMap(({ token }) => openOrCreate(token)),

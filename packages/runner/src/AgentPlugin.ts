@@ -42,7 +42,13 @@ export const layerAgentPlugin: Layer.Layer<AgentPlugin, never, Host | FileSystem
             path.join(dir, ".claude-plugin", "plugin.json"),
             JSON.stringify({ name: bundle.spec.name, description: bundle.spec.description }),
           );
-          yield* Effect.forEach(skills, ([name, text]) => write(path.join(dir, "skills", name), text), {
+          yield* Effect.forEach(skills, ([name, text]) => {
+            const file = path.join(dir, "skills", name);
+            return write(file, text).pipe(
+              // Packaged helpers call one another directly; materialization never runs them.
+              Effect.andThen(text.startsWith("#!") ? fs.chmod(file, 0o700) : Effect.void),
+            );
+          }, {
             discard: true,
           });
           return dir;

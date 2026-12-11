@@ -1,0 +1,10 @@
+[Unit]
+Description=Encrypted Sortie Board database and attachment backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sortie-board-backup
+UMask=0077
+Nice=10

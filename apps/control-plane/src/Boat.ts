@@ -19,6 +19,7 @@ import {
   SandboxProvider,
   SandboxRateLimited,
   SandboxRejected,
+  SandboxStartLimited,
   type SandboxState,
   SandboxUnavailable,
   type StartRunner,
@@ -135,7 +136,7 @@ export const toCreateError = (error: BoatFailure): CreateSandboxError => {
         retryAfterMs: error.retryAfter === undefined ? null : Duration.toMillis(error.retryAfter),
       });
     case "SandboxStartLimitExceeded":
-      return new SandboxRateLimited({ message, retryAfterMs: null });
+      return new SandboxStartLimited({ message });
     // Sent with `failFast`.
     case "ServiceUnavailable":
       return new SandboxNoCapacity({ message });

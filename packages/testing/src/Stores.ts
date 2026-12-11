@@ -167,10 +167,10 @@ export const layerPullRequestsMemory: Layer.Layer<PullRequests> = Layer.effect(
         Ref.modify(open, (map): readonly [PullRequestRef, ReadonlyMap<string, PullRequestRef>] => {
           const key = `${repo.owner}/${repo.name}#${branch}`;
           const existing = map.get(key);
-          if (existing) return [existing, map];
+          if (existing) return [{ ...existing, origin: "existing" }, map];
           const number = map.size + 1;
-          const created = { number, url: `https://github.test/${repo.owner}/${repo.name}/pull/${number}` };
-          return [created, new Map(map).set(key, created)];
+          const created: PullRequestRef = { number, url: `https://github.test/${repo.owner}/${repo.name}/pull/${number}`, draft: false };
+          return [{ ...created, origin: "created" }, new Map(map).set(key, created)];
         }),
     });
   }),

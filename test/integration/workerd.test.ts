@@ -8,6 +8,7 @@ import { type Module, Runtime } from "@alchemy.run/cloudflare-runtime/core";
 import * as Bindings from "@alchemy.run/cloudflare-runtime/core/bindings";
 import { layerRuntime } from "@alchemy.run/cloudflare-runtime/core/RuntimeServices";
 import { Credentials } from "@distilled.cloud/cloudflare/Credentials";
+import { agents } from "@sortie/agents";
 import { layerSortieClient, SortieClient } from "@sortie/client";
 import { NodeServices } from "@effect/platform-node";
 import { beforeAll, afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -295,7 +296,7 @@ describe("in workerd", () => {
   });
 
   test("the HTTP API, with the deployed agents", async () => {
-    expect((await client((sortie) => sortie.agents)).map(({ name }) => String(name))).toEqual(["planner", "coder", "reviewer"]);
+    expect((await client((sortie) => sortie.agents)).map(({ name }) => String(name))).toEqual(agents.map(({ input }) => input.name));
   });
 
   test("Durable Object storage and alarms, the runner's socket, R2", async () => {

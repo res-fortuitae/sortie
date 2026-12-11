@@ -20,13 +20,12 @@ export default defineAgent({
   tools: {
     builtin: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
     allow: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
-    deny: ["Bash(git push *)", "Bash(git remote *)", "Bash(gh *)"],
   },
   subagents: {
     explorer: {
       description: "Read-only search of the codebase; returns the conclusion, not file dumps.",
       instructions: explorer,
-      tools: ["Read", "Glob", "Grep"],
+      tools: ["Read", "Glob", "Grep", "Bash"],
       model: "haiku",
     },
   },
@@ -34,6 +33,5 @@ export default defineAgent({
   git: { push: true, openPullRequest: true },
   mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["reviewer"],
-  limits: { maxTurns: 200, maxBudgetUsd: 20 },
   result: CodeResult,
 });

@@ -56,6 +56,12 @@ const toView = (view: EngineView): SessionView => ({
   metadata: view.metadata,
   handoff: view.handoff,
   error: view.error,
+  heartbeatAt: view.heartbeatAt ?? null,
+  activity: view.activity ?? null,
+  models: view.models ?? null,
+  turnModels: view.turnModels ?? null,
+  inspected: view.inspected ?? null,
+  waiting: view.waiting ?? null,
 });
 
 const encodeCredentials = Schema.encodeEffect(Schema.Record(Schema.String, SessionMcpCredential));

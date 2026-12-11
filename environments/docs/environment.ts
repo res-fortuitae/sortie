@@ -14,10 +14,6 @@ export const docsEnvironment: EnvironmentSpec = {
   sandboxType: "small",
   repo: { owner: "res-fortuitae", name: "sortie", baseBranch: "main" },
   workdir: "/home/user/workspace/docs",
+  limits: {},
   setupCommands: [`echo setup-docs > ${DOCS_SETUP_MARKER}`],
-  limits: {
-    maxSessionSeconds: 2 * 60 * 60,
-    maxBudgetUsd: 5,
-    maxTurns: 100,
-  },
 };

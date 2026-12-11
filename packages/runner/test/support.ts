@@ -104,6 +104,7 @@ export const layerWorkspaceMemory = Layer.effectContext(
           if (failure) return yield* failure;
           yield* Ref.update(state, (s) => ({ ...s, ahead: 0 }));
         }),
+      inspected: Ref.get(state).pipe(Effect.map(({ headSha }) => ({ startHead: "sha0", head: headSha }))),
       rescue: Effect.gen(function* () {
         const { ahead, dirty, headSha } = yield* Ref.get(state);
         const left = yield* Ref.get(stranded);
@@ -230,6 +231,7 @@ export const layerHostTest = (root: string, boatOAuthToken?: string) =>
     claudeConfigDir: `${root}/claude`,
     ...(boatOAuthToken === undefined ? {} : { boatOAuthToken: Redacted.make(boatOAuthToken) }),
     claudeExecutable: Option.none(),
+    scratchRoot: root,
   });
 
 /** Let every runnable fiber run without moving time. */

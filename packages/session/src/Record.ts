@@ -1,10 +1,12 @@
 /** What a session persists. Only `Machine.ts` changes it. */
 import {
+  CheckoutObservation,
   AgentAuthMode,
   AgentName,
   AgentSpec,
   ControlCommand,
   HandoffResult,
+  ModelObservation,
   PullRequestRef,
   RepoRef,
   Requester,
@@ -85,7 +87,12 @@ const Finishing = Schema.Struct({
   isError: Schema.Boolean,
   code: Schema.NullOr(SessionErrorCode),
   structured: Schema.NullOr(Schema.Json),
+  models: Schema.optionalKey(ModelObservation),
 });
+
+/** What the runner is doing right now, as a fixed label (tool name and first command word, never arguments). */
+export const Activity = Schema.Struct({ label: Schema.String, startedAt: Schema.Int });
+export type Activity = typeof Activity.Type;
 
 export const SessionRecord = Schema.Struct({
   key: SessionKey,
@@ -109,6 +116,19 @@ export const SessionRecord = Schema.Struct({
   mcp: AgentSpec.fields.mcp,
   repo: RepoRef,
   branch: Schema.String,
+  /** Compare-and-swap base for the branch's first checkout (requested work target); absent: none. */
+  expectedHead: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Read-only pin: the commit the checkout must be at (requested by the caller); absent: none. */
+  inspectHead: Schema.optionalKey(Schema.String),
+  /**
+   * The control plane's write lease of `branch` (pushing sessions): its generation, and whether it was given back.
+   * Absent on records from before leases existed: such a session cannot push.
+   */
+  lease: Schema.optionalKey(Schema.NullOr(Schema.Struct({ generation: Schema.Int, released: Schema.Boolean }))),
+  /** Since when admission waits for another session to give the branch's lease back. */
+  leaseWaitSince: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** The provider's hourly VM start allowance is used up: the session waits, and starts on its own at this time. */
+  startLimitUntil: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   limits: EffectiveLimits,
 
   status: SessionStatus,
@@ -146,6 +166,18 @@ export const SessionRecord = Schema.Struct({
   commands: Schema.Array(Schema.Struct({ seq: Schema.Int, command: ControlCommand })),
   lastFrameAt: At,
   silentSince: Schema.NullOr(At),
+  /** The tool call in progress, if any (absent on records from before it was tracked). */
+  activity: Schema.optionalKey(Schema.NullOr(Activity)),
+  /** The models of the latest finished turn. */
+  models: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The models observed so far in the running turn (live, from the runner); `null` between turns. */
+  liveModels: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The checkout as the runner read it from git at the latest finished turn. */
+  inspected: Schema.optionalKey(Schema.NullOr(CheckoutObservation)),
+  /** A finished turn's result already reported the pull request: later turns update it, they do not open it. */
+  pullRequestReported: Schema.optionalKey(Schema.Boolean),
+  /** What the latest finished turn reported about the pull request (the session's end repeats it). */
+  lastPullRequestChange: Schema.optionalKey(Schema.Literals(["created", "existing", "none"])),
 
   costUsd: Schema.Finite,
   vmCostUsd: Schema.Finite,

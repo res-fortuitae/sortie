@@ -173,6 +173,9 @@ export const buildStartRequest = (options: {
       baseBranch: record.repo.baseBranch,
       branch: record.branch,
       workdir: options.workdir,
+      // Only the first VM checks the expectation: later VMs continue the session's own pushes.
+      ...(record.expectedHead === undefined || record.expectedHead === null || record.provisions > 1 || record.pushed ? {} : { expectedHead: record.expectedHead }),
+      ...(record.inspectHead === undefined || record.push ? {} : { inspectHead: record.inspectHead }),
     },
     git: options.git,
     agent: {
@@ -193,6 +196,8 @@ export const buildStartRequest = (options: {
     checkpointSeconds: record.push ? record.limits.checkpointSeconds : null,
     setupCommands: options.setupCommands,
     control: { heartbeatSeconds: Timing.heartbeatSeconds },
+    // This control plane decodes the live model report.
+    accepts: ["ModelObserved"],
   };
 };
 

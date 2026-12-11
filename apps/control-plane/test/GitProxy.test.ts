@@ -11,7 +11,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { handleGit } from "../src/GitProxy.ts";
 import { ObjectUnreachable, type ProxyGrant, type Sessions, Tenants } from "../src/Rpc.ts";
-import { layerGitHubAppOf, layerGitHubOf, layerSessionsGranting, layerSessionsOf, layerTenantsMemory } from "./Harness.ts";
+import type { BranchLeaseStore } from "../src/BranchLeases.ts";
+import { layerGitHubAppOf, layerGitHubOf, layerLeases, layerSessionsGranting, layerSessionsOf, layerTenantsMemory } from "./Harness.ts";
 
 const encoder = new TextEncoder();
 const OLD = "1".repeat(40);
@@ -29,6 +30,7 @@ interface Received {
 
 interface Options {
   readonly sessions?: Layer.Layer<Sessions>;
+  readonly leases?: Layer.Layer<BranchLeaseStore>;
   readonly status?: number;
   readonly linked?: boolean;
 }
@@ -68,6 +70,7 @@ const git = (path: string, init: { readonly method?: string; readonly body?: Bod
     );
     const services = Layer.mergeAll(
       options.sessions ?? layerSessionsGranting(),
+      options.leases ?? layerLeases(),
       layerTenantsMemory,
       layerGitHubOf(),
       layerGitHubAppOf(refused),

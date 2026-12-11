@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Regression Tests"
+  short_description: "Prove a regression test catches the intended bug"
+  default_prompt: "Use $verify-regression-tests to prove this regression test fails for the intended defect and passes with the candidate fix."

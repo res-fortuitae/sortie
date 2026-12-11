@@ -112,6 +112,12 @@ export interface MapperState {
   readonly currentTurns: number;
   readonly lastMessageId: string | undefined;
   readonly errorCode: SessionErrorCode | undefined;
+  /** The model the session asked for; reported beside what was observed, never in its place. */
+  readonly requestedModel: string | null;
+  /** `system/init.model`: what the CLI says it will use. */
+  readonly reportedModel: string | null;
+  /** Models that answered this turn's API calls (`assistant.message.model`, `result.modelUsage`). */
+  readonly executedModels: ReadonlyArray<string>;
 }
 
 export const initialMapperState: MapperState = {
@@ -122,6 +128,19 @@ export const initialMapperState: MapperState = {
   currentTurns: 0,
   lastMessageId: undefined,
   errorCode: undefined,
+  requestedModel: null,
+  reportedModel: null,
+  executedModels: [],
+};
+
+/** A model id as the API reports it; the SDK's placeholder for synthetic (non-API) messages is not one. */
+const MODEL_ID = /^[A-Za-z0-9][\w.:@/-]{0,127}$/;
+const modelId = (value: unknown): string | undefined =>
+  typeof value === "string" && MODEL_ID.test(value) && value !== "<synthetic>" ? value : undefined;
+
+const observed = (state: MapperState, ...models: ReadonlyArray<unknown>): MapperState => {
+  const found = models.map(modelId).filter((model): model is string => model !== undefined && !state.executedModels.includes(model));
+  return found.length === 0 ? state : { ...state, executedModels: [...state.executedModels, ...found].slice(0, 8) };
 };
 
 type Step = readonly [MapperState, ReadonlyArray<AgentEvent>];
@@ -242,8 +261,10 @@ const turnEnded = (state: MapperState, message: SDKResultMessage): Step => {
     message.subtype === "success" && message.structured_output !== undefined
       ? decodeStructured(message.structured_output)
       : Option.none();
+  const counted = observed(state, ...Object.keys(isRecord(message.modelUsage) ? message.modelUsage : {}));
+  const models = { requested: state.requestedModel, reported: state.reportedModel, executed: [...counted.executedModels] };
   return [
-    { ...flushed, pendingText: undefined, tools: new Map(), costUsd, finishedTurns, currentTurns: 0, errorCode: undefined },
+    { ...flushed, pendingText: undefined, tools: new Map(), costUsd, finishedTurns, currentTurns: 0, errorCode: undefined, executedModels: [] },
     [
       ...events,
       {
@@ -254,14 +275,33 @@ const turnEnded = (state: MapperState, message: SDKResultMessage): Step => {
         numTurns: finishedTurns,
         ...(Option.isSome(structured) ? { structured: structured.value } : {}),
         ...(code === undefined ? {} : { code }),
+        models,
       },
     ],
   ];
 };
 
-export const mapMessage = (state: MapperState, message: SDKMessage): Step => {
+/** What the running turn has shown so far, for a live report. */
+export const liveModels = (state: MapperState): AgentEvent => ({
+  _tag: "ModelsObserved",
+  models: { requested: state.requestedModel, reported: state.reportedModel, executed: [...state.executedModels] },
+});
+
+/** Each new observation is reported at once, not only when the turn ends. */
+export const mapMessage = (initial: MapperState, message: SDKMessage): Step => {
+  const [next, events] = mapMessageOnly(initial, message);
+  const changed = next.reportedModel !== initial.reportedModel ||
+    (next.executedModels.length > initial.executedModels.length && message.type !== "result");
+  return changed ? [next, [liveModels(next), ...events]] : [next, events];
+};
+
+const mapMessageOnly = (initial: MapperState, message: SDKMessage): Step => {
+  let state = initial;
   switch (message.type) {
+    case "system":
+      return message.subtype === "init" ? [{ ...state, reportedModel: modelId(message.model) ?? null }, []] : [state, []];
     case "assistant": {
+      state = observed(state, message.message.model);
       const subagent = message.parent_tool_use_id !== null;
       const errorCode = message.error === undefined ? undefined : ASSISTANT_ERRORS[message.error];
       // One model call arrives as several messages with the same id.

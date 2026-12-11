@@ -11,13 +11,14 @@ import { type AgentError, AgentRunner } from "./AgentRunner.ts";
 import { Checkpointer } from "./Checkpointer.ts";
 import { Control } from "./Control.ts";
 import { converse, type Mail } from "./Conversation.ts";
+import { Host } from "./Host.ts";
 import { Isolation, type IsolationUnavailable } from "./Isolation.ts";
 import { type ProcessError, shell } from "./Processes.ts";
 import { firstPrompt } from "./Prompt.ts";
 import { Publisher } from "./Publisher.ts";
 import { redactText, sessionSecrets, StartedSession } from "./StartedSession.ts";
 import { tail } from "./Text.ts";
-import { type AgentSourceRefused, type GitError, Workspace } from "./Workspace.ts";
+import { type AgentSourceRefused, type GitError, Workspace, type WorkTargetRefused } from "./Workspace.ts";
 
 const RUNNER_VERSION = "0.2.0";
 
@@ -42,7 +43,10 @@ const runSetup = (command: string) =>
     const session = yield* StartedSession;
     const control = yield* Control;
     yield* control.send({ _tag: "Action", tool: "setup", parameter: command });
-    const result = yield* shell(command, { cwd: session.repo.workdir }).pipe(
+    const host = yield* Host;
+    // Setup runs repository code (package scripts) outside the agent's sandbox: only the allowlisted environment,
+    // never the runner's own (which holds Boat's credentials).
+    const result = yield* shell(command, { cwd: session.repo.workdir, extendEnv: false, env: host.env }).pipe(
       Effect.map(({ exitCode, stdout }) => `exit ${exitCode}\n${stdout}`.trim()),
       Effect.timeoutOrElse({ duration: SETUP_TIMEOUT, orElse: () => Effect.succeed("timed out") }),
     );
@@ -135,7 +139,7 @@ export const session = Effect.gen(function* () {
   );
 }).pipe(Effect.scoped);
 
-type SessionFailure = AgentError | GitError | ProcessError | AgentSourceRefused | IsolationUnavailable;
+type SessionFailure = AgentError | GitError | ProcessError | AgentSourceRefused | IsolationUnavailable | WorkTargetRefused;
 
 const toSessionError = (error: SessionFailure): SessionError => {
   switch (error._tag) {
@@ -147,6 +151,8 @@ const toSessionError = (error: SessionFailure): SessionError => {
       return new SessionError({ code: "sandbox_isolation_unavailable", message: error.message });
     case "AgentSourceRefused":
       return new SessionError({ code: "repository_not_allowed", message: error.message });
+    case "WorkTargetRefused":
+      return new SessionError({ code: error.code, message: error.message });
     case "GitError":
     case "ProcessError":
       return new SessionError({ code: "runner_failed", message: error.message });

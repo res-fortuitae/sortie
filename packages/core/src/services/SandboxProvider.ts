@@ -58,6 +58,33 @@ export class SandboxRateLimited extends Schema.TaggedError<SandboxRateLimited>()
   retryAfterMs: Schema.NullOr(Schema.Finite),
 }) {}
 
+/**
+ * The provider's hourly VM start allowance is used up (Boat: "You used all 60 sandbox starts included in the last
+ * hour. … New ones can start again at 21:26 UTC."). Nothing was created; starts come back at a known time.
+ */
+export class SandboxStartLimited extends Schema.TaggedError<SandboxStartLimited>()("SandboxStartLimited", {
+  message: Schema.String,
+}) {}
+
+/** The shared cooldown every session waits on while the provider's VM start allowance is used up. */
+export const START_LIMIT_COOLDOWN = "boat-starts";
+
+/**
+ * When the provider's VM starts come back: the "start again at HH:MM UTC" time in its message, as the next such time
+ * after `now`, plus a margin so the first start lands after the reset; the next full hour when the message does not
+ * say.
+ */
+export const startLimitResetAt = (message: string, now: number): number => {
+  const MARGIN = 30_000;
+  const HOUR = 3_600_000;
+  const match = /again at\s+(\d{1,2}):(\d{2})\s*UTC/i.exec(message);
+  if (match === null) return Math.ceil((now + 1) / HOUR) * HOUR + MARGIN;
+  const day = new Date(now);
+  let at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), Number(match[1]), Number(match[2]));
+  if (at <= now - MARGIN) at += 24 * HOUR;
+  return at + MARGIN;
+};
+
 /** No machine is ready right now. Nothing was created; retry. */
 export class SandboxNoCapacity extends Schema.TaggedError<SandboxNoCapacity>()("SandboxNoCapacity", {
   message: Schema.String,
@@ -97,6 +124,7 @@ export class RunnerRejected extends Schema.TaggedError<RunnerRejected>()("Runner
 
 export type CreateSandboxError =
   | SandboxRateLimited
+  | SandboxStartLimited
   | SandboxNoCapacity
   | SandboxRejected
   | SandboxUnavailable
@@ -112,6 +140,7 @@ export type StartRunnerError =
 
 const RETRYABLE: ReadonlySet<string> = new Set([
   "SandboxRateLimited",
+  "SandboxStartLimited",
   "SandboxNoCapacity",
   "SandboxUnavailable",
   "SandboxNotReady",

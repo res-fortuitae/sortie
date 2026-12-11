@@ -80,6 +80,11 @@ const make = Effect.gen(function* () {
       Effect.map(({ agents }) => agents),
       timed,
     ),
+    /** Protocol capabilities the server supports; empty from servers that predate the list. */
+    capabilities: api.agents.list().pipe(
+      Effect.map(({ capabilities }) => capabilities ?? []),
+      timed,
+    ),
   };
 });
 

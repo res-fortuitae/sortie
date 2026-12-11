@@ -6,7 +6,7 @@
  */
 import * as Schema from "effect/Schema";
 import { AgentBundle, McpServerName } from "./Agent.ts";
-import { RescueKind, SessionErrorCode } from "./Handoff.ts";
+import { CheckoutObservation, ModelObservation, RescueKind, SessionErrorCode } from "./Handoff.ts";
 
 /**
  * The Claude credential. `oauth` is the owner's subscription token and lives
@@ -57,6 +57,16 @@ export const StartRequest = Schema.Struct({
     branch: Schema.String,
     /** Where the repo lives in the image, if it was baked into the snapshot. */
     workdir: Schema.String,
+    /**
+     * Compare-and-swap base: the head `branch` must have on the remote before work starts. A different head is
+     * refused (`work_target_moved`); a missing branch is refused (`unsupported_target`). Absent: no expectation.
+     */
+    expectedHead: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    /**
+     * Read-only pin: after checkout the workdir must be at exactly this commit (the base branch's head), or nothing
+     * starts (`work_target_moved`). Absent: no pin.
+     */
+    inspectHead: Schema.optionalKey(Schema.String),
   }),
   git: Schema.Struct({
     authorName: Schema.String,
@@ -90,6 +100,11 @@ export const StartRequest = Schema.Struct({
       heartbeatSeconds: Schema.Number,
     }),
   ),
+  /**
+   * Runner events newer than the base protocol that this control plane decodes (e.g. `ModelObserved`). A runner sends
+   * an optional event only when it is listed: an older control plane would refuse the frame.
+   */
+  accepts: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type StartRequest = typeof StartRequest.Type;
 
@@ -132,7 +147,16 @@ export const RunnerEvent = Schema.TaggedUnion({
     structured: Schema.optionalKey(Schema.Json),
     /** Why an error turn failed, when known. */
     code: Schema.optionalKey(SessionErrorCode),
+    /** The models observed during the turn (absent from older runners). */
+    models: Schema.optionalKey(ModelObservation),
+    /** The checkout, read by the runner from git (absent from older runners). */
+    inspected: Schema.optionalKey(CheckoutObservation),
   },
+  /**
+   * The models observed so far in the running turn (sent only when the control plane `accepts` it): on the CLI's
+   * init report and on each new model of an assistant message. Never from configuration.
+   */
+  ModelObserved: { models: ModelObservation },
   /** A push started; the control plane extends its stop grace. */
   Pushing: { branch: Schema.String, attempt: Schema.Int },
   /** The runner committed and pushed the work of the last turn. */

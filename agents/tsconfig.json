@@ -7,7 +7,20 @@
     "outDir": ".tsbuild",
     "rootDir": "."
   },
-  "include": ["**/*.ts"],
-  "exclude": [".tsbuild", "node_modules"],
-  "references": [{ "path": "../packages/core" }, { "path": "../environments" }]
+  "include": [
+    "**/*.ts"
+  ],
+  "exclude": [
+    ".tsbuild",
+    "node_modules",
+    "*/skills/**"
+  ],
+  "references": [
+    {
+      "path": "../packages/core"
+    },
+    {
+      "path": "../environments"
+    }
+  ]
 }

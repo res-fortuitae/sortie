@@ -6,7 +6,7 @@
  * runner's own environment, and a repository `url.*.insteadOf` cannot send it
  * elsewhere. Repository hooks, credential helpers and user config never run.
  */
-import { PushFailureReason, type RescueKind } from "@sortie/core";
+import { type CheckoutObservation, PushFailureReason, type RescueKind } from "@sortie/core";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -30,6 +30,12 @@ export class GitError extends Schema.TaggedError<GitError>()("GitError", {
 }) {}
 
 export class AgentSourceRefused extends Schema.TaggedError<AgentSourceRefused>()("AgentSourceRefused", {
+  message: Schema.String,
+}) {}
+
+/** The requested work target does not match the remote: its head moved, or the branch is gone. Never worked around. */
+export class WorkTargetRefused extends Schema.TaggedError<WorkTargetRefused>()("WorkTargetRefused", {
+  code: Schema.Literals(["work_target_moved", "unsupported_target"]),
   message: Schema.String,
 }) {}
 
@@ -64,8 +70,11 @@ export class Workspace extends Context.Service<
   {
     /** Bring the workdir to a clean checkout of the base branch (clone, or reset a pre-baked one). */
     readonly prepare: Effect.Effect<void, GitError>;
-    /** Check out the session branch, continuing the remote one when it exists. */
-    readonly checkoutBranch: Effect.Effect<{ readonly reused: boolean }, GitError>;
+    /**
+     * Check out the session branch, continuing the remote one when it exists. With an expected head (a requested
+     * work target), the remote branch must exist at exactly that commit, or nothing starts.
+     */
+    readonly checkoutBranch: Effect.Effect<{ readonly reused: boolean }, GitError | WorkTargetRefused>;
     readonly verifyAgentSource: Effect.Effect<void, GitError | AgentSourceRefused>;
     /** The repository's CLAUDE.md / AGENTS.md, bounded; `null` when it has none. */
     readonly notes: Effect.Effect<string | null, GitError>;
@@ -74,8 +83,14 @@ export class Workspace extends Context.Service<
     readonly state: Effect.Effect<WorkspaceState, GitError>;
     /** Commit what git can of the tree; nothing when it is clean. */
     readonly commitAll: (message: string, coAuthors: ReadonlyArray<string>) => Effect.Effect<void, GitError>;
-    /** Push one commit to the session branch. */
+    /**
+     * Push one commit to the session branch as a compare-and-swap: the remote branch must still be at the head this
+     * checkout last saw (at checkout, or its own last push; absent when the branch did not exist), and the commit must
+     * descend from it. Never forced over anyone else's commits.
+     */
     readonly push: (sha: string) => Effect.Effect<void, PushError>;
+    /** The checkout as git reports it: the head right after checkout, and now. `null` before checkout. */
+    readonly inspected: Effect.Effect<CheckoutObservation | null>;
     /**
      * What only exists here: a bundle of the unpushed commits of any branch and the
      * stash, and a patch of everything uncommitted and of repositories inside the checkout.
@@ -85,6 +100,8 @@ export class Workspace extends Context.Service<
 >()("@sortie/runner/Workspace") {}
 
 const PUSH_TIMEOUT = Duration.minutes(5);
+/** How a refused compare-and-swap reads in a push failure (the runner and the git proxy say the same). */
+export const STALE_HEAD = "stale head";
 const FETCH_TIMEOUT = Duration.minutes(15);
 const MAX_NOTES = 32 * 1024;
 const NOTE_FILES = ["CLAUDE.md", "AGENTS.md"];
@@ -120,6 +137,13 @@ const layerWorkspaceEffect = Effect.gen(function* () {
   const { workdir, cloneUrl, baseBranch, branch } = session.repo;
   /** The last commit the remote took: its tracking ref is the agent's to change. */
   const lastPushed = yield* Ref.make(Option.none<string>());
+  /**
+   * The remote head the next push must replace: the branch's head at checkout (`null`: it did not exist), then each
+   * successful push. `undefined` before checkout: nothing may be pushed.
+   */
+  const expectedRemote = yield* Ref.make<string | null | undefined>(undefined);
+  /** HEAD right after checkout, before the agent ran. */
+  const startHead = yield* Ref.make<string | null>(null);
   const redact = redactText(sessionSecrets(session));
   const gitDir = path.join(workdir, ".git");
   const baseRef = `refs/remotes/origin/${baseBranch}`;
@@ -153,6 +177,9 @@ const layerWorkspaceEffect = Effect.gen(function* () {
           GIT_TERMINAL_PROMPT: "0",
           GIT_ASKPASS: "true",
           GIT_ALLOW_PROTOCOL: "http:https:file",
+          // The agent can write `.git/` (it commits): a `commondir` it plants must not lend the checkout another
+          // repository's config. Its own config and hooks are write-protected in its sandbox.
+          ...(options.cwd === undefined && args[0] !== "init" ? { GIT_COMMON_DIR: gitDir } : {}),
           LC_ALL: "C",
           ...(options.indexFile ? { GIT_INDEX_FILE: options.indexFile } : {}),
         },
@@ -219,8 +246,27 @@ const layerWorkspaceEffect = Effect.gen(function* () {
   const checkoutBranch = Effect.gen(function* () {
     const found = yield* network(["ls-remote", "--heads", cloneUrl, `refs/heads/${branch}`]);
     const reused = found.trim().length > 0;
+    const expected = session.repo.expectedHead ?? null;
+    if (expected !== null) {
+      // Compare-and-swap on the work target: continue only the exact head the requester verified.
+      const remote = found.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (!reused) {
+        return yield* new WorkTargetRefused({ code: "unsupported_target", message: `The work branch ${branch} does not exist on the remote.` });
+      }
+      if (remote !== expected.toLowerCase()) {
+        return yield* new WorkTargetRefused({ code: "work_target_moved", message: `The work branch ${branch} is at ${remote.slice(0, 12)}, not the expected ${expected.slice(0, 12)}.` });
+      }
+    }
     if (reused) yield* fetchBranch(branch);
     yield* git(["checkout", "-q", "-B", branch, reused ? remoteRef : baseRef]);
+    const head = (yield* git(["rev-parse", "HEAD"])).trim().toLowerCase();
+    const pin = session.repo.inspectHead?.toLowerCase();
+    if (pin !== undefined && head !== pin) {
+      // A read-only pin: inspect exactly the candidate commit, never whatever the branch has moved to.
+      return yield* new WorkTargetRefused({ code: "work_target_moved", message: `The checkout is at ${head.slice(0, 12)}, not the pinned commit ${pin.slice(0, 12)}.` });
+    }
+    yield* Ref.set(startHead, head);
+    yield* Ref.set(expectedRemote, reused ? (found.trim().split(/\s+/)[0]?.toLowerCase() ?? null) : null);
     return { reused };
   }).pipe(Effect.withSpan("Workspace.checkoutBranch"));
 
@@ -303,21 +349,45 @@ const layerWorkspaceEffect = Effect.gen(function* () {
       yield* git(["commit", "-q", "--no-verify", "-m", redact(commitMessage(message, coAuthors))]);
     }).pipe(Effect.withSpan("Workspace.commitAll"));
 
+  const refuse = (reason: PushFailureReason, message: string) => Effect.fail(new PushError({ reason, message }));
+
   const push = (sha: string) =>
-    exec(["push", "--porcelain", "--no-verify", cloneUrl, `${sha}:refs/heads/${branch}`], { network: true }).pipe(
-      Effect.timeoutOrElse({
-        duration: PUSH_TIMEOUT,
-        orElse: () => Effect.fail(new GitError({ operation: "push", message: "operation timed out" })),
-      }),
-      Effect.flatMap((result) =>
-        result.exitCode === 0
-          ? Ref.set(lastPushed, Option.some(sha)).pipe(Effect.andThen(Effect.ignore(exec(["update-ref", remoteRef, sha]))))
-          : Effect.fail(new GitError({ operation: "push", message: output(result) })),
-      ),
-      Effect.mapError(({ message }) => new PushError({ reason: classifyPushFailure(message), message })),
-      Effect.asVoid,
-      Effect.withSpan("Workspace.push"),
-    );
+    Effect.gen(function* () {
+      const expected = yield* Ref.get(expectedRemote);
+      if (expected === undefined) return yield* refuse("rejected", "the branch was not checked out; nothing is pushed");
+      if (expected !== null) {
+        // Fast-forward only: the commit must contain what the remote branch has.
+        const descends = yield* exec(["merge-base", "--is-ancestor", expected, sha]).pipe(
+          Effect.mapError(({ message }) => new PushError({ reason: "unknown", message })),
+        );
+        if (descends.exitCode !== 0) {
+          return yield* refuse("non_fast_forward", `${STALE_HEAD}: ${sha.slice(0, 12)} does not descend from the branch head ${expected.slice(0, 12)}`);
+        }
+      }
+      // Compare-and-swap: git sends the expected head as the old value, and the remote updates only from exactly it.
+      const lease = `--force-with-lease=refs/heads/${branch}:${expected ?? ""}`;
+      const result = yield* exec(["push", "--porcelain", "--no-verify", lease, cloneUrl, `${sha}:refs/heads/${branch}`], { network: true }).pipe(
+        Effect.timeoutOrElse({
+          duration: PUSH_TIMEOUT,
+          orElse: () => Effect.fail(new GitError({ operation: "push", message: "operation timed out" })),
+        }),
+        Effect.mapError(({ message }) => new PushError({ reason: classifyPushFailure(message), message })),
+      );
+      if (result.exitCode !== 0) {
+        const message = output(result);
+        return yield* refuse(classifyPushFailure(message), message);
+      }
+      yield* Ref.set(lastPushed, Option.some(sha));
+      yield* Ref.set(expectedRemote, sha.toLowerCase());
+      yield* Effect.ignore(exec(["update-ref", remoteRef, sha]));
+    }).pipe(Effect.withSpan("Workspace.push"));
+
+  const inspected = Effect.gen(function* () {
+    const start = yield* Ref.get(startHead);
+    if (start === null) return null;
+    const head = yield* headSha.pipe(Effect.map((sha) => sha.toLowerCase()), Effect.orElseSucceed(() => null));
+    return { startHead: start, head };
+  });
 
   /** Every commit of this checkout the remote does not have. */
   const unpushed = Effect.gen(function* () {
@@ -437,7 +507,7 @@ const layerWorkspaceEffect = Effect.gen(function* () {
     status: git(["status", "--short"]).pipe(Effect.map((out) => truncate(out.trim(), 4000))),
   });
 
-  return Workspace.of({ prepare, checkoutBranch, verifyAgentSource, notes, summary, state, commitAll, push, rescue });
+  return Workspace.of({ prepare, checkoutBranch, verifyAgentSource, notes, summary, state, commitAll, push, inspected, rescue });
 });
 
 export const layerWorkspace: Layer.Layer<

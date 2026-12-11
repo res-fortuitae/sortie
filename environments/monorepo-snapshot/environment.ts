@@ -12,10 +12,6 @@ export const monorepoSnapshotEnvironment: EnvironmentSpec = {
   sandboxType: "default",
   repo: { owner: "acme", name: "monorepo", baseBranch: "main" },
   workdir: "/home/user/workspace/monorepo",
+  limits: {},
   setupCommands: ["bun install --frozen-lockfile"],
-  limits: {
-    maxSessionSeconds: 4 * 60 * 60,
-    maxBudgetUsd: 25,
-    maxTurns: 300,
-  },
 };

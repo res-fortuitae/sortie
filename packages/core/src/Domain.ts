@@ -36,6 +36,12 @@ export const RoutingHints = Schema.Struct({
   repository: Schema.optionalKey(Schema.String),
   /** Base branch override. */
   baseBranch: Schema.optionalKey(Schema.String),
+  /** Write this existing (or new) branch instead of a session branch; validated by the session engine. */
+  workBranch: Schema.optionalKey(Schema.String),
+  /** Compare-and-swap base for `workBranch`. */
+  expectedHead: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Read-only sessions: the exact commit the base branch must be at when checked out (refused otherwise). */
+  inspectHead: Schema.optionalKey(Schema.String),
 });
 export type RoutingHints = typeof RoutingHints.Type;
 

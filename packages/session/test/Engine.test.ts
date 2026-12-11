@@ -1,9 +1,11 @@
+import * as Clock from "effect/Clock";
 import {
   AgentName,
   CredentialCooldowns,
   StartRequestJson,
   SandboxNoCapacity,
   SandboxRateLimited,
+  SandboxStartLimited,
   SandboxRejected,
   SandboxUnavailable,
   SandboxNotReady,
@@ -24,6 +26,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Timing } from "../src/Limits.ts";
 import { untrustedContext } from "../src/Prompt.ts";
 import { RepositoryLookupFailed } from "../src/services.ts";
+import { TERMINAL } from "../src/Record.ts";
 import {
   both,
   CredentialVault,
@@ -40,6 +43,7 @@ import {
   startEvent,
   TestRunnerChannel,
   TestSandboxes,
+  TestLeases,
   turn,
   World,
 } from "./harness.ts";
@@ -174,6 +178,45 @@ describe("start rules", () => {
   test("a repository outside the allowlist", () => refused(startEvent({ hints: { repository: "evil/repo" } }), "repository_not_allowed"));
   test("a base branch that is not one", () => refused(startEvent({ hints: { baseBranch: "--upload-pack=x" } }), "repository_not_allowed"));
 
+  test("an explicit work branch is the session's branch, with its compare-and-swap base on the first VM", () =>
+    scenario((session) => Effect.gen(function* () {
+      const head = "a".repeat(40);
+      yield* session.start(startEvent({ hints: { workBranch: "agent/bd-feature", expectedHead: head } }));
+      expect((yield* session.record).branch).toBe("agent/bd-feature");
+      const request = (yield* (yield* TestSandboxes).started)[0]!.request;
+      expect(request.repo.branch).toBe("agent/bd-feature");
+      expect(request.repo.expectedHead).toBe(head);
+    })));
+
+  test("a work branch may not be the base or default branch, a non-branch, or given to an agent that does not push", () =>
+    Effect.runPromise(Effect.gen(function* () {
+      for (const [hints, agents] of [
+        [{ workBranch: "main" }, undefined],
+        [{ workBranch: "release", baseBranch: "release" }, undefined],
+        [{ workBranch: "--upload-pack=x" }, undefined],
+        [{ workBranch: "agent/x", expectedHead: "not-a-sha" }, undefined],
+        [{ workBranch: "agent/x", agent: "reviewer" }, undefined],
+      ] as const) {
+        yield* Effect.promise(() => refused(startEvent({ hints: hints as never }), "repository_not_allowed", agents));
+      }
+    })));
+
+  test("the turn's models and the runner's activity reach the handoff and the view; nothing observed stays unknown", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      yield* session.runner({ _tag: "Action", tool: "Bash", parameter: "bun test --token=SECRET src" });
+      const live = yield* session.call((engine) => engine.view);
+      expect(live?.activity).toMatchObject({ label: "Bash: bun" });
+      expect(JSON.stringify(live)).not.toContain("SECRET");
+      expect(live?.heartbeatAt).toBeNumber();
+      yield* session.runner(pushed(), turn({ models: { requested: "sonnet", reported: "claude-sonnet-4-5", executed: ["claude-sonnet-4-5-20250929"] } }));
+      const view = yield* session.call((engine) => engine.view);
+      expect(view?.handoff?.models).toEqual({ requested: "sonnet", reported: "claude-sonnet-4-5", executed: ["claude-sonnet-4-5-20250929"] });
+      expect(view?.models?.executed).toEqual(["claude-sonnet-4-5-20250929"]);
+      expect(view?.activity ?? null).toBeNull();
+    })));
+
   test("the configured agent source is refused case-insensitively on each trigger", () =>
     scenario((session) =>
       Effect.gen(function* () {
@@ -205,7 +248,8 @@ describe("start rules", () => {
         Effect.gen(function* () {
           yield* session.start();
           const { limits } = yield* session.record;
-          expect(limits).toMatchObject({ maxBudgetUsd: 20, maxTurns: 200, maxSessionSeconds: 14_400, maxTurnSeconds: 3600 });
+          // The environment's limits (the tests' own) are the lowest layer here; the deployment sets none of its own.
+          expect(limits).toMatchObject({ maxBudgetUsd: 20, maxTurns: 200, maxSessionSeconds: 14_400, maxTurnSeconds: 14_400 });
         }),
       { agents: [makeAgentBundle({ limits: { maxBudgetUsd: 900, maxTurns: 9999, maxSessionSeconds: 999_999, maxTurnSeconds: 99_999 } })] },
     ));
@@ -237,6 +281,31 @@ describe("provisioning", () => {
         expect((yield* sandboxes.live).length).toBe(0);
         yield* session.pass(10_000);
         expect((yield* sandboxes.live).length).toBe(1);
+      }),
+    ));
+
+  test("Boat's hourly start limit: the session waits for the reset on its alarm and starts then; nothing fails", () =>
+    both((session) =>
+      Effect.gen(function* () {
+        const sandboxes = yield* TestSandboxes;
+        yield* sandboxes.failCreates(new SandboxStartLimited({ message: "You used all 60 sandbox starts included in the last hour." }));
+        yield* session.start();
+        // Far past the create retries and the start timeout: still waiting, not failed.
+        yield* session.pass(Timing.provisionTimeoutMs * 3);
+        expect((yield* sandboxes.live).length).toBe(0);
+        expect(yield* session.handoff).toBeNull();
+        const waiting = yield* session.record;
+        expect(waiting.status).toBe("provisioning");
+        expect(waiting.startLimitUntil).toBeGreaterThan(0);
+        expect(waiting.provision?.attempts).toBe(0);
+        expect((yield* session.tags).filter((tag) => tag === "RateLimited")).toHaveLength(1);
+        // Just before the reset nothing starts; just after it, the same session creates its VM.
+        yield* session.pass(waiting.startLimitUntil! - (yield* Clock.currentTimeMillis) - 1000);
+        expect((yield* sandboxes.live).length).toBe(0);
+        yield* session.pass(5000);
+        expect((yield* sandboxes.live).length).toBe(1);
+        expect((yield* session.record).startLimitUntil ?? null).toBeNull();
+        expect((yield* session.record).error).toBeNull();
       }),
     ));
 
@@ -630,6 +699,7 @@ describe("time limits", () => {
         yield* session.runner(pushed(), turn({ text: "Stopped." }));
         expect(yield* session.handoff).toMatchObject({ outcome: "timed_out", error: { code: "turn_timeout" }, pushed: true });
       }),
+      { agents: [makeAgentBundle({ limits: { maxTurnSeconds: 3600 } })] },
     ));
 
   test("the VM's deadline ends the session, prompts that came too late start another VM", () =>
@@ -1425,4 +1495,131 @@ test("context cannot leave its block", () => {
   expect(text.match(/<\s*\/?\s*untrusted-context/gi)).toHaveLength(2);
   expect(text).not.toContain("hidden");
   expect(text).not.toContain("\u200b");
+});
+
+const refusedStart = (event: ReturnType<typeof startEvent>, code: string) =>
+  scenario((session) =>
+    Effect.gen(function* () {
+      expect(yield* session.start(event)).toMatchObject({ _tag: "Rejected", code });
+    }),
+  );
+
+describe("the branch write lease", () => {
+  test("a pushing session holds its branch's lease before it gets a VM, and gives it back only once terminal", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      const { branch } = yield* session.record;
+      expect((yield* session.record).lease).toEqual({ generation: 1, released: false });
+      expect((yield* (yield* TestLeases).all).get(branch)).toMatchObject({ generation: 1, released: false });
+      yield* session.runner(pushed(), turn());
+      yield* session.stop;
+      yield* session.settle;
+      yield* session.pass(60_000);
+      expect(TERMINAL.has((yield* session.record).status)).toBe(true);
+      expect((yield* (yield* TestLeases).all).get(branch)?.released).toBe(true);
+      expect((yield* session.record).lease?.released).toBe(true);
+    })));
+
+  test("a second session on a branch another live session holds waits, then fails work_target_busy; nothing starts", () =>
+    scenario((session) => Effect.gen(function* () {
+      const leases = yield* TestLeases;
+      yield* leases.set("agent/bd-shared", { holder: "another-session", generation: 4, released: false });
+      yield* session.start(startEvent({ hints: { workBranch: "agent/bd-shared", expectedHead: "b".repeat(40) } }));
+      yield* session.settle;
+      expect((yield* session.record).status).toBe("queued");
+      expect((yield* (yield* TestSandboxes).started)).toHaveLength(0);
+      yield* session.pass(Timing.leaseWaitMs + 60_000);
+      const record = yield* session.record;
+      expect(record.status).toBe("failed");
+      expect(record.error?.code).toBe("work_target_busy");
+      expect((yield* (yield* TestSandboxes).started)).toHaveLength(0);
+      // The other holder's lease is untouched.
+      expect((yield* leases.all).get("agent/bd-shared")).toEqual({ holder: "another-session", generation: 4, released: false });
+    })));
+
+  test("once the other holder is confirmed gone (released), the waiting session takes a new generation", () =>
+    scenario((session) => Effect.gen(function* () {
+      const leases = yield* TestLeases;
+      yield* leases.set("agent/bd-shared", { holder: "another-session", generation: 4, released: false });
+      yield* session.start(startEvent({ hints: { workBranch: "agent/bd-shared" } }));
+      yield* session.settle;
+      expect((yield* session.record).status).toBe("queued");
+      yield* leases.set("agent/bd-shared", { holder: "another-session", generation: 4, released: true });
+      yield* session.pass(Timing.slotRetryMs + 1000);
+      expect((yield* session.record).lease).toEqual({ generation: 5, released: false });
+      expect((yield* (yield* TestSandboxes).started)).toHaveLength(1);
+    })));
+
+  test("a session that lost its lease does not open the pull request", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      const { branch, key } = yield* session.record;
+      // Taken over meanwhile (an operator gave it to another session).
+      yield* (yield* TestLeases).set(branch, { holder: "someone-else", generation: 2, released: false });
+      yield* session.runner(pushed(), turn());
+      yield* session.pass(Timing.pullBackoffMs.reduce((a, b) => a + b));
+      const record = yield* session.record;
+      expect(record.pullRequest).toBeNull();
+      expect(record.pull.state).toBe("gave_up");
+      expect(key).toBeDefined();
+    })));
+});
+
+describe("runtime observations", () => {
+  test("the running turn's models are visible before the turn completes; a turn with no executed model stays unknown", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      yield* session.runner({ _tag: "ModelObserved", models: { requested: "opus", reported: "claude-opus-4-1", executed: [] } });
+      const reported = yield* session.call((engine) => engine.view);
+      // Reported is not executed: nothing has answered yet.
+      expect(reported?.turnModels).toEqual({ requested: "opus", reported: "claude-opus-4-1", executed: [] });
+      yield* session.runner({ _tag: "ModelObserved", models: { requested: "opus", reported: "claude-opus-4-1", executed: ["claude-sonnet-4-5-20250929"] } });
+      const live = yield* session.call((engine) => engine.view);
+      expect(live?.turnModels?.executed).toEqual(["claude-sonnet-4-5-20250929"]);
+      expect(live?.handoff ?? null).toBeNull();
+      yield* session.runner(pushed(), turn({ models: { requested: "opus", reported: "claude-opus-4-1", executed: ["claude-sonnet-4-5-20250929"] } }));
+      const after = yield* session.call((engine) => engine.view);
+      expect(after?.turnModels ?? null).toBeNull();
+      expect(after?.models?.executed).toEqual(["claude-sonnet-4-5-20250929"]);
+    })));
+
+  test("a read-only session reports the commit the runner had checked out; a pin reaches the runner", () =>
+    scenario((session) => Effect.gen(function* () {
+      const pin = "c".repeat(40);
+      yield* session.start(startEvent({ hints: { agent: "reviewer", inspectHead: pin } }));
+      yield* session.running;
+      const request = (yield* (yield* TestSandboxes).started)[0]!.request;
+      expect(request.repo.inspectHead).toBe(pin);
+      expect(request.accepts).toContain("ModelObserved");
+      expect((yield* session.record).lease ?? null).toBeNull();
+      yield* session.runner({ _tag: "NothingToPush" }, turn({ inspected: { startHead: pin, head: pin } }));
+      const view = yield* session.call((engine) => engine.view);
+      expect(view?.handoff?.inspected).toEqual({ startHead: pin, head: pin });
+      expect(view?.inspected).toEqual({ startHead: pin, head: pin });
+    })));
+
+  test("a pin is only for read-only agents, and must be a full SHA", () =>
+    Effect.runPromise(Effect.gen(function* () {
+      yield* Effect.promise(() => refusedStart(startEvent({ hints: { inspectHead: "c".repeat(40) } }), "repository_not_allowed"));
+      yield* Effect.promise(() => refusedStart(startEvent({ hints: { agent: "reviewer", inspectHead: "HEAD" } }), "repository_not_allowed"));
+    })));
+
+  test("the pull request is reported created once; later turns say it already existed", () =>
+    scenario((session) => Effect.gen(function* () {
+      yield* session.start();
+      yield* session.running;
+      yield* session.runner(pushed(), turn({ text: "One." }));
+      yield* session.settle;
+      const first = (yield* session.handoff)!;
+      expect(first.pullRequest?.number).toBe(1);
+      expect(first.pullRequestChange).toBe("created");
+      yield* session.say("more");
+      yield* session.settle;
+      yield* session.runner(pushed({ headSha: "d".repeat(40) }), turn({ text: "Two." }));
+      yield* session.settle;
+      expect((yield* session.handoff)?.pullRequestChange).toBe("existing");
+    })));
 });

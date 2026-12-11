@@ -2,7 +2,7 @@
 import type { McpDecision, PullRequestRef } from "@sortie/core";
 import { backoff, Timing } from "../Limits.ts";
 import { clamp } from "../Prompt.ts";
-import { LIVE, type SessionState } from "../Record.ts";
+import { LIVE, type SessionState, TERMINAL } from "../Record.ts";
 import { emit, isDuplicateMessage, patch, remembering, warn } from "./State.ts";
 import { settle } from "./Turns.ts";
 
@@ -43,6 +43,14 @@ export const pullFailed = (state: SessionState, failure: PullFailure, now: numbe
 };
 
 export const slotHeld = (state: SessionState, held: boolean): SessionState => patch(state, { slotHeld: held });
+/** The branch's write lease is this session's, at `generation`. */
+export const leaseHeld = (state: SessionState, generation: number): SessionState =>
+  patch(state, { lease: { generation, released: false }, leaseWaitSince: null });
+/** Given back: only a terminal session's (its bearer authorizes nothing any more). */
+export const leaseReleased = (state: SessionState): SessionState =>
+  TERMINAL.has(state.record.status) && state.record.lease
+    ? patch(state, { lease: { ...state.record.lease, released: true } })
+    : state;
 export const credentialsRemoved = (state: SessionState): SessionState => patch(state, { credentialsHeld: false });
 export const cooldownRecorded = (state: SessionState): SessionState => patch(state, { cooldownDue: null });
 export const cleanupRetry = (state: SessionState, now: number): SessionState =>

@@ -23,10 +23,12 @@ import {
   type AgentStartOptions,
 } from "./AgentRunner.ts";
 import { accountMismatch, initialMapperState, type MapperState, mapMessage, messageMismatch } from "./ClaudeMessages.ts";
-import { claudeOptions } from "./ClaudeOptions.ts";
+import { agentGitExcludes, agentGitExcludesText, claudeOptions } from "./ClaudeOptions.ts";
 import { ClaudeSdk } from "./ClaudeSdk.ts";
 import { Host } from "./Host.ts";
 import { redactText } from "./StartedSession.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 const INITIALIZE_TIMEOUT = "60 seconds";
 const INTERRUPT_TIMEOUT = "10 seconds";
@@ -46,6 +48,14 @@ const secretsOf = ({ auth, sessionToken }: AgentStartOptions): ReadonlyArray<str
   Redacted.value(sessionToken),
   ...(auth._tag === "boat" ? [] : [auth._tag === "oauth" ? Redacted.value(auth.token) : Redacted.value(auth.key)]),
 ];
+
+/** A session's scratch directory: temp files, tool caches and the agent's git excludes (see `scratchEnv`). */
+export const makeScratchDir = async (root: string): Promise<string> => {
+  const dir = await mkdtemp(join(root, "sortie-agent-"));
+  await Promise.all(["tmp", "cache"].map((name) => mkdir(join(dir, name))));
+  await writeFile(agentGitExcludes(dir), agentGitExcludesText());
+  return dir;
+};
 
 export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | AgentPlugin | Host> = Layer.effect(
   AgentRunner,
@@ -70,6 +80,15 @@ export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | Agen
         const failure = (what: string, cause: unknown) =>
           new AgentFailure({ message: redact(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`) });
 
+        // Per session, removed with the session's scope; caches never leak between sessions.
+        const scratchDir = host.scratchRoot === undefined ? null : yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () => makeScratchDir(host.scratchRoot!),
+            catch: (cause) => failure("failed to prepare the agent's scratch directory", cause),
+          }),
+          (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })).pipe(Effect.ignoreCause),
+        );
+
         const input = yield* Queue.unbounded<SDKUserMessage, Done>();
         const stderr = yield* Queue.sliding<string>(1000);
         yield* Stream.fromQueue(stderr).pipe(
@@ -90,6 +109,7 @@ export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | Agen
                     configDir: host.claudeConfigDir,
                     env: host.env,
                     executable: Option.getOrUndefined(host.claudeExecutable),
+                    scratchDir,
                   }),
                   stderr: (text) => {
                     Queue.offerUnsafe(stderr, text);
@@ -121,7 +141,7 @@ export const layerClaudeRunner: Layer.Layer<AgentRunner, never, ClaudeSdk | Agen
           failure("claude failed", cause),
         ).pipe(
           Stream.mapAccumEffect(
-            (): ReadState => ({ verified: false, mapper: initialMapperState }),
+            (): ReadState => ({ verified: false, mapper: { ...initialMapperState, requestedModel: options.model } }),
             (state, message) => {
               const reason = messageMismatch(options.auth, state.verified, message);
               if (reason !== undefined) {

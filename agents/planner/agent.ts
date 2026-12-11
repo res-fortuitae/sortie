@@ -18,10 +18,9 @@ export default defineAgent({
   skills: { triage },
   tools: {
     builtin: ["Read", "Glob", "Grep", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git diff *)", "Bash(git show *)", "Bash(git status)"],
+    allow: ["Read", "Glob", "Grep", "Bash"],
   },
   mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["coder"],
-  limits: { maxTurns: 40, maxBudgetUsd: 5 },
   result: Plan,
 });

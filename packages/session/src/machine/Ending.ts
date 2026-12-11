@@ -3,7 +3,7 @@ import { outcomeOfResult, type SessionErrorCode, type SessionErrorInfo, type Ses
 import { formatDuration, Timing } from "../Limits.ts";
 import { addDigest } from "../Prompt.ts";
 import { type SessionRecord, type SessionState, type StopReason, TERMINAL } from "../Record.ts";
-import { command, emit, errorInfo, handoffResult, isDuplicateMessage, OUTCOME_OF, patch, remembering, whereWorkIs } from "./State.ts";
+import { command, emit, endingPullRequestChange, errorInfo, handoffResult, isDuplicateMessage, OUTCOME_OF, patch, remembering, whereWorkIs } from "./State.ts";
 
 export const requeue = (state: SessionState, now: number): SessionState =>
   patch(state, { status: "queued", queue: { notBefore: now, announced: null }, endedAt: null, updatedAt: now });
@@ -79,7 +79,10 @@ export const end = (state: SessionState, ending: Ending, now: number): SessionSt
     lost === null
       ? ending.error
       : errorInfo("work_at_risk", `${ending.error ? `${ending.error.message} ` : ""}${lost}`);
-  const handoff = handoffResult(record, ending.outcome, error, now);
+  const told = handoffResult(record, ending.outcome, error, now);
+  const change = endingPullRequestChange(record);
+  const { pullRequestChange: _turn, ...rest } = told;
+  const handoff = change === undefined ? rest : { ...rest, pullRequestChange: change };
   const reported = emit(
     patch(state, { status: ending.status, handoff, error, endedAt: now }),
     ending.status === "completed"

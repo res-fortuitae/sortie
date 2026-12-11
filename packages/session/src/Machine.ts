@@ -14,7 +14,7 @@ export { type NewSession, create, canHandOffTo, switchAgent } from "./machine/Cr
 export { fail, stop, stopRequested, revive } from "./machine/Ending.ts";
 export { type FollowUp, prompt } from "./machine/Turns.ts";
 export { type Frame, frame, connected } from "./machine/Frames.ts";
-export { postpone, admit, created, updateVm, provisionRetry, freezePrompts, started, vmGone, stillSilent, deletionAccepted, deletionRetry, deletionReopened, deletionVerified } from "./machine/Vm.ts";
-export { pullOpened, pullFailed, slotHeld, type McpCall, mcpCalled, warnExpiry, refusePrompt, askForKey, credentialsRemoved, cooldownRecorded, cleanupRetry, flushed, touched } from "./machine/Reports.ts";
+export { postpone, waitForStarts, queueForStarts, startLimitNotice, utcTime, admit, created, updateVm, provisionRetry, freezePrompts, started, vmGone, stillSilent, deletionAccepted, deletionRetry, deletionReopened, deletionVerified } from "./machine/Vm.ts";
+export { pullOpened, pullFailed, slotHeld, leaseHeld, leaseReleased, type McpCall, mcpCalled, warnExpiry, refusePrompt, askForKey, credentialsRemoved, cooldownRecorded, cleanupRetry, flushed, touched } from "./machine/Reports.ts";
 export { type TimerKind, timers, advance } from "./machine/Timers.ts";
 export { type Work, owedWork, pullDueAt, nextDueAt } from "./machine/Work.ts";

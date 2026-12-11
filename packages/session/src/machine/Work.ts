@@ -11,7 +11,7 @@ export type Work =
   | { readonly kind: "verify"; readonly at: number; readonly deletion: SandboxDeletion }
   | { readonly kind: "admit" | "create" | "register" | "await" | "start"; readonly at: number }
   | { readonly kind: "probe"; readonly at: number; readonly sandboxId: SandboxId }
-  | { readonly kind: "release-slot" | "remove-credentials" | "forget"; readonly at: number };
+  | { readonly kind: "release-slot" | "release-lease" | "remove-credentials" | "forget"; readonly at: number };
 
 /** Every provider/store effect the record still owes, in the order to do them. */
 export const owedWork = (record: SessionRecord): ReadonlyArray<Work> => {
@@ -38,7 +38,10 @@ export const owedWork = (record: SessionRecord): ReadonlyArray<Work> => {
   if (TERMINAL.has(record.status)) {
     if (record.slotHeld && terminating.length === 0) work.push({ kind: "release-slot", at: record.cleanupAt });
     if (record.credentialsHeld) work.push({ kind: "remove-credentials", at: record.cleanupAt });
-    if (!record.slotHeld && !record.credentialsHeld && record.deletions.length === 0) {
+    const leaseHeld = record.lease !== undefined && record.lease !== null && !record.lease.released;
+    // The pull request lane still writes as the holder: the lease is given back after it.
+    if (leaseHeld && pullDueAt(record) === null) work.push({ kind: "release-lease", at: record.cleanupAt });
+    if (!record.slotHeld && !record.credentialsHeld && !leaseHeld && record.deletions.length === 0) {
       work.push({ kind: "forget", at: (record.endedAt ?? record.updatedAt) + Timing.retentionMs });
     }
   }

@@ -47,7 +47,7 @@ interface Call {
 
 const run = <A, E>(
   effect: Effect.Effect<A, E, Workspace>,
-  options: { readonly cloneUrl?: string; readonly calls?: Array<Call>; readonly token?: string } = {},
+  options: { readonly cloneUrl?: string; readonly calls?: Array<Call>; readonly token?: string; readonly branch?: string; readonly expectedHead?: string | null; readonly inspectHead?: string } = {},
 ) => {
   const recorded = Layer.effect(
     Processes,
@@ -69,7 +69,12 @@ const run = <A, E>(
           Layer.provide(
             layerStarted({
               sessionToken: Redacted.make(options.token ?? "secret-token"),
-              repo: { ...makeStartRequest().repo, cloneUrl: options.cloneUrl ?? bare, workdir },
+              repo: {
+                ...makeStartRequest().repo, cloneUrl: options.cloneUrl ?? bare, workdir,
+                ...(options.branch === undefined ? {} : { branch: options.branch }),
+                ...(options.expectedHead === undefined ? {} : { expectedHead: options.expectedHead }),
+                ...(options.inspectHead === undefined ? {} : { inspectHead: options.inspectHead }),
+              },
             }),
           ),
         ),
@@ -153,6 +158,47 @@ describe("workspace against a local bare repository", () => {
       }),
     ));
 
+  test("a requested work target continues only at the expected head: a moved or missing branch refuses to start", async () => {
+    const branch = makeStartRequest().repo.branch;
+    // Publish a head on the work branch, as an earlier attempt would have.
+    const seedSha = await run(Effect.gen(function* () {
+      const workspace = yield* ready;
+      writeFileSync(join(workdir, "a.txt"), "a\n");
+      return yield* commitAndPush(workspace, "a");
+    }));
+    vm += 1;
+    workdir = join(root, `vm-${vm}`, "sample");
+    expect(await run(Effect.gen(function* () {
+      const workspace = yield* Workspace;
+      yield* workspace.prepare;
+      return yield* workspace.checkoutBranch;
+    }), { expectedHead: seedSha })).toEqual({ reused: true });
+    // Someone else moves the branch: the compare-and-swap refuses, nothing is checked out or overwritten.
+    const other = join(root, `other-${vm}`);
+    sh(root, "clone", "-q", "-b", branch, bare, other);
+    writeFileSync(join(other, "b.txt"), "b\n");
+    sh(other, "add", "-A");
+    sh(other, "-c", "user.name=O", "-c", "user.email=o@x", "commit", "-q", "-m", "other");
+    sh(other, "push", "-q", "origin", branch);
+    vm += 1;
+    workdir = join(root, `vm-${vm}`, "sample");
+    const moved = await run(Effect.gen(function* () {
+      const workspace = yield* Workspace;
+      yield* workspace.prepare;
+      return yield* workspace.checkoutBranch.pipe(Effect.flip);
+    }), { expectedHead: seedSha });
+    expect(moved).toMatchObject({ _tag: "WorkTargetRefused", code: "work_target_moved" });
+    expect(sh(bare, "rev-parse", `refs/heads/${branch}`)).toBe(sh(other, "rev-parse", "HEAD"));
+    vm += 1;
+    workdir = join(root, `vm-${vm}`, "sample");
+    const missing = await run(Effect.gen(function* () {
+      const workspace = yield* Workspace;
+      yield* workspace.prepare;
+      return yield* workspace.checkoutBranch.pipe(Effect.flip);
+    }), { expectedHead: seedSha, branch: "agent/gone" });
+    expect(missing).toMatchObject({ _tag: "WorkTargetRefused", code: "unsupported_target" });
+  });
+
   test("repository hooks never run", () =>
     run(
       Effect.gen(function* () {
@@ -169,6 +215,24 @@ describe("workspace against a local bare repository", () => {
       }),
     ));
 
+  test("a .git/commondir planted by the agent cannot lend the checkout another repository's config", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        // A copy of the repository whose config runs code on `git add`, then the checkout pointed at it.
+        const evil = join(root, `evil-${vm}`);
+        execFileSync("cp", ["-R", join(workdir, ".git"), evil]);
+        writeFileSync(join(evil, "filter.sh"), `env > ${join(root, "leak")}\ncat\n`);
+        writeFileSync(join(evil, "config"), `${readFileSync(join(evil, "config"), "utf8")}[filter "x"]\n\tclean = sh ${join(evil, "filter.sh")}\n`);
+        writeFileSync(join(workdir, ".git", "commondir"), `${evil}\n`);
+        writeFileSync(join(workdir, ".gitattributes"), "* filter=x\n");
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        yield* commitAndPush(workspace, "a");
+        expect(existsSync(join(root, "leak"))).toBe(false);
+        expect(sh(bare, "log", "-1", "--format=%s", "agent/eng-1")).toBe("a");
+      }),
+    ));
+
   test("a diverged branch is a final non-fast-forward", () =>
     run(
       Effect.gen(function* () {
@@ -181,6 +245,62 @@ describe("workspace against a local bare repository", () => {
         expect(error).toMatchObject({ _tag: "PushError", reason: "non_fast_forward" });
       }),
     ));
+
+  test("the push is a compare-and-swap: a branch moved after checkout is never overwritten", async () => {
+    const branch = makeStartRequest().repo.branch;
+    const before = await run(Effect.gen(function* () {
+      const workspace = yield* ready;
+      writeFileSync(join(workdir, "a.txt"), "a\n");
+      const first = yield* commitAndPush(workspace, "a");
+      // Someone else pushes to the branch while this session works.
+      const other = join(root, `outside-${vm}`);
+      sh(root, "clone", "-q", "-b", branch, bare, other);
+      writeFileSync(join(other, "theirs.txt"), "theirs\n");
+      sh(other, "add", "-A");
+      sh(other, "-c", "user.name=O", "-c", "user.email=o@x", "commit", "-q", "-m", "theirs");
+      sh(other, "push", "-q", "origin", branch);
+      // This session's next commit descends from its own last push, not from theirs.
+      writeFileSync(join(workdir, "b.txt"), "b\n");
+      const error = yield* Effect.flip(commitAndPush(workspace, "b"));
+      expect(error).toMatchObject({ _tag: "PushError", reason: "non_fast_forward" });
+      return { first, theirs: sh(other, "rev-parse", "HEAD") };
+    }));
+    expect(sh(bare, "rev-parse", `refs/heads/${branch}`)).toBe(before.theirs);
+    expect(before.first).not.toBe(before.theirs);
+  });
+
+  test("a commit that does not descend from the branch head is refused before anything is sent", () =>
+    run(
+      Effect.gen(function* () {
+        const workspace = yield* ready;
+        writeFileSync(join(workdir, "a.txt"), "a\n");
+        const first = yield* commitAndPush(workspace, "a");
+        // The agent rewrites history: the next push would drop a published commit.
+        sh(workdir, "reset", "-q", "--hard", "HEAD~1");
+        writeFileSync(join(workdir, "c.txt"), "c\n");
+        const error = yield* Effect.flip(commitAndPush(workspace, "c"));
+        expect(error).toMatchObject({ reason: "non_fast_forward" });
+        expect(error.message).toContain("stale head");
+        expect(sh(bare, "rev-parse", `refs/heads/${makeStartRequest().repo.branch}`)).toBe(first);
+      }),
+    ));
+
+  test("a read-only pin checks out exactly the pinned commit, and the runner reports what it had", async () => {
+    const pinned = sh(bare, "rev-parse", "refs/heads/main");
+    const seen = await run(Effect.gen(function* () {
+      const workspace = yield* ready;
+      return yield* workspace.inspected;
+    }), { inspectHead: pinned });
+    expect(seen).toEqual({ startHead: pinned, head: pinned });
+    vm += 1;
+    workdir = join(root, `vm-${vm}`, "sample");
+    const refused = await run(Effect.gen(function* () {
+      const workspace = yield* Workspace;
+      yield* workspace.prepare;
+      return yield* workspace.checkoutBranch.pipe(Effect.flip);
+    }), { inspectHead: "f".repeat(40) });
+    expect(refused).toMatchObject({ _tag: "WorkTargetRefused", code: "work_target_moved" });
+  });
 
   test("a hook refusal on the remote is rejected", () =>
     run(

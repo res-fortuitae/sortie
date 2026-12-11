@@ -51,6 +51,8 @@ export const layerSandboxLane: Layer.Layer<
           return reclaim.verify(work.deletion);
         case "release-slot":
           return cleanup.releaseSlot(record);
+        case "release-lease":
+          return cleanup.releaseLease(record);
         case "remove-credentials":
           return cleanup.removeCredentials(record);
         case "forget":

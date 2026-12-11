@@ -46,13 +46,29 @@ export const SessionErrorCode = Schema.Literals([
   "runner_failed",
   "sandbox_isolation_unavailable",
   "internal",
+  /** The work branch's remote head is not the head the requester expected (compare-and-swap refused). */
+  "work_target_moved",
+  /** The requested work target cannot be served (missing branch, mismatched pull request, unsupported runtime). */
+  "unsupported_target",
+  /**
+   * Another session holds the write lease of the work branch (control-plane lock), or the lease of this session was
+   * taken over: nothing was written. Retriable once the other writer is confirmed gone.
+   */
+  "work_target_busy",
 ]);
 export type SessionErrorCode = typeof SessionErrorCode.Type;
 
 export const SessionErrorInfo = Schema.Struct({ code: SessionErrorCode, message: Schema.String });
 export type SessionErrorInfo = typeof SessionErrorInfo.Type;
 
-export const PullRequestRef = Schema.Struct({ number: Schema.Int, url: Schema.String });
+export const PullRequestRef = Schema.Struct({
+  number: Schema.Int,
+  url: Schema.String,
+  /** GitHub's own draft flag, as GitHub returned it (absent from runtimes that predate it: unknown). */
+  draft: Schema.optionalKey(Schema.Boolean),
+  /** Whether this runtime opened it, or found it open for the branch (absent: unknown). */
+  origin: Schema.optionalKey(Schema.Literals(["created", "existing"])),
+});
 export type PullRequestRef = typeof PullRequestRef.Type;
 
 export const RescueKind = Schema.Literals(["git-bundle", "patch"]);
@@ -78,6 +94,29 @@ export const SessionCost = Schema.Struct({
 });
 export type SessionCost = typeof SessionCost.Type;
 
+/**
+ * Which model ran a turn, from the agent SDK's own messages. `executed` lists the models that answered the turn's API
+ * calls; it is empty when none were observed, and is never filled in from configuration.
+ */
+export const ModelObservation = Schema.Struct({
+  /** The model the session asked for (the agent's, after deployment overrides). */
+  requested: Schema.NullOr(Schema.String),
+  /** What the CLI reported at start (`system/init`): a report, not proof of execution. */
+  reported: Schema.NullOr(Schema.String),
+  executed: Schema.Array(Schema.String),
+});
+export type ModelObservation = typeof ModelObservation.Type;
+
+/**
+ * The commit a session had checked out, observed by the runner with `git rev-parse HEAD` (never the agent's word):
+ * `startHead` right after checkout (before the agent ran), `head` when the turn completed.
+ */
+export const CheckoutObservation = Schema.Struct({
+  startHead: Schema.NullOr(Schema.String),
+  head: Schema.NullOr(Schema.String),
+});
+export type CheckoutObservation = typeof CheckoutObservation.Type;
+
 export const HandoffResult = Schema.Struct({
   outcome: SessionOutcome,
   agent: AgentName,
@@ -98,6 +137,15 @@ export const HandoffResult = Schema.Struct({
   error: Schema.NullOr(SessionErrorInfo),
   /** Agents this result may be handed to. */
   canHandOffTo: Schema.optionalKey(Schema.Array(AgentName)),
+  /** The turn's models (absent from runtimes that predate it). */
+  models: Schema.optionalKey(ModelObservation),
+  /** What the runner had checked out, read from git by the runner itself (absent from runtimes that predate it). */
+  inspected: Schema.optionalKey(CheckoutObservation),
+  /**
+   * What happened to the pull request during this turn: `created` (opened now), `existing` (it was already open), or
+   * `none`. Absent from runtimes that predate it.
+   */
+  pullRequestChange: Schema.optionalKey(Schema.Literals(["created", "existing", "none"])),
 });
 export type HandoffResult = typeof HandoffResult.Type;
 

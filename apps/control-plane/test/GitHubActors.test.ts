@@ -49,9 +49,9 @@ describe("pull requests", () => {
   test("as the linked user, or as the app when nobody is linked", async () => {
     const tokens = Ref.makeUnsafe<ReadonlyArray<string>>([]);
     const layer = pullRequests({
-      createPullRequest: (token) => Ref.update(tokens, (all) => [...all, token]).pipe(Effect.as({ number: 1, url: "u" })),
+      createPullRequest: (token) => Ref.update(tokens, (all) => [...all, token]).pipe(Effect.as({ number: 1, url: "u", draft: false, created: true })),
     });
-    expect(await run(ensure, layer)).toEqual({ number: 1, url: "u" });
+    expect(await run(ensure, layer)).toEqual({ number: 1, url: "u", draft: false, origin: "created" });
     await run(Effect.andThen(linkUser, ensure), layer);
     expect(await Effect.runPromise(Ref.get(tokens))).toEqual(["ghs_app", "ghu_user"]);
   });
@@ -59,14 +59,15 @@ describe("pull requests", () => {
   test("as the app when the user's attempt fails", async () => {
     const layer = pullRequests({
       createPullRequest: (token) =>
-        token === "ghu_user" ? Effect.fail(failed("forbidden", 403)) : Effect.succeed({ number: 2, url: "app" }),
+        token === "ghu_user" ? Effect.fail(failed("forbidden", 403)) : Effect.succeed({ number: 2, url: "app", created: true }),
     });
-    expect(await run(Effect.andThen(linkUser, ensure), layer)).toEqual({ number: 2, url: "app" });
+    expect(await run(Effect.andThen(linkUser, ensure), layer)).toEqual({ number: 2, url: "app", origin: "created" });
   });
 
   test("the one that is open already", async () => {
-    const layer = pullRequests({ findOpenPullRequest: () => Effect.succeedSome({ number: 3, url: "open" }) });
-    expect(await run(ensure, layer)).toEqual({ number: 3, url: "open" });
+    // An existing pull request stays what GitHub says it is (not a draft here), and is never reported as opened.
+    const layer = pullRequests({ findOpenPullRequest: () => Effect.succeedSome({ number: 3, url: "open", draft: false }) });
+    expect(await run(ensure, layer)).toEqual({ number: 3, url: "open", draft: false, origin: "existing" });
   });
 
   test("a refused app token is replaced once", async () => {

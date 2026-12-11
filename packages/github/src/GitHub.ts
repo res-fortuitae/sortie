@@ -21,6 +21,10 @@ export interface GitHubUser {
 export interface PullRequest {
   readonly number: number;
   readonly url: string;
+  /** GitHub's draft flag, when GitHub returned it. */
+  readonly draft?: boolean;
+  /** Set by `createPullRequest` when this call opened it (not a concurrent creator's). */
+  readonly created?: boolean;
 }
 
 export class GitHub extends Context.Service<

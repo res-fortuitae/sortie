@@ -6,13 +6,11 @@ export const sampleEnvironment: EnvironmentSpec = {
   id: "sample",
   description: "Organization repositories on a Bun + Node sandbox (default: res-fortuitae/sortie).",
   snapshot: SampleSnapshot,
-  sandboxType: "small",
+  // 4 vCPU / 8 GB. On `small` (4 GB RAM + 2 GB swap, overcommit heuristic) oxlint's JS-plugin arena (one 6 GiB
+  // mmap) fails with ENOMEM and panics; see docs/research/boat-filesystem-oxlint-triage.md.
+  sandboxType: "default",
   repo: { owner: "res-fortuitae", name: "sortie", baseBranch: "main" },
   workdir: "/home/user/workspace/sortie",
+  limits: {},
   setupCommands: [],
-  limits: {
-    maxSessionSeconds: 4 * 60 * 60,
-    maxBudgetUsd: 10,
-    maxTurns: 200,
-  },
 };

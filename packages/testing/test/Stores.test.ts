@@ -10,13 +10,15 @@ const key = (name: string) => SessionKey.make(name);
 test("slots are granted up to the maximum, idempotently, and reclaimed when stale", () =>
   run(
     Effect.gen(function* () {
-      const slots = makeSessionSlots(yield* makeMemoryStore, Limits.maxConcurrentSessionsPerTenant);
+      // The mechanism, with a small limit of its own: the deployment's is high enough never to be reached.
+      const slots = makeSessionSlots(yield* makeMemoryStore, 3);
       const granted = yield* Effect.forEach(
         ["a", "b", "c", "d", "e"],
         (name) => slots.acquire(key(name)).pipe(Effect.as(true), Effect.catchTag("NoSessionSlot", () => Effect.succeed(false))),
         { concurrency: "unbounded" },
       );
-      expect(granted.filter((ok) => ok).length).toBe(Limits.maxConcurrentSessionsPerTenant);
+      expect(granted.filter((ok) => ok).length).toBe(3);
+      expect(Limits.maxConcurrentSessionsPerTenant).toBeGreaterThanOrEqual(100_000);
       yield* slots.acquire(key("a"));
       yield* slots.release(key("a"));
       yield* slots.acquire(key("d"));

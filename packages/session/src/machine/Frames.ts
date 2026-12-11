@@ -31,6 +31,17 @@ const cooldownUntil = (resetsAt: number | undefined, limitType: string | undefin
     ? Math.min(resetsAt, now + usageWindowMs(limitType))
     : now + Timing.cooldownDefaultMs;
 
+/**
+ * A label safe to show anyone: the tool's name, and for a shell command only its first word (no arguments, paths,
+ * values or output). Anything that does not look like a plain name is shown as the tool alone.
+ */
+export const activityLabel = (tool: string, parameter: string): string => {
+  const name = /^[\w.:-]{1,64}$/.test(tool) ? tool : "tool";
+  if (name !== "Bash" && name !== "setup") return name;
+  const word = parameter.trim().split(/\s+/)[0]?.split("/").at(-1) ?? "";
+  return /^[\w.+-]{1,40}$/.test(word) && !/[=]/.test(word) ? `${name}: ${word}` : name;
+};
+
 const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionState => {
   const { record } = state;
   switch (event._tag) {
@@ -38,10 +49,13 @@ const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionS
       return record.status === "provisioning" ? started(state, now) : state;
     case "Heartbeat":
       return state;
+    case "ModelObserved":
+      // Live, for whoever watches the running turn; the turn's own report replaces it when it ends.
+      return record.status === "running" || record.status === "stopping" ? patch(state, { liveModels: event.models }) : state;
     case "Thought":
       return emit(state, { _tag: "Thought", text: clamp(event.text, MAX_TEXT_CHARS), ephemeral: event.ephemeral });
     case "Action":
-      return emit(state, {
+      return emit(patch(state, { activity: event.result === undefined ? { label: activityLabel(event.tool, event.parameter), startedAt: now } : null }), {
         _tag: "Action",
         tool: event.tool,
         parameter: clamp(event.parameter, MAX_TEXT_CHARS),
@@ -137,7 +151,12 @@ const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionS
           isError: event.isError,
           code: event.code ?? null,
           structured: event.structured ?? null,
+          ...(event.models === undefined ? {} : { models: event.models }),
         },
+        activity: null,
+        liveModels: null,
+        ...(event.models === undefined ? {} : { models: event.models }),
+        ...(event.inspected === undefined ? {} : { inspected: event.inspected }),
         work: record.push ? record.work : "saved",
         workDueAt: now + Timing.workReportMs,
         ...(limited ? { cooldownDue: { until: cooldownUntil(undefined, undefined, now), reason: "usage limit" } } : {}),
@@ -165,7 +184,7 @@ const onEvent = (state: SessionState, event: RunnerEvent, now: number): SessionS
 };
 
 /** Frames that say nothing about which turn is running. */
-const PASSIVE: ReadonlySet<RunnerEvent["_tag"]> = new Set(["Hello", "Heartbeat", "Usage", "RateLimited", "Pushing"]);
+const PASSIVE: ReadonlySet<RunnerEvent["_tag"]> = new Set(["Hello", "Heartbeat", "Usage", "RateLimited", "Pushing", "ModelObserved"]);
 
 /** A frame from the current runner. Repeats only refresh its liveness. */
 export const frame = (state: SessionState, { event, seq, ack }: Frame, now: number): SessionState => {

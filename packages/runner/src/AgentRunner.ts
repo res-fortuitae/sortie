@@ -6,6 +6,7 @@ import {
   type AgentAuth,
   type AgentBundle,
   type McpEndpoint,
+  type ModelObservation,
   type RateLimitStatus,
   type SessionErrorCode,
   SessionErrorCode as SessionErrorCodeSchema,
@@ -25,6 +26,8 @@ export interface TurnEnded {
   readonly numTurns: number;
   readonly structured?: Schema.Json;
   readonly code?: SessionErrorCode;
+  /** The models observed during the turn, from the SDK's own messages; never from configuration. */
+  readonly models?: ModelObservation;
 }
 
 export interface AgentRateLimit {
@@ -42,6 +45,8 @@ export type AgentEvent =
   | { readonly _tag: "Action"; readonly tool: string; readonly parameter: string; readonly result?: string }
   | { readonly _tag: "Usage"; readonly costUsd: number; readonly numTurns: number }
   | ({ readonly _tag: "RateLimit" } & AgentRateLimit)
+  /** A model was observed in the running turn (the CLI's init report, or a new model of an assistant message). */
+  | { readonly _tag: "ModelsObserved"; readonly models: ModelObservation }
   | ({ readonly _tag: "TurnEnded" } & TurnEnded);
 
 /** The agent would not use the credential the session was given. Nothing may run. */

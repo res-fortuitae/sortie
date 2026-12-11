@@ -124,7 +124,7 @@ describe("create", () => {
   test("errors keep what matters for a retry", () => {
     const cases: ReadonlyArray<readonly [BoatFailure, string]> = [
       [new BoatErrors.TooManyRequests({ message: "m", retryAfter: Duration.seconds(7) }), "SandboxRateLimited"],
-      [new BoatApi.SandboxStartLimitExceeded({ message: "m" }), "SandboxRateLimited"],
+      [new BoatApi.SandboxStartLimitExceeded({ message: "m" }), "SandboxStartLimited"],
       [new BoatErrors.ServiceUnavailable({ message: "no_ready_machine" }), "SandboxNoCapacity"],
       [new BoatApi.Conflict({ message: "idempotency key is in progress" }), "SandboxUnavailable"],
       [new BoatApi.Conflict({ message: "idempotency key reused" }), "SandboxRejected"],

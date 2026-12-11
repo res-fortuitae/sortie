@@ -1,5 +1,5 @@
 /** Building blocks every transition is made of. */
-import type { ControlCommand, HandoffResult, SessionErrorCode, SessionErrorInfo, SessionEventBody, SessionOutcome } from "@sortie/core";
+import type { ControlCommand, HandoffResult, ModelObservation, SessionErrorCode, SessionErrorInfo, SessionEventBody, SessionOutcome } from "@sortie/core";
 import { MAX_MESSAGE_IDS, type SessionRecord, type SessionState } from "../Record.ts";
 
 export const patch = (state: SessionState, changes: Partial<SessionRecord>): SessionState => ({
@@ -29,6 +29,7 @@ export const handoffResult = (
   outcome: SessionOutcome,
   error: SessionErrorInfo | null,
   now: number,
+  models: ModelObservation | null = record.models ?? null,
 ): HandoffResult => ({
   outcome,
   agent: record.agent,
@@ -46,7 +47,28 @@ export const handoffResult = (
   vms: record.provisions,
   error,
   canHandOffTo: record.handoffs,
+  ...(models === null ? {} : { models }),
+  ...(record.inspected === undefined || record.inspected === null ? {} : { inspected: record.inspected }),
+  ...pullRequestChange(record),
 });
+
+/** The end of a session repeats what its last turn said, unless the pull request came after that turn. */
+export const endingPullRequestChange = (record: SessionRecord): HandoffResult["pullRequestChange"] | undefined => {
+  const last = record.lastPullRequestChange;
+  if (last === undefined || (last === "none" && record.pullRequest !== null)) return pullRequestChange(record).pullRequestChange;
+  return last;
+};
+
+/**
+ * What this result says happened to the pull request: opened by this session and not reported before (`created`),
+ * already open (`existing`), or none. Unknown (a pull request from before this was tracked) says nothing.
+ */
+export const pullRequestChange = (record: SessionRecord): Pick<HandoffResult, "pullRequestChange"> => {
+  const pull = record.pullRequest;
+  if (pull === null) return { pullRequestChange: "none" };
+  if (record.pullRequestReported === true || pull.origin === "existing") return { pullRequestChange: "existing" };
+  return pull.origin === "created" ? { pullRequestChange: "created" } : {};
+};
 
 /** The session branch, for messages. */
 export const whereWorkIs = (record: SessionRecord): string =>

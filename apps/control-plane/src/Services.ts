@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import { type ConfigServices, layerConfig } from "./Config.ts";
 import { type InstallFlows, layerInstallFlows } from "./InstallFlows.ts";
 import { layerIntegrations } from "./Integrations.ts";
+import { type BranchLeaseStore, layerBranchLeaseStore } from "./BranchLeases.ts";
 import { layerOwnerStore, layerOwnerStores, type OwnerStores } from "./OwnerStores.ts";
 import { layerRescueLinks } from "./Rescue.ts";
 import type { Tenants } from "./Rpc.ts";
@@ -29,6 +30,7 @@ import type { Settings } from "./Settings.ts";
 import { layerTenantTokens } from "./Tokens.ts";
 
 export type ControlPlaneServices =
+  | BranchLeaseStore
   | ConfigServices
   | GitHub
   | GitHubApi
@@ -58,6 +60,7 @@ export const layerControlPlane = (
       Layer.mergeAll(
         layerTenantTokens,
         layerOwnerStores.pipe(Layer.provide(layerOwnerStore)),
+        layerBranchLeaseStore.pipe(Layer.provide(layerOwnerStore)),
         layerGitHubOnApp,
         layerGitHubApiOnApp,
         layerRescueLinks,

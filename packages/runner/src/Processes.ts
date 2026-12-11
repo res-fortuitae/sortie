@@ -98,7 +98,7 @@ export const layerProcesses: Layer.Layer<Processes, never, ChildProcessSpawner> 
 /** Run a shell command line, stdout and stderr combined. */
 export const shell = (
   commandLine: string,
-  options: Pick<RunOptions, "cwd">,
+  options: Pick<RunOptions, "cwd" | "env" | "extendEnv">,
 ): Effect.Effect<ProcessResult, ProcessError, Processes> =>
   Processes.pipe(
     Effect.flatMap((processes) => processes.run("sh", ["-c", commandLine], { ...options, combineOutput: true })),

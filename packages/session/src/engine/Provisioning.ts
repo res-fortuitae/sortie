@@ -1,5 +1,6 @@
 /** Bringing up the VM of an admitted session, one step at a time. */
-import { AgentRegistry, isRetryableSandboxError, SandboxLedger, SandboxProvider, type SandboxId, type SessionErrorCode } from "@sortie/core";
+import { AgentRegistry, CredentialCooldowns, isRetryableSandboxError, SandboxLedger, SandboxProvider, START_LIMIT_COOLDOWN, startLimitResetAt, type SandboxId, type SessionErrorCode } from "@sortie/core";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -36,6 +37,15 @@ export const layerProvisioning = Layer.effect(
     const identities = yield* GitIdentities;
     const credentials = yield* RunCredentials;
     const secrets = yield* SessionSecrets;
+    const cooldowns = yield* CredentialCooldowns;
+
+    /** Every session waits for the same reset: record it once, so queued sessions wait instead of trying. */
+    const startLimited = (message: string) =>
+      Effect.gen(function* () {
+        const until = startLimitResetAt(message, yield* Clock.currentTimeMillis);
+        yield* cooldowns.extend(START_LIMIT_COOLDOWN, { until, reason: "boat_start_limit" }).pipe(Effect.ignore);
+        return yield* commit((s) => Machine.waitForStarts(s, until));
+      });
 
     const createVm = (record: SessionRecord) =>
       bounded(
@@ -51,7 +61,7 @@ export const layerProvisioning = Layer.effect(
         Effect.matchEffect({
           onSuccess: (sandbox) => commit((s, now) => Machine.created(s, record.provisions, sandbox.sandboxId, now)),
           onFailure: (error) =>
-            commit((s, now) => {
+            error._tag === "SandboxStartLimited" ? startLimited(error.message) : commit((s, now) => {
               const code: SessionErrorCode =
                 error._tag === "SandboxNoCapacity" || error._tag === "SandboxRateLimited" ? "no_capacity" : "provision_failed";
               const message = `The sandbox could not be created: ${error.message}`;

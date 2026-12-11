@@ -1,0 +1,25 @@
+[Unit]
+Description=Sortie private Board and coordinator
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sortie-board
+Group=sortie-board
+WorkingDirectory=/opt/sortie-board/current
+EnvironmentFile=/etc/sortie-board/runtime.env
+ExecStart=/usr/bin/node --experimental-strip-types apps/board/src/main.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sortie-board/blobs
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

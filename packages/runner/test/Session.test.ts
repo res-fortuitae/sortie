@@ -9,12 +9,14 @@ import * as TestClock from "effect/testing/TestClock";
 import { AgentAuthMismatch, AgentFailure, type AgentEvent } from "../src/AgentRunner.ts";
 import { layerCheckpointer } from "../src/Checkpointer.ts";
 import { Isolation, IsolationUnavailable } from "../src/Isolation.ts";
+import { Processes, type RunOptions } from "../src/Processes.ts";
 import { layerPublisher } from "../src/Publisher.ts";
 import { reported, session, SessionProgress } from "../src/Session.ts";
-import { GitError } from "../src/Workspace.ts";
+import { GitError, PushError } from "../src/Workspace.ts";
 import {
   layerAgentMemory,
   layerControlMemory,
+  layerHostTest,
   layerProcessesFake,
   layerRescueMemory,
   layerStarted,
@@ -29,7 +31,12 @@ type Env = TestAgent | TestControl | TestWorkspace;
 
 const scenario = <A, E>(
   body: (fiber: Fiber.Fiber<void, unknown>) => Effect.Effect<A, E, Env>,
-  options: { readonly request?: Partial<StartRequest>; readonly before?: Effect.Effect<void, never, Env>; readonly isolation?: Isolation["Service"]["check"] } = {},
+  options: {
+    readonly request?: Partial<StartRequest>;
+    readonly before?: Effect.Effect<void, never, Env>;
+    readonly isolation?: Isolation["Service"]["check"];
+    readonly processes?: Layer.Layer<Processes>;
+  } = {},
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -47,7 +54,8 @@ const scenario = <A, E>(
               layerRescueMemory,
               layerWorkspaceMemory,
               layerAgentMemory,
-              layerProcessesFake,
+              options.processes ?? layerProcessesFake,
+              layerHostTest("/tmp/sortie-session-test"),
               Layer.succeed(Isolation, { check: options.isolation ?? Effect.void }),
               Layer.succeed(SessionProgress, { set: () => Effect.void }),
             ),
@@ -82,6 +90,48 @@ const completions = TestControl.pipe(
   Effect.flatMap(({ sent }) => sent),
   Effect.map((sent) => sent.filter((event) => event._tag === "TurnCompleted")),
 );
+
+describe("work target and live observations", () => {
+  const models = { requested: "opus", reported: "claude-opus-4-1", executed: ["claude-opus-4-1-20250805"] };
+
+  test("a push the work target refuses (moved head) is the turn's error, and the work is rescued, not forced", () =>
+    scenario(() =>
+      Effect.gen(function* () {
+        const workspace = yield* TestWorkspace;
+        yield* workspace.failPushes(new PushError({ reason: "non_fast_forward", message: "! [rejected] (stale info)" }));
+        yield* workspace.edit;
+        yield* emit(ended("Added"));
+        const [completed] = yield* completions;
+        expect(completed).toMatchObject({ _tag: "TurnCompleted", isError: true, code: "work_target_moved" });
+        const tags = yield* (yield* TestControl).tags;
+        expect(tags).toContain("RescueUploaded");
+      })));
+
+  test("a push the write lease refuses is the turn's error work_target_busy", () =>
+    scenario(() =>
+      Effect.gen(function* () {
+        const workspace = yield* TestWorkspace;
+        yield* workspace.failPushes(new PushError({ reason: "rejected", message: "agent git proxy: the branch's write lease is held by another session" }));
+        yield* workspace.edit;
+        yield* emit(ended("Added"));
+        expect((yield* completions)[0]).toMatchObject({ isError: true, code: "work_target_busy" });
+      })));
+
+  test("models observed during a turn are sent at once, only to a control plane that accepts them", async () => {
+    await scenario(() =>
+      Effect.gen(function* () {
+        yield* emit({ _tag: "ModelsObserved", models });
+        expect(yield* last).toEqual({ _tag: "ModelObserved", models });
+      }), { request: { accepts: ["ModelObserved"] } });
+    await scenario(() =>
+      Effect.gen(function* () {
+        yield* emit({ _tag: "ModelsObserved", models }, ended("Done", { models }));
+        const tags = yield* (yield* TestControl).tags;
+        expect(tags).not.toContain("ModelObserved");
+        expect((yield* completions)[0]).toMatchObject({ models });
+      }));
+  });
+});
 
 describe("runSession", () => {
   test("isolation failure is reported before workspace preparation or agent startup", () =>
@@ -139,12 +189,36 @@ describe("runSession", () => {
             costUsd: 0.5,
             numTurns: 2,
             structured: { status: "done" },
+            // The runner's own reading of the checkout, at start and at the end of the turn.
+            inspected: { startHead: "sha0", head: "sha1" },
           });
           expect(yield* last).toMatchObject({ text: "Stopped.", isError: false });
           expect(yield* (yield* TestWorkspace).commits).toEqual(["ENG-1 Add a button\n\nAdded"]);
         }),
       { request: { setupCommands: ["echo hi"] } },
     ));
+
+  test("setup commands get only the allowlisted environment, never the runner's", () => {
+    const runs: Array<RunOptions> = [];
+    return scenario(
+      () =>
+        Effect.gen(function* () {
+          expect(runs).toHaveLength(1);
+          expect(runs[0]).toMatchObject({ cwd: "/tmp", extendEnv: false, env: { HOME: "/tmp/sortie-session-test" } });
+          expect(Object.keys(runs[0]?.env ?? {}).sort()).toEqual(["HOME", "PATH"]);
+          yield* command(undefined);
+        }),
+      {
+        request: { setupCommands: ["bun install --frozen-lockfile"] },
+        processes: Layer.succeed(Processes, {
+          run: (_command, args, options) => {
+            runs.push(options);
+            return Effect.succeed({ exitCode: 0, stdout: args.join(" "), stderr: "" });
+          },
+        }),
+      },
+    );
+  });
 
   test("prompts that arrive mid-turn wait for their own turn", () =>
     scenario(() =>

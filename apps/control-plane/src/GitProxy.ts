@@ -32,6 +32,7 @@ import {
   sameRepo,
   upstreamGitHeaders,
 } from "./GitPolicy.ts";
+import { BranchLeaseStore } from "./BranchLeases.ts";
 import { type ProxyGrant, Sessions } from "./Rpc.ts";
 import { githubUserToken } from "./Tokens.ts";
 import {
@@ -139,6 +140,21 @@ export const handleGit = (request: HttpServerRequest) =>
     if (!decision.ok) {
       yield* Effect.logWarning(`git push rejected for ${route.sessionKey}: ${decision.reason}`);
       return refusedPush(decision);
+    }
+    // The branch's write lease: only its current holder pushes, and only over the head the lease knows (CAS).
+    const leased = yield* (yield* BranchLeaseStore)
+      .authorizePush(
+        { repo: grant.repo, branch: grant.branch, holder: grant.sessionKey, generation: grant.leaseGeneration },
+        decision.updates,
+      )
+      .pipe(Effect.catchTag("LeaseUnavailable", (error) => Effect.succeed({ ok: false as const, reason: `write lease unavailable: ${error.message}` })));
+    if (!leased.ok) {
+      yield* Effect.logWarning(`git push refused by the write lease for ${route.sessionKey}: ${leased.reason}`);
+      return refusedPush({
+        ok: false,
+        reason: leased.reason,
+        request: { capabilities: decision.capabilities, refs: decision.updates.map((update) => ({ ref: update.ref, rejection: leased.reason })) },
+      });
     }
     // The upstream's failure only says that the body broke off.
     const broken = yield* Ref.make(Option.none<BodyTooLarge | BodyUnreadable>());

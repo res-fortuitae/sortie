@@ -23,6 +23,7 @@ import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { EncryptionKey } from "./Config.ts";
+import { layerBranchLeases } from "./BranchLeases.ts";
 import { layerGitIdentities, layerModelKeys, layerPullRequests, layerRepositoryBranches } from "./GitHubActors.ts";
 import type { Tenants } from "./Rpc.ts";
 import { layerControlPlane } from "./Services.ts";
@@ -81,6 +82,7 @@ export const layerSession = ({
         layerPullRequests,
         layerGitIdentities,
         layerRepositoryBranches,
+        layerBranchLeases,
       ),
     ),
     Layer.provide(layerControlPlane(settings, layerNoSlackThreads)),

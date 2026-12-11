@@ -9,17 +9,19 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Machine from "../Machine.ts";
 import { pullRequestBody, pullRequestTitle } from "../Prompt.ts";
+import { BranchLeases } from "../services.ts";
 import { type Op, SessionCommit } from "./SessionCommit.ts";
 
 const PULL_TIMEOUT = "20 seconds";
 
 export class PullLane extends Context.Service<PullLane, { readonly run: Op<void> }>()("@sortie/session/PullLane") {}
 
-export const layerPullLane: Layer.Layer<PullLane, never, SessionCommit | PullRequests> = Layer.effect(
+export const layerPullLane: Layer.Layer<PullLane, never, SessionCommit | PullRequests | BranchLeases> = Layer.effect(
   PullLane,
   Effect.gen(function* () {
     const { load, commit, input: storedInput } = yield* SessionCommit;
     const pulls = yield* PullRequests;
+    const leases = yield* BranchLeases;
 
     const pullLane = Effect.gen(function* () {
       const state = yield* load;
@@ -29,6 +31,18 @@ export const layerPullLane: Layer.Layer<PullLane, never, SessionCommit | PullReq
       if (at === null || at > (yield* Clock.currentTimeMillis)) return null;
       const input = yield* storedInput;
       if (Option.isNone(input)) return yield* commit((s, now) => Machine.pullFailed(s, { message: "the task is missing", retryable: false }, now));
+      // Only the branch's current lease holder writes its pull request.
+      const lease = record.lease;
+      if (lease === undefined || lease === null || lease.released) {
+        return yield* commit((s, now) => Machine.pullFailed(s, { message: "this session holds no write lease for the branch", retryable: false }, now));
+      }
+      const holds = yield* leases
+        .holds({ repo: record.repo, branch: record.branch, holder: record.key, generation: lease.generation })
+        .pipe(Effect.result);
+      if (holds._tag === "Failure") return yield* commit((s, now) => Machine.pullFailed(s, { message: holds.failure.message, retryable: true }, now));
+      if (!holds.success) {
+        return yield* commit((s, now) => Machine.pullFailed(s, { message: "the branch's write lease is held by another session", retryable: false }, now));
+      }
       return yield* pulls
         .ensure({
           repo: record.repo,

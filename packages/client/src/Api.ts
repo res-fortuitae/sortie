@@ -3,6 +3,8 @@ import {
   AgentName,
   HandoffResult,
   McpServerName,
+  CheckoutObservation,
+  ModelObservation,
   PullRequestRef,
   RepoRef,
   Requester,
@@ -72,6 +74,20 @@ export const CreateSession = Schema.Struct({
   mcp: Schema.optionalKey(Schema.Record(McpServerName, SessionMcpCredential)),
   /** Sessions between a person and this one: `x-sortie-depth` as the requester received it. Default 0. */
   depth: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_REQUESTED_DEPTH }))),
+  /**
+   * The branch to write instead of a new session branch (a requester's existing work target). It must not be the base
+   * or default branch; the agent must push. Check the server's `work_target` capability first: servers that predate it
+   * ignore the field (and would write a new session branch).
+   */
+  workBranch: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/))),
+  /** Compare-and-swap base for `workBranch`: its remote head must be exactly this commit, or the session fails `work_target_moved`. */
+  expectedHead: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/)))),
+  /**
+   * Read-only agents: the commit the base branch must be at when the session checks it out (the reviewed candidate).
+   * The runner refuses any other checkout (`work_target_moved`) and reports the HEAD it actually had in
+   * `handoff.inspected`. Needs the server's `inspect_target` capability.
+   */
+  inspectHead: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/))),
 });
 export type CreateSession = typeof CreateSession.Type;
 
@@ -116,6 +132,18 @@ export const SessionView = Schema.Struct({
   metadata: Schema.Record(Schema.String, Schema.String),
   handoff: Schema.NullOr(HandoffResult),
   error: Schema.NullOr(SessionErrorInfo),
+  /** Epoch ms of the runner's last control frame (its heartbeat); null without a live runner. Absent from older servers. */
+  heartbeatAt: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** The tool call in progress as a fixed label (tool and first command word), never arguments. */
+  activity: Schema.optionalKey(Schema.NullOr(Schema.Struct({ label: Schema.String, startedAt: Schema.Int }))),
+  /** The latest finished turn's requested, reported and executed models. */
+  models: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The running turn's models observed so far (live); null between turns. Needs `live_models`. */
+  turnModels: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The checkout the runner read from git at the latest finished turn. Needs `inspect_target`. */
+  inspected: Schema.optionalKey(Schema.NullOr(CheckoutObservation)),
+  /** The session waits for Boat's hourly VM start limit and starts on its own at `until` (epoch ms). */
+  waiting: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: Schema.Literal("boat_start_limit"), until: Schema.Int }))),
 });
 export type SessionView = typeof SessionView.Type;
 
@@ -132,7 +160,25 @@ export const AgentView = Schema.Struct({
   description: Schema.String,
   environment: Schema.String,
 });
-export const AgentList = Schema.Struct({ agents: Schema.Array(AgentView) });
+/** Protocol capabilities a server supports; requesters must not rely on a feature the list does not name. */
+export const SERVER_CAPABILITIES = [
+  "work_target",
+  "models",
+  "activity",
+  /** The control plane holds one write lease per repository branch and enforces it on every push and PR write. */
+  "branch_lease",
+  /** `inspectHead` is honoured and the runner reports the checked-out commit (`handoff.inspected`). */
+  "inspect_target",
+  /** `turnModels` is reported live while a turn runs. */
+  "live_models",
+  /** Pull requests carry GitHub's `draft` flag and `handoff.pullRequestChange`. */
+  "pr_draft",
+] as const;
+export const AgentList = Schema.Struct({
+  agents: Schema.Array(AgentView),
+  /** Absent from servers that predate it: treat as none. */
+  capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export type AgentList = typeof AgentList.Type;
 
 /** The key that signed the request. */

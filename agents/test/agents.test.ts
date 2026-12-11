@@ -108,6 +108,17 @@ describe("declared agents", () => {
       expect(text.match(/"\$ref"/g)?.length ?? 0).toBe(references.length);
     }
   });
+
+  test("shipped result arrays remain valid for the API's 2020-12 tool-schema validation", () => {
+    const tuplePaths = (value: unknown, path = ""): string[] => {
+      if (value === null || typeof value !== "object") return [];
+      return Object.entries(value).flatMap(([key, child]) => [
+        ...(key === "items" && Array.isArray(child) ? [`${path}/items`] : []),
+        ...tuplePaths(child, `${path}/${key}`),
+      ]);
+    };
+    for (const bundle of bundles) expect(tuplePaths(bundle.outputSchema), bundle.spec.name).toEqual([]);
+  });
 });
 
 describe("registry", () => {
@@ -121,14 +132,14 @@ describe("registry", () => {
     expect((await Effect.runPromise(get("reviewer"))).spec.name).toBe("reviewer" as never);
     for (const name of ["Reviewer", "nope", "", "toString"]) {
       const error = await Effect.runPromise(Effect.flip(get(name)));
-      expect(error).toMatchObject({ _tag: "UnknownAgent", agent: name, known: ["planner", "coder", "reviewer"] });
+      expect(error).toMatchObject({ _tag: "UnknownAgent", agent: name, known: bundles.map(({ spec }) => spec.name) });
     }
   });
 
   test("the default agent exists and the list is public data", async () => {
     const registry = await Effect.runPromise(AgentRegistry.pipe(Effect.provide(layerAgents)));
     expect<string>(registry.defaultAgent).toBe(defaultAgentName);
-    expect(registry.list.map((agent) => agent.environment)).toEqual(["sample", "sample", "sample"]);
+    expect(registry.list.map((agent) => agent.environment)).toEqual(bundles.map(({ spec }) => spec.environment));
   });
 
   const build = (definitions: ReadonlyArray<AgentInput>, fallback = "tester") =>

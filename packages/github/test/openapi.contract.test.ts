@@ -257,10 +257,11 @@ describe("decoders accept the description's response examples", () => {
       const botEx = example("/users/{username}", "get", "200", botExample) as { id: number };
       expect(r.bot).toEqual({ name: "octo-app[bot]", email: `${botEx.id}+octo-app[bot]@users.noreply.github.com` });
 
-      const listEx = example("/repos/{owner}/{repo}/pulls", "get", "200") as Array<{ number: number; html_url: string }>;
-      expect(r.found).toEqual(Option.some({ number: listEx[0]!.number, url: listEx[0]!.html_url }));
-      const prEx = example("/repos/{owner}/{repo}/pulls", "post", "201") as { number: number; html_url: string };
-      expect(r.created).toEqual({ number: prEx.number, url: prEx.html_url });
+      const listEx = example("/repos/{owner}/{repo}/pulls", "get", "200") as Array<{ number: number; html_url: string; draft?: boolean }>;
+      // GitHub's draft flag is kept as GitHub reports it.
+      expect(r.found).toEqual(Option.some({ number: listEx[0]!.number, url: listEx[0]!.html_url, ...(listEx[0]!.draft === undefined ? {} : { draft: listEx[0]!.draft }) }));
+      const prEx = example("/repos/{owner}/{repo}/pulls", "post", "201") as { number: number; html_url: string; draft?: boolean };
+      expect(r.created).toEqual({ number: prEx.number, url: prEx.html_url, ...(prEx.draft === undefined ? {} : { draft: prEx.draft }), created: true });
     });
   }
 });

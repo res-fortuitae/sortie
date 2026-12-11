@@ -63,7 +63,7 @@ export const sameRepo = (
   route.owner.toLowerCase() === repo.owner.toLowerCase() && route.name.toLowerCase() === repo.name.toLowerCase();
 
 export type PushDecision =
-  | { readonly ok: true; readonly updates: ReadonlyArray<PktLine.RefUpdate> }
+  | { readonly ok: true; readonly updates: ReadonlyArray<PktLine.RefUpdate>; readonly capabilities: ReadonlyArray<string> }
   | {
       readonly ok: false;
       readonly reason: string;
@@ -111,7 +111,7 @@ export const decidePush = (prefix: Uint8Array, branch: string): PushDecision => 
   const { updates, capabilities } = parsed.success;
   const policy = { allowedRef: `refs/heads/${branch}` };
   const reason = PktLine.checkPush(updates, policy);
-  if (reason === undefined) return { ok: true, updates };
+  if (reason === undefined) return { ok: true, updates, capabilities };
   // All refs are refused (git applies a push all-or-nothing from our side).
   const refs = updates.map((update) => ({
     ref: update.ref,

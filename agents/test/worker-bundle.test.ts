@@ -30,7 +30,11 @@ test("the registry runs from a Worker bundle", async () => {
   for (const file of output.files) {
     const path = join(dir, file.path);
     writeFileSync(path, file.content);
-    expect(String(file.content)).not.toMatch(/from\s*["']node:/);
+    // Skill assets can contain Node examples as text; inspect executable imports only.
+    if (/\.(?:js|mjs|cjs)$/.test(file.path)) {
+      const imports = new Bun.Transpiler({ loader: "js" }).scanImports(String(file.content));
+      expect(imports.filter(({ path }) => path.startsWith("node:"))).toEqual([]);
+    }
   }
   const worker: { default: { fetch: () => Promise<Response> } } = await import(join(dir, output.files[0].path));
   const bundles = await (await worker.default.fetch()).json();

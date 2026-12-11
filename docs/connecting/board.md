@@ -1,5 +1,10 @@
 # Vercel Board
 
+> The hosted setup now lives in [`apps/board`](../../apps/board/README.md), on OCI with the Postgres backend,
+> a private Tailscale inspector and a Cloudflare Tunnel for signed machine requests. Its public app name is
+> **Board**; Alex is the internal lead. The SQLite/Boat example below is retained as a standalone reference,
+> not the deployment procedure for this installation. Never load `.env.prod` from an agent command.
+
 Board is a separate component on its own always-on Boat VM, in its own repository. sortie has no Board
 code and holds no Board credential. The listener is a client of [`/v1`](http-api.md).
 

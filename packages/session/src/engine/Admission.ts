@@ -1,5 +1,5 @@
 /** Whether a queued session may have a VM now: agent, budget, cooldown, credential, slot. */
-import { AgentRegistry, CredentialCooldowns, Crypto, Ids, SessionSlots } from "@sortie/core";
+import { AgentRegistry, CredentialCooldowns, Crypto, Ids, SessionSlots, START_LIMIT_COOLDOWN } from "@sortie/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,7 +9,8 @@ import * as Redacted from "effect/Redacted";
 import { effectiveLimits, Timing } from "../Limits.ts";
 import * as Machine from "../Machine.ts";
 import type { SessionRecord, SessionState } from "../Record.ts";
-import { EnvironmentCatalog, ModelKeys, SessionSecrets, SessionSettings } from "../services.ts";
+import { patch } from "../machine/State.ts";
+import { BranchLeases, EnvironmentCatalog, ModelKeys, SessionSecrets, SessionSettings } from "../services.ts";
 import { actorOf, RunCredentials } from "./Credentials.ts";
 import { type Op, SessionCommit } from "./SessionCommit.ts";
 
@@ -31,6 +32,45 @@ export const layerAdmission = Layer.effect(
     const slots = yield* SessionSlots;
     const ids = yield* Ids;
     const secrets = yield* SessionSecrets;
+    const leases = yield* BranchLeases;
+
+    /**
+     * A pushing session holds its branch's write lease before it gets a VM. Another live holder is waited for (it is
+     * given back once that session is terminal), at most `Timing.leaseWaitMs`, then the session fails
+     * `work_target_busy`: two sessions never write one branch.
+     */
+    const holdLease = (record: SessionRecord, now: number) =>
+      Effect.gen(function* () {
+        const expectedHead = record.pushed && record.headSha !== null ? record.headSha : record.expectedHead ?? null;
+        const result = yield* leases
+          .acquire({ repo: record.repo, branch: record.branch, holder: record.key, expectedHead })
+          .pipe(Effect.result);
+        if (result._tag === "Failure") {
+          yield* Effect.logWarning(`session ${record.key}: the branch lease is unavailable`, result.failure.message);
+          yield* commit((s, at) => Machine.postpone(s, at + Timing.storeRetryMs));
+          return false;
+        }
+        if (result.success._tag === "Acquired") {
+          const { generation } = result.success;
+          yield* commit((s) => Machine.leaseHeld(s, generation));
+          return true;
+        }
+        const since = record.leaseWaitSince ?? now;
+        if (now - since >= Timing.leaseWaitMs) {
+          yield* commit((s, at) =>
+            Machine.fail(s, "work_target_busy", `Another session still holds the write lease of \`${record.branch}\`; nothing was started.`, at),
+          );
+          return false;
+        }
+        yield* commit((s, at) =>
+          Machine.postpone(patch(s, { leaseWaitSince: since }), at + Timing.slotRetryMs, {
+            _tag: "Thought",
+            text: `Waiting for another session to finish writing \`${record.branch}\`.`,
+            ephemeral: true,
+          }),
+        );
+        return false;
+      });
 
     const admit = (record: SessionRecord) =>
       Effect.gen(function* () {
@@ -58,6 +98,13 @@ export const layerAdmission = Layer.effect(
           return yield* commit((s, at) =>
             Machine.fail(as(s), "budget_exhausted", `The session's budget of $${limits.maxBudgetUsd.toFixed(2)} is used up.`, at),
           );
+        }
+
+        // The provider's VM starts are used up: wait for them in the queue, without trying (and without a slot).
+        const starts = yield* cooldowns.get(START_LIMIT_COOLDOWN);
+        if (Option.isSome(starts) && starts.value.until > now) {
+          const { until } = starts.value;
+          return yield* commit((s) => Machine.queueForStarts(s, until));
         }
 
         const credentialId = Machine.credentialOf({ ...record, auth: bundle.value.spec.auth });
@@ -88,6 +135,8 @@ export const layerAdmission = Layer.effect(
                 ),
           );
         }
+
+        if (bundle.value.spec.git.push && !(yield* holdLease(record, now))) return;
 
         const slot = yield* slots.acquire(record.key).pipe(Effect.result);
         if (slot._tag === "Failure") {

@@ -88,7 +88,8 @@ test("@sortie/github works end to end against the fake", async () => {
   expect(result.bot).toEqual({ name: "sortie-agent[bot]", email: "41898282+sortie-agent[bot]@users.noreply.github.com" });
   expect(Option.isNone(result.before)).toBe(true);
   expect(result.pr.url).toBe(`${github.url}/acme/sample/pull/1`);
-  expect(result.after).toEqual(Option.some(result.pr));
+  expect(result.pr.created).toBe(true);
+  expect(Option.map(result.after, ({ number, url }) => ({ number, url }))).toEqual(Option.some({ number: result.pr.number, url: result.pr.url }));
   expect(result.user.noreplyEmail).toBe("1001+octo-fake@users.noreply.github.com");
   expect(result.refreshed.accessToken).not.toBe(result.grant.accessToken);
   expect(result.reuse.message).toContain("bad_refresh_token");

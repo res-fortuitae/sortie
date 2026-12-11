@@ -13,6 +13,7 @@ import {
   RequestInProgress,
   SessionAccepted,
   type SendMessage,
+  SERVER_CAPABILITIES,
   SessionId,
   SortieApi,
   toPublicEvent,
@@ -93,6 +94,9 @@ const toSessionStarted = (payload: CreateSession, sessionId: string, requester: 
     agent: payload.agent,
     ...(payload.repository === undefined ? {} : { repository: payload.repository }),
     ...(payload.baseBranch === undefined ? {} : { baseBranch: payload.baseBranch }),
+    ...(payload.workBranch === undefined ? {} : { workBranch: payload.workBranch }),
+    ...(payload.expectedHead === undefined ? {} : { expectedHead: payload.expectedHead }),
+    ...(payload.inspectHead === undefined ? {} : { inspectHead: payload.inspectHead }),
   },
   meta: payload.callback === undefined ? {} : encodeCallback(payload.callback),
   ...(payload.metadata === undefined ? {} : { metadata: payload.metadata }),
@@ -330,7 +334,7 @@ const layerAgentHandlers = HttpApiBuilder.group(
   "agents",
   Effect.fnUntraced(function* (handlers) {
     const agents = yield* AgentRegistry;
-    return handlers.handleAll({ list: () => Effect.succeed({ agents: agents.list }) });
+    return handlers.handleAll({ list: () => Effect.succeed({ agents: agents.list, capabilities: [...SERVER_CAPABILITIES] }) });
   }),
 );
 

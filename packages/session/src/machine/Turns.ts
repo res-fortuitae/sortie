@@ -3,7 +3,7 @@ import { outcomeOfResult, type SessionErrorCode, type SessionOutcome } from "@so
 import { addDigest, clamp } from "../Prompt.ts";
 import { MAX_PROMPT_CHARS, type SessionRecord, type SessionState, TERMINAL } from "../Record.ts";
 import { complete, end, endStop, fail, releaseVm, requeue, stop, STOP_MESSAGE } from "./Ending.ts";
-import { command, emit, errorInfo, handoffResult, isDuplicateMessage, OUTCOME_OF, patch, remembering, warn } from "./State.ts";
+import { command, emit, errorInfo, handoffResult, isDuplicateMessage, OUTCOME_OF, patch, pullRequestChange, remembering, warn } from "./State.ts";
 
 /** Give every waiting prompt to the running agent. */
 export const deliverPrompts = (state: SessionState, now: number): SessionState => {
@@ -111,7 +111,7 @@ export const finishTurn = (state: SessionState, now: number): SessionState => {
   }
   const error = turn.isError ? errorInfo(code ?? "runner_failed", message) : null;
   const outcome: SessionOutcome = turn.isError ? ((code && OUTCOME_OF[code]) ?? "failed") : outcomeOfResult(turn.structured);
-  const reported = emit(finished, {
+  const told = emit(finished, {
     _tag: "TurnCompleted",
     text:
       record.pullRequest && !turn.isError && !turn.text.includes(record.pullRequest.url)
@@ -123,7 +123,14 @@ export const finishTurn = (state: SessionState, now: number): SessionState => {
       outcome,
       saved ? error : errorInfo("work_at_risk", "The work could not be pushed or stored."),
       now,
+      turn.models ?? null,
     ),
+  });
+  // Later results of this session update the pull request; they never say it was opened again.
+  const change = pullRequestChange(finished.record).pullRequestChange;
+  const reported = patch(told, {
+    ...(told.record.pullRequest !== null ? { pullRequestReported: true } : {}),
+    ...(change === undefined ? {} : { lastPullRequestChange: change }),
   });
   if (!saved) return deliverPrompts(announceRisk(reported), now);
   const over = record.costUsd >= record.limits.maxBudgetUsd;

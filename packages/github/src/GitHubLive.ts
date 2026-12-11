@@ -20,7 +20,7 @@ const User = Schema.Struct({
   login: Schema.String,
   name: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
-const Pull = Schema.Struct({ number: Schema.Int, html_url: Schema.String });
+const Pull = Schema.Struct({ number: Schema.Int, html_url: Schema.String, draft: Schema.optionalKey(Schema.Boolean) });
 const OAuthResponse = Schema.Struct({
   access_token: Schema.optionalKey(Schema.String),
   expires_in: Schema.optionalKey(Schema.Finite),
@@ -31,7 +31,7 @@ const OAuthResponse = Schema.Struct({
   error_description: Schema.optionalKey(Schema.String),
 });
 
-const toPull = (pull: typeof Pull.Type): PullRequest => ({ number: pull.number, url: pull.html_url });
+const toPull = (pull: typeof Pull.Type): PullRequest => ({ number: pull.number, url: pull.html_url, ...(pull.draft === undefined ? {} : { draft: pull.draft }) });
 
 const scopeOf = ({ owner, name }: RepoCoordinates): TokenScope => ({
   _tag: "Named",
@@ -156,8 +156,8 @@ export const layerGitHubOnApp: Layer.Layer<GitHub, never, GitHubApp> = Layer.eff
             }),
           ),
         ).pipe(
-          Effect.map(toPull),
-          // A concurrent creator won the race (422 "A pull request already exists"): return theirs.
+          Effect.map((pull): PullRequest => ({ ...toPull(pull), created: true })),
+          // A concurrent creator won the race (422 "A pull request already exists"): return theirs, as existing.
           Effect.catchIf(
             (error) => error.status === 422,
             (error) =>

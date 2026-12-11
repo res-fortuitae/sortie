@@ -64,6 +64,8 @@ export const Timing = {
   /** Boat's `autoStop` beyond the deadline: always after the longest stop. */
   autoStopGraceSeconds: 7 * 60,
   slotRetryMs: 15 * SECOND,
+  /** How long admission waits for another session to give a branch's write lease back. */
+  leaseWaitMs: 20 * MINUTE,
   storeRetryMs: 10 * SECOND,
   /** A waiting session looks again this often, so a cleared cooldown is noticed. */
   cooldownPollMs: 15 * MINUTE,

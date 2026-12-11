@@ -20,12 +20,32 @@ import { GitError, type Leftovers, type PushError, type RescueArtifact, Workspac
 export class Publisher extends Context.Service<
   Publisher,
   {
-    /** Commit and push the finished work, or rescue it. */
-    readonly publish: (message: string) => Effect.Effect<void>;
+    /**
+     * Commit and push the finished work, or rescue it. Returns why the work target refused the push when it did (a
+     * moved head, or a write lease another session holds): the work is rescued, never forced over.
+     */
+    readonly publish: (message: string) => Effect.Effect<PublishRefusal | null>;
     /** Push work in progress. Skipped, not rescued, when it cannot be pushed now. */
     readonly checkpoint: Effect.Effect<void>;
   }
 >()("@sortie/runner/Publisher") {}
+
+export interface PublishRefusal {
+  readonly code: "work_target_moved" | "work_target_busy";
+  readonly message: string;
+}
+
+/** A push refused by the work target itself, as opposed to transport or policy noise. */
+export const targetRefusal = (error: GitError | PushError): PublishRefusal | null => {
+  if (error._tag !== "PushError") return null;
+  if (/write lease/i.test(error.message)) {
+    return { code: "work_target_busy", message: "The work branch's write lease is held by another session; nothing was pushed (the work was rescued)." };
+  }
+  if (error.reason === "non_fast_forward") {
+    return { code: "work_target_moved", message: "The work branch moved since this session checked it out; nothing was overwritten (the work was rescued)." };
+  }
+  return null;
+};
 
 export const PUSH_RETRIES = 3;
 const retryDelay = (attempt: number) => Duration.seconds(2 ** attempt);
@@ -104,10 +124,11 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           .send({ _tag: "Pushing", branch, attempt })
           .pipe(Effect.andThen(workspace.push(state.headSha)));
 
-      const giveUp = (error: GitError | PushError, attempt: number) =>
+      const giveUp = (error: GitError | PushError, attempt: number): Effect.Effect<PublishRefusal | null> =>
         Ref.set(refused, true).pipe(
           Effect.andThen(control.send(pushFailed(error, attempt, true))),
           Effect.andThen(rescue),
+          Effect.as(targetRefusal(error)),
         );
 
       const pushed = (state: WorkspaceState, commits: number) =>
@@ -131,10 +152,10 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           yield* control.send({ _tag: "NothingToPush", clean: !state.dirty && missed.length === 0 });
         });
 
-      const pushRetrying = (state: WorkspaceState, commits: number, attempt = 1): Effect.Effect<void> =>
+      const pushRetrying = (state: WorkspaceState, commits: number, attempt = 1): Effect.Effect<PublishRefusal | null> =>
         pushOnce(state, attempt).pipe(
           Effect.matchEffect({
-            onSuccess: () => pushed(state, commits),
+            onSuccess: () => pushed(state, commits).pipe(Effect.as(null)),
             onFailure: (error) =>
               isTransientPushFailure(error.reason) && attempt <= PUSH_RETRIES
                 ? control.send(pushFailed(error, attempt, false)).pipe(
@@ -151,7 +172,8 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
           const state = yield* workspace.state;
           const commits = state.ahead + (yield* Ref.get(checkpointed));
           if (state.ahead > 0) return yield* pushRetrying(state, commits);
-          return yield* commits > 0 ? pushed(state, commits) : notPushed(state);
+          yield* commits > 0 ? pushed(state, commits) : notPushed(state);
+          return null;
         }).pipe(
           Effect.catch((error) => giveUp(error, 1)),
           Semaphore.withPermit(lock),
@@ -184,6 +206,6 @@ export const layerPublisher: Layer.Layer<Publisher, never, StartedSession | Cont
 
       return session.agent.bundle.spec.git.push
         ? Publisher.of({ publish, checkpoint })
-        : Publisher.of({ publish: () => control.send({ _tag: "NothingToPush" }), checkpoint: Effect.void });
+        : Publisher.of({ publish: () => control.send({ _tag: "NothingToPush" }).pipe(Effect.as(null)), checkpoint: Effect.void });
     }),
   );

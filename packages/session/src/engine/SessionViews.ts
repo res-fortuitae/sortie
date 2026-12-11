@@ -1,8 +1,10 @@
 /** What anyone may learn of a session: no secrets, plain data. */
 import {
+  CheckoutObservation,
   AgentName,
   EventOutbox,
   HandoffResult,
+  ModelObservation,
   PullRequestRef,
   RepoRef,
   SessionCost,
@@ -48,6 +50,18 @@ export const SessionView = Schema.Struct({
   undelivered: Schema.Int,
   /** The receiver wants nothing more. */
   receiverGone: Schema.Boolean,
+  /** Runner liveness: the last control frame (heartbeats included); null without a live runner. */
+  heartbeatAt: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** The tool call in progress, as a fixed label. */
+  activity: Schema.optionalKey(Schema.NullOr(Schema.Struct({ label: Schema.String, startedAt: Schema.Int }))),
+  /** The latest finished turn's models. */
+  models: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The running turn's models so far (live from the runner); `null` between turns. */
+  turnModels: Schema.optionalKey(Schema.NullOr(ModelObservation)),
+  /** The checkout as the runner read it from git at the latest finished turn. */
+  inspected: Schema.optionalKey(Schema.NullOr(CheckoutObservation)),
+  /** The session waits for something outside it and starts on its own at `until` (epoch ms). */
+  waiting: Schema.optionalKey(Schema.NullOr(Schema.Struct({ reason: Schema.Literal("boat_start_limit"), until: Schema.Int }))),
 });
 export type SessionView = typeof SessionView.Type;
 
@@ -67,6 +81,8 @@ export interface SessionGrant {
   /** MCP servers of the agent, with its own narrowing. */
   readonly mcp: SessionRecord["mcp"];
   readonly depth: number;
+  /** The generation of the branch's write lease this session holds; `null`: none (it may not write the branch). */
+  readonly leaseGeneration: number | null;
 }
 
 export const grantOf = (record: SessionRecord): SessionGrant => ({
@@ -83,6 +99,7 @@ export const grantOf = (record: SessionRecord): SessionGrant => ({
   maxBudgetUsd: record.limits.maxBudgetUsd,
   mcp: record.mcp,
   depth: record.depth,
+  leaseGeneration: record.lease !== undefined && record.lease !== null && !record.lease.released ? record.lease.generation : null,
 });
 
 export interface EventPage {
@@ -155,6 +172,14 @@ export const layerSessionViews: Layer.Layer<SessionViews, never, SessionCommit |
             meta: record.meta,
             undelivered: delivery.abandoned,
             receiverGone: delivery.closed,
+            heartbeatAt: record.vm !== null && (record.status === "running" || record.status === "stopping") ? record.lastFrameAt : null,
+            activity: record.status === "running" ? record.activity ?? null : null,
+            models: record.models ?? null,
+            turnModels: record.status === "running" || record.status === "stopping" ? record.liveModels ?? null : null,
+            inspected: record.inspected ?? null,
+            waiting: (record.status === "queued" || record.status === "provisioning") && (record.startLimitUntil ?? null) !== null
+              ? { reason: "boat_start_limit" as const, until: record.startLimitUntil! }
+              : null,
           };
         });
 

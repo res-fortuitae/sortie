@@ -33,5 +33,6 @@ export interface EnvironmentSpec {
   /** Path inside the sandbox where the repo lives (pre-baked or cloned on start). */
   readonly workdir: string;
   readonly setupCommands: ReadonlyArray<string>;
+  /** Empty: no environment limits its sessions. */
   readonly limits: EnvironmentLimits;
 }

@@ -114,15 +114,12 @@ describe("the cron", () => {
   });
 });
 
-test("the deployment has no more slots than its limit", () =>
+test("the deployment has no practical cap on concurrent sessions", () =>
   run(
     Effect.gen(function* () {
       const slots = yield* SessionSlots;
-      const keys = Array.from({ length: Limits.maxConcurrentSessionsPerTenant }, (_, i) => SessionKey.make(`s${i}`));
+      const keys = Array.from({ length: 500 }, (_, i) => SessionKey.make(`s${i}`));
       yield* Effect.forEach(keys, slots.acquire);
-      expect(yield* Effect.flip(slots.acquire(SessionKey.make("more")))).toMatchObject({
-        _tag: "NoSessionSlot",
-        max: Limits.maxConcurrentSessionsPerTenant,
-      });
+      expect(Limits.maxConcurrentSessionsPerTenant).toBeGreaterThanOrEqual(100_000);
     }),
   ));

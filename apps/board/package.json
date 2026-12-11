@@ -1,0 +1,23 @@
+{
+  "name": "@sortie/board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types src/main.ts"
+  },
+  "dependencies": {
+    "@sortie/client": "workspace:*",
+    "@sortie/core": "workspace:*",
+    "@sortie/coordinator": "workspace:*",
+    "@vercel/board": "0.64.0",
+    "effect": "^4.1.4",
+    "pg": "^8.16.3",
+    "chat": "^4.41.1",
+    "@chat-adapter/slack": "^4.41.1",
+    "@chat-adapter/linear": "^4.41.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.5"
+  }
+}

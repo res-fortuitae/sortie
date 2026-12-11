@@ -263,8 +263,29 @@ Repository privacy remains unchanged.
 
 ## 9. Agents and environments
 
-**Agent:** copy `agents/reviewer/` to `agents/<name>/`, edit `agent.ts` and `instructions.md`, and list it in
-`agents/index.ts`. Rules (checked by `bun test` and at start-up, `agents/src/Compile.ts`):
+**Agent:** scaffold and register a named agent from a role template:
+
+```sh
+bun run agent:add debugger
+bun run agent:add architect --template planner --model opus --effort high
+bun run agent:add security-reviewer --template reviewer --model sonnet
+bun run agent:add --help
+```
+
+The default template is `coder`. The command copies the template's complete folder, changes the name and any
+specified model/effort/description, then adds the import and registration to `agents/index.ts`. It refuses
+invalid names and existing agents. Main-model overrides preserve any subagent's own model.
+
+Edit `agents/<name>/instructions.md` for its purpose and `agent.ts` for its configuration. Templates inherit
+repository access, MCP permissions, tools and handoffs: `coder` can edit/push, `planner` plans and can write
+through MCP, and `reviewer` has read-only MCP grants. Keep those permissions appropriate to the new role.
+The new agent can hand off to its template's targets; edit other agents' `handoffs` if they should hand off
+to this new name. The default agent stays unchanged.
+
+Run `bun run typecheck` and `bun test agents/test`, then deploy with your usual Alchemy command. Once deployed,
+use `/agent debugger <task>` in Slack or `@Sortie debugger <task>` in Linear. Scaffolding itself does not deploy.
+
+Rules (checked by `bun test` and at start-up, `agents/src/Compile.ts`):
 
 - `name` matches `^[a-z][a-z0-9-]{1,31}$`; `environment` is the id of a registered one.
 - `tools.builtin` is what exists, `tools.allow` what may run unprompted. Everything else is denied.
