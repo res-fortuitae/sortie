@@ -14,7 +14,7 @@ export default defineAgent({
   allowAgentSource: true,
   auth: "boat",
   model: "opus",
-  effort: "high",
+  effort: "medium",
   instructions,
   skills: veraSkills,
   tools: {

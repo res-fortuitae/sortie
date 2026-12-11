@@ -15,7 +15,7 @@ export default defineAgent({
   allowAgentSource: true,
   auth: "boat",
   model: "opus",
-  effort: "low",
+  effort: "medium",
   instructions,
   skills: jeffSkills,
   tools: {
