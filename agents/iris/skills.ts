@@ -1,6 +1,5 @@
 /// <reference path="../raw.d.ts" />
 /** Static imports include each selected skill and all of its text assets. */
-import verifyCandidate from "./skills/verify-candidate/SKILL.md?raw";
 import type { SkillFiles } from "../src/Define.ts";
 import file0 from "./skills/bug-report-forensics/EXAMPLES.md?raw";
 import file1 from "./skills/bug-report-forensics/LICENSE?raw";
@@ -93,8 +92,5 @@ export const irisSkills: Readonly<Record<string, SkillFiles>> = {
     "agents/openai.yaml": file34,
     "references/false-results.md": file35,
     "references/safe-controls.md": file36,
-  },
-  "verify-candidate": {
-    "SKILL.md": verifyCandidate,
   },
 };

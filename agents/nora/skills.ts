@@ -1,6 +1,5 @@
 /// <reference path="../raw.d.ts" />
 /** Static text imports preserve the complete upstream skill tree in the Worker bundle. */
-import verifyCandidate from "./skills/verify-candidate/SKILL.md?raw";
 import type { SkillFiles } from "../src/Define.ts";
 import file0 from "./skills/axiom-alerting/.meta/.gitkeep?raw";
 import file1 from "./skills/axiom-alerting/LICENSE?raw";
@@ -363,8 +362,5 @@ export const noraSkills: Readonly<Record<string, SkillFiles>> = {
   },
   "verify": {
     "SKILL.md": file167,
-  },
-  "verify-candidate": {
-    "SKILL.md": verifyCandidate,
   },
 };

@@ -1,6 +1,5 @@
 /// <reference path="../raw.d.ts" />
 /** Static imports keep all skill files available in the Worker and runner sandbox. */
-import verifyCandidate from "./skills/verify-candidate/SKILL.md?raw";
 import type { SkillFiles } from "../src/Define.ts";
 import file0 from "./skills/animate/LICENSE?raw";
 import file1 from "./skills/animate/RECIPES.md?raw";
@@ -157,8 +156,5 @@ export const felixSkills: Readonly<Record<string, SkillFiles>> = {
   "write-swift": {
     "LICENSE": file53,
     "SKILL.md": file54,
-  },
-  "verify-candidate": {
-    "SKILL.md": verifyCandidate,
   },
 };
