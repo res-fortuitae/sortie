@@ -127,13 +127,27 @@ const decodeOk = async (payload: unknown, handler?: Handler): Promise<ReadonlyAr
   return (await runOk((l) => l.decode(request), handler)).value;
 };
 
-/** Answers `ISSUE_LABELS_QUERY` with `names`. */
+/** Answers `ISSUE_LABELS_QUERY` with `names`, the project's labels and the issue's description and creator. */
 const labelsHandler =
-  (names: ReadonlyArray<string>): Handler =>
+  (
+    names: ReadonlyArray<string>,
+    projectNames?: ReadonlyArray<string>,
+    issue: { readonly description?: string; readonly creatorId?: string } = {},
+  ): Handler =>
   (req) => {
     const { query } = JSON.parse(req.body) as { query: string };
     if (query.includes("IssueLabels")) {
-      return json({ data: { issue: { labels: { nodes: names.map((name) => ({ name })) } } } });
+      const nodes = (list: ReadonlyArray<string>) => ({ nodes: list.map((name) => ({ name })) });
+      return json({
+        data: {
+          issue: {
+            description: issue.description ?? null,
+            creator: issue.creatorId === undefined ? null : { id: issue.creatorId },
+            labels: nodes(names),
+            project: projectNames === undefined ? null : { labels: nodes(projectNames) },
+          },
+        },
+      });
     }
     return ok(req);
   };
@@ -204,7 +218,7 @@ describe("webhook decoding", () => {
         identifier: "ENG-42",
       },
       hints: {},
-      meta: { issueId: "issue-1" },
+      meta: { issueId: "issue-1", delegated: "true" },
       at: AT,
     });
   });
@@ -593,10 +607,15 @@ describe("choosing the agent", () => {
   const mention = (body: string, userId = "user-1") =>
     createdEvent({ agentSession: { ...createdEvent().agentSession, comment: { id: "c-1", body, userId } } });
 
-  const start = async (payload: unknown, labels: ReadonlyArray<string> = []) => {
+  const start = async (
+    payload: unknown,
+    labels: ReadonlyArray<string> = [],
+    projectLabels?: ReadonlyArray<string>,
+    issue?: { readonly description?: string; readonly creatorId?: string },
+  ) => {
     const [decoded] = await decodeOk(payload);
     if (decoded?._tag !== "SessionStarted") throw new Error("expected SessionStarted");
-    return (await runOk((l) => l.enrich!(decoded), labelsHandler(labels))).value;
+    return (await runOk((l) => l.enrich!(decoded), labelsHandler(labels, projectLabels, issue))).value;
   };
 
   test("the first word after the mention, whatever the mention looks like", () => {
@@ -661,6 +680,72 @@ describe("choosing the agent", () => {
   test("several repo labels are no repository", async () => {
     const event = await start(createdEvent(), ["repo:acme/web", "repo:acme/api"]);
     expect(event.hints.repository).toBe("(the issue has several repo labels: acme/web, acme/api)");
+  });
+
+  test("a repo: label on the issue's project picks the repository", async () => {
+    const event = await start(mention("@Sortie milo read the frontend"), ["bug"], ["frontend", "repo:res-fortuitae/paper-reader"]);
+    expect(event.hints).toEqual({ agent: "milo", repository: "res-fortuitae/paper-reader" });
+  });
+
+  test("the issue's repo: label outranks its project's", async () => {
+    const event = await start(createdEvent(), ["repo:acme/web"], ["repo:acme/api"]);
+    expect(event.hints.repository).toBe("acme/web");
+  });
+
+  test("the prompt's repo: outranks a project label", async () => {
+    const event = await start(mention("@Sortie coder repo:acme/api fix it"), [], ["repo:acme/web"]);
+    expect(event.hints.repository).toBe("acme/api");
+  });
+
+  test("several repo labels on the project are no repository", async () => {
+    const event = await start(createdEvent(), [], ["repo:acme/web", "repo:acme/api"]);
+    expect(event.hints.repository).toBe("(the project has several repo labels: acme/web, acme/api)");
+  });
+
+  test("agent: anywhere in the comment names the agent; the first word stays in the instruction", async () => {
+    const event = await start(mention("@Sortie please review the header agent:milo"));
+    expect(event.hints.agent).toBe("milo");
+    expect(event.task.body).toBe("please review the header agent:milo");
+  });
+
+  test("an explicit agent: outranks an agent label", async () => {
+    const event = await start(mention("@Sortie agent:Milo fix it"), ["agent:coder"]);
+    expect(event.hints.agent).toBe("milo");
+  });
+
+  test("repo: anywhere in the comment picks the repository", async () => {
+    const event = await start(mention("@Sortie agent:milo check res-fortuitae/paper-reader. repo:res-fortuitae/paper-reader."));
+    expect(event.hints).toEqual({ agent: "milo", repository: "res-fortuitae/paper-reader" });
+  });
+
+  test("several agent: in one request are nobody's", async () => {
+    const event = await start(mention("@Sortie agent:milo or agent:felix"));
+    expect(event.hints.agent).toBe("(the request names several agents: milo, felix)");
+  });
+
+  test("a delegated issue its requester wrote: its description's agent: and repo: count", async () => {
+    const description = "agent:milo repo:res-fortuitae/paper-reader read all of the frontend code";
+    const event = await start(createdEvent(), ["agent:coder"], [], { description, creatorId: "user-1" });
+    expect(event.hints).toEqual({ agent: "milo", repository: "res-fortuitae/paper-reader" });
+  });
+
+  test("someone else's description names nothing", async () => {
+    const event = await start(createdEvent(), [], [], { description: "agent:milo repo:acme/web", creatorId: "user-9" });
+    expect(event.hints).toEqual({});
+  });
+
+  test("a description is not read when the comment is the instruction", async () => {
+    const event = await start(mention("@Sortie coder fix it"), [], [], { description: "agent:milo", creatorId: "user-1" });
+    expect(event.hints.agent).toBe("coder");
+  });
+
+  test("the project's agent: label names the agent when nothing closer does", async () => {
+    expect((await start(createdEvent(), [], ["agent:milo"])).hints.agent).toBe("milo");
+    expect((await start(mention("@Sortie coder fix it"), [], ["agent:milo"])).hints.agent).toBe("coder");
+    expect((await start(createdEvent(), ["agent:felix"], ["agent:milo"])).hints.agent).toBe("felix");
+    expect((await start(createdEvent(), [], ["agent:milo", "agent:felix"])).hints.agent).toBe(
+      "(the project has several agent labels: milo, felix)",
+    );
   });
 
   test("a delegation without labels leaves the choice to the default", async () => {

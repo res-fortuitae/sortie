@@ -21,7 +21,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type { LinearSettings } from "./Config.ts";
 import { decodeData, fail, makeApi } from "./Api.ts";
-import { decodeWebhook, labelAgents, labelRepositories, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
+import { chosen, decodeWebhook, labelAgents, labelRepositories, markedRepository, parseMarkers, severalAgents, SOURCE, UNKNOWN_USER } from "./Webhook.ts";
 
 export class LinearIntegration extends Context.Service<LinearIntegration, Integration>()("LinearIntegration") {}
 
@@ -44,14 +44,14 @@ const VIEWER_QUERY = `query { viewer { id } organization { id name } }`;
  * up in `enrich` (queue consumer, best effort — never on the webhook deadline).
  */
 export const ISSUE_LABELS_QUERY = `query IssueLabels($id: String!) {
-  issue(id: $id) { labels { nodes { name } } }
+  issue(id: $id) { description creator { id } labels { nodes { name } } project { labels { nodes { name } } } }
 }`;
 const ISSUE_LABELS_TIMEOUT = "15 seconds";
 /** Linear wants its answer in 5 seconds. */
 export const REFUSAL_TIMEOUT = "2 seconds";
 /** How a comment or an issue names its agent. */
 export const USAGE =
-  "Mention me as `@App <agent> <what to do>`, with the agent's name as the first word, or put a single `agent:<name>` label on the issue.";
+  "Mention me as `@App <agent> <what to do>`, with the agent's name as the first word, write `agent:<name>` anywhere in your request (or in the description of an issue you wrote and delegate to me), or put a single `agent:<name>` label on the issue or its project.";
 export const REFUSAL_TEXT = "You are not allowed to start Sortie. Only its owner is.";
 
 /**
@@ -197,12 +197,56 @@ const MutationResult = (field: string) =>
     [field]: Schema.NullOr(Schema.Struct({ success: Schema.Boolean })),
   });
 
+const LabelNames = Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) });
+
 const IssueLabelsResult = Schema.Struct({
-  issue: Schema.Struct({ labels: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ name: Schema.String })) }) }),
+  issue: Schema.Struct({
+    description: Schema.optional(Schema.NullOr(Schema.String)),
+    creator: Schema.optional(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
+    labels: LabelNames,
+    project: Schema.optional(Schema.NullOr(Schema.Struct({ labels: LabelNames }))),
+  }),
 });
 
-/** A label outranks the first word, which is then part of the text again. */
+/**
+ * A delegation's instruction is the issue: when the person delegating wrote it, its `agent:` and `repo:` count as
+ * theirs. Someone else's description stays data.
+ */
+const withDescriptionMarkers = (
+  event: SessionStarted,
+  description: string | null | undefined,
+  creatorId: string | undefined,
+): SessionStarted => {
+  if (event.meta["delegated"] !== "true" || !description || creatorId === undefined || creatorId !== event.requester.id) {
+    return event;
+  }
+  const markers = parseMarkers(description);
+  const agent = chosen(markers.agents, severalAgents);
+  const repository = event.hints.repository ?? markedRepository(markers);
+  return {
+    ...event,
+    hints: {
+      ...event.hints,
+      ...(agent === undefined ? {} : { agent }),
+      ...(repository === undefined ? {} : { repository }),
+    },
+    meta: agent === undefined ? event.meta : { ...event.meta, explicitAgent: "true" },
+  };
+};
+
+/** The project's `agent:` label names the agent when nothing closer does. */
+const withProjectAgent = (event: SessionStarted, projectLabels: ReadonlyArray<string>): SessionStarted => {
+  if (event.hints.agent !== undefined) return event;
+  const agents = labelAgents(projectLabels);
+  const [agent] = agents;
+  if (agent === undefined) return event;
+  const named = agents.length > 1 ? `(the project has several agent labels: ${agents.join(", ")})` : agent;
+  return { ...event, hints: { ...event.hints, agent: named } };
+};
+
+/** A label outranks the first word, which is then part of the text again; an explicit `agent:` outranks a label. */
 const withLabelAgent = (event: SessionStarted, labels: ReadonlyArray<string>): SessionStarted => {
+  if (event.meta["explicitAgent"] === "true") return event;
   const agents = labelAgents(labels);
   const [agent] = agents;
   if (agent === undefined) return event;
@@ -217,13 +261,21 @@ const withLabelAgent = (event: SessionStarted, labels: ReadonlyArray<string>): S
   return { ...event, task: { ...event.task, body }, hints: { ...event.hints, agent } };
 };
 
-/** A `repo:` label applies unless the prompt names the repository; several of them refuse the session. */
-const withLabelRepository = (event: SessionStarted, labels: ReadonlyArray<string>): SessionStarted => {
+/**
+ * A `repo:` label applies unless the prompt names the repository: the issue's first, then its
+ * project's. Several of them at the level that decides refuse the session.
+ */
+const withLabelRepository = (
+  event: SessionStarted,
+  labels: ReadonlyArray<string>,
+  projectLabels: ReadonlyArray<string>,
+): SessionStarted => {
   if (event.hints.repository !== undefined) return event;
-  const repositories = labelRepositories(labels);
+  const own = labelRepositories(labels);
+  const [where, repositories] = own.length > 0 ? ["issue", own] as const : ["project", labelRepositories(projectLabels)] as const;
   const [repository] = repositories;
   if (repository === undefined) return event;
-  const chosen = repositories.length > 1 ? `(the issue has several repo labels: ${repositories.join(", ")})` : repository;
+  const chosen = repositories.length > 1 ? `(the ${where} has several repo labels: ${repositories.join(", ")})` : repository;
   return { ...event, hints: { ...event.hints, repository: chosen } };
 };
 
@@ -358,7 +410,7 @@ export const layerLinear = (
         });
 
       /**
-       * Pick the agent (and repository) from the issue's labels. Without them a labelled issue
+       * Pick the agent (and repository) from the issue's labels; the repository also from its project's. Without them a labelled issue
        * would run the default agent, so unreadable labels refuse the session
        * unless the prompt itself names the agent.
        */
@@ -370,7 +422,9 @@ export const layerLinear = (
           const data = yield* api.graphql(token, ISSUE_LABELS_QUERY, { id: issueId });
           const { issue } = yield* decodeData("issue labels", IssueLabelsResult)(data);
           const labels = issue.labels.nodes.map((l) => l.name);
-          return withLabelRepository(withLabelAgent(event, labels), labels);
+          const projectLabels = issue.project?.labels.nodes.map((l) => l.name) ?? [];
+          const described = withDescriptionMarkers(event, issue.description, issue.creator?.id);
+          return withLabelRepository(withProjectAgent(withLabelAgent(described, labels), projectLabels), labels, projectLabels);
         }).pipe(
           Effect.retry({ schedule: Schedule.exponential("500 millis"), times: 2, while: (error) => error.retryable !== false }),
           Effect.timeout(ISSUE_LABELS_TIMEOUT),

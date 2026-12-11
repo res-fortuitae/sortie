@@ -92,7 +92,13 @@ const rootValue = {
   agentSessionUpdate: () => ({ success: true, lastSyncId: 1, agentSession: { id: "sess-1" } }),
   viewer: () => ({ id: "app-user-1" }),
   organization: () => ({ id: "org-1", name: "Acme" }),
-  issue: () => ({ id: "issue-1", labels: { nodes: [{ name: "env:web" }, { name: "bug" }] } }),
+  issue: () => ({
+    id: "issue-1",
+    description: "agent:milo please",
+    creator: { id: "user-1" },
+    labels: { nodes: [{ name: "env:web" }, { name: "bug" }] },
+    project: { labels: { nodes: [{ name: "repo:acme/web" }] } },
+  }),
 };
 
 interface Sent {
@@ -225,7 +231,8 @@ describe("variables and responses", () => {
     // Responses shaped by the schema decode in our code.
     expect(installed).toMatchObject({ tenantId: "org-1", tenantName: "Acme" });
     expect(events).toHaveLength(1);
-    expect((events[0] as Extract<InboundEvent, { _tag: "SessionStarted" }>).hints).toEqual({});
+    // The requester's own description and the project's `repo:` label reached the session through the schema-shaped answer.
+    expect((events[0] as Extract<InboundEvent, { _tag: "SessionStarted" }>).hints).toEqual({ agent: "milo", repository: "acme/web" });
   });
 
   test("agentActivityCreate content and signal payloads match the schema's types and rules", async () => {

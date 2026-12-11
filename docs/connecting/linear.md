@@ -28,15 +28,28 @@
 
 | Do | Agent |
 |---|---|
-| Delegate an issue to the app | the issue's `agent:<name>` label, else the default |
+| Delegate an issue you wrote with `agent:milo` in its description | `milo` |
+| Delegate any other issue | the issue's `agent:<name>` label, else its project's, else the default |
 | `@App reviewer look at the last change` | `reviewer` (a label on the issue outranks it) |
+| `@App look at this, agent:milo` | `milo`; an explicit `agent:` outranks every label |
 | `@App coder repo:owner/name fix it` | `coder`, in that repository |
 | Reply in the agent session | follow-up |
 | Stop in the session | stops |
 
-The first word after the mention is the agent: `@App fix this` asks for `fix`. Two `agent:` labels, or labels
-that cannot be read, refuse the run. The repository is `repo:owner/name` after the agent, else the issue's
-`repo:owner/name` label, otherwise Sortie asks which repository to use and waits for your reply; two `repo:` labels refuse the run. The agent's `repositories`
-must cover it. Progress, a three-step plan and the pull request link appear on the agent session.
+Which agent, first match wins:
+
+1. `agent:<name>` anywhere in your request: the comment that mentions the app, or, when you delegate an issue
+   you wrote yourself, its description. Someone else's description is only context and names nothing.
+2. The issue's `agent:<name>` label.
+3. The first word after the mention: `@App fix this` asks for `fix`.
+4. The project's `agent:<name>` label.
+5. The default agent.
+
+Which repository, first match wins: `repo:owner/name` in your request (right after the agent or anywhere in it,
+or in the description of an issue you wrote and delegate), the issue's `repo:owner/name` label, the project's
+`repo:owner/name` label. Otherwise Sortie asks which repository to use and waits for your reply. Naming two
+agents or two repositories at the deciding level, or labels that cannot be read, refuses the run. The agent's
+`repositories` must cover the repository. Progress, a three-step plan and the pull request link appear on the
+agent session.
 
 When asked for a repository, reply with `owner/repository` or `repo:owner/repository` in the agent conversation. Sortie retains the original task for 24 hours and starts no sandbox until you choose. Reply `stop` to cancel. Only the original requester may select the repository.

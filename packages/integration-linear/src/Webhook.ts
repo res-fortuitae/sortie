@@ -154,6 +154,35 @@ export const parseDirective = (comment: string): Option.Option<Directive> => {
   });
 };
 
+/** `agent:<name>` or `repo:owner/name` as a word of their own, anywhere in the text. */
+const AGENT_MARKER = /(?:^|\s)agent:([a-z][a-z0-9-]*)(?=$|[\s.,;:!?)])/gi;
+const REPOSITORY_MARKER = /(?:^|\s)repo:([\w-][\w.-]*\/[\w.-]*[\w-])(?=$|[\s.,;:!?)])/gi;
+
+export interface Markers {
+  /** Distinct agents named, lower case. */
+  readonly agents: ReadonlyArray<string>;
+  /** Distinct repositories named, as written. */
+  readonly repositories: ReadonlyArray<string>;
+}
+
+/** What a request names explicitly with `agent:` and `repo:`, wherever in it. */
+export const parseMarkers = (text: string): Markers => ({
+  agents: [...new Set([...text.matchAll(AGENT_MARKER)].map((match) => match[1]!.toLowerCase()))],
+  repositories: [...new Set([...text.matchAll(REPOSITORY_MARKER)].map((match) => match[1]!.replace(/\.git$/i, "")))],
+});
+
+/** Several agents named in the request: nobody's, so the session is refused with the names. */
+export const severalAgents = (agents: ReadonlyArray<string>) => `(the request names several agents: ${agents.join(", ")})`;
+const severalRepositories = (repositories: ReadonlyArray<string>) =>
+  `(the request names several repositories: ${repositories.join(", ")})`;
+
+/** One named thing, a refusal naming several, or nothing. */
+export const chosen = (names: ReadonlyArray<string>, several: (names: ReadonlyArray<string>) => string): string | undefined =>
+  names.length === 0 ? undefined : names.length === 1 ? names[0] : several(names);
+
+/** The repository a request's `repo:` markers name, if any. */
+export const markedRepository = (markers: Markers): string | undefined => chosen(markers.repositories, severalRepositories);
+
 const LABEL = /^agent:\s*(\S+)$/i;
 
 /** The agents the issue's `agent:<name>` labels name. */
@@ -194,9 +223,17 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
   // Only what the person who started the session wrote is an instruction.
   const own = session.creator && comment?.userId === session.creator.id ? (comment.body ?? "").trim() : "";
   const directive = parseDirective(own);
-  const agent = Option.flatMap(directive, (value) => value.agent);
-  const repository = Option.flatMap(directive, (value) => value.repository);
-  const asked = Option.match(directive, { onNone: () => own, onSome: (value) => value.rest });
+  // An explicit `agent:` anywhere outranks the first word, which then stays part of the instruction.
+  const markers = parseMarkers(own);
+  const marked = chosen(markers.agents, severalAgents);
+  const agent = marked === undefined ? Option.flatMap(directive, (value) => value.agent) : Option.some(marked);
+  const repository = Option.orElse(Option.flatMap(directive, (value) => value.repository), () =>
+    Option.fromNullishOr(markedRepository(markers)),
+  );
+  const asked = Option.match(directive, {
+    onNone: () => own,
+    onSome: (value) => (marked === undefined ? value.rest : [value.word, value.rest].filter((part) => part !== "").join(" ")),
+  });
   // Anyone who can file an issue writes its title: data, like its description.
   const title = oneLine(issue?.title ?? "");
   const described = event.promptContext ?? issue?.description ?? "";
@@ -220,8 +257,12 @@ const started = (event: AgentSessionEvent, ref: SessionRef): SessionStarted => {
     meta: {
       ...(issueId ? { issueId } : {}),
       // What `enrich` needs if a label names the agent instead.
-      ...(Option.isSome(directive) && directive.value.word !== "" ? { word: directive.value.word } : {}),
-      ...(Option.isSome(agent) && asked === "" ? { wordOnly: "true" } : {}),
+      ...(Option.isSome(directive) && directive.value.word !== "" && marked === undefined ? { word: directive.value.word } : {}),
+      ...(Option.isSome(agent) && asked === "" && marked === undefined ? { wordOnly: "true" } : {}),
+      // Named with `agent:`: no label overrides it.
+      ...(marked === undefined ? {} : { explicitAgent: "true" }),
+      // No instruction of its own: the issue's description may name the agent, if its requester wrote it.
+      ...(own === "" ? { delegated: "true" } : {}),
     },
     at: askedAt(event),
   };

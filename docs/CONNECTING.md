@@ -6,7 +6,7 @@ Do sections 0 to 2 first, then any of the triggers. Production setup progress an
 | | Trigger | Guide |
 |---|---|---|
 | GitHub | `/sortie <agent> …`, label `agent:<name>` | [connecting/github.md](connecting/github.md) (the App itself is always required) |
-| Linear | delegate, mention, label `agent:<name>` | [connecting/linear.md](connecting/linear.md) |
+| Linear | delegate, mention, `agent:<name>` in the request, label `agent:<name>` on the issue or project | [connecting/linear.md](connecting/linear.md) |
 | Slack | `@sortie <agent> …`, DM, `/agent` | [connecting/slack.md](connecting/slack.md) |
 | HTTP API | signed `/v1` requests | [connecting/http-api.md](connecting/http-api.md) |
 | Vercel Board | a task on a Board, through its own listener | [connecting/board.md](connecting/board.md) |
@@ -62,7 +62,7 @@ An agent works in one repository per session:
 |---|---|
 | GitHub | the repository of the issue or pull request |
 | Slack | `@sortie coder repo:owner/name …`, else the environment's |
-| Linear | `@App coder repo:owner/name …`, else the issue's `repo:owner/name` label, else the environment's |
+| Linear | `repo:owner/name` in the request (or the description of an issue you wrote), else the issue's `repo:owner/name` label, else the project's, else Sortie asks |
 | HTTP API and Board | the `repository` field, else the environment's |
 
 The environment's repository is baked into its snapshot and starts fastest. Any other is cloned at start, so
