@@ -1,5 +1,4 @@
 /// <reference path="../raw.d.ts" />
-import { githubReadTools } from "../mcp.ts";
 import { CodeResult } from "../results.ts";
 import { defineAgent } from "../src/Define.ts";
 import explorer from "./subagents/explorer.md?raw";
@@ -19,8 +18,8 @@ export default defineAgent({
   instructions,
   skills: jeffSkills,
   tools: {
-    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Edit", "Write", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Bash"],
+    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
+    allow: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
   },
   subagents: {
     explorer: {
@@ -32,11 +31,7 @@ export default defineAgent({
   },
   permissionMode: "acceptEdits",
   git: { push: true, openPullRequest: true },
-  mcp: {
-    board: { allow: ["task_get", "task_note"] },
-    linear: { allow: ["get_issue", "list_issues", "list_comments", "list_teams", "get_team", "list_projects", "get_project", "list_documents", "get_document", "list_issue_statuses", "list_issue_labels", "get_user", "list_users", "list_cycles"] },
-    github: { allow: githubReadTools },
-  },
+  mcp: { board: {}, linear: {}, github: {} },
   handoffs: [],
   result: CodeResult,
 });

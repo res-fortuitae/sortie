@@ -13,8 +13,8 @@ export type Phase = "brief" | "research" | "synthesis" | "implementation" | "fro
 
 /**
  * One allowlisted agent and the deployed Sortie definition that runs each step kind it may perform. A kind that is
- * absent is a capability the agent does not have. Read-only kinds must name read-only definitions (`*-review`,
- * `*-research`, the lead); that mapping is the deployment's, never the plan's.
+ * absent is a capability the agent does not have. Review and verify steps run on the specialist's own
+ * definition; that mapping is the deployment's, never the plan's.
  */
 export interface RosterEntry {
   readonly definitions: Partial<Readonly<Record<StepKind, string>>>;
@@ -383,11 +383,11 @@ export const makePolicy = (input: {
     alex: entry({ plan: "alex", answer: "alex" }),
     coder: entry({ write: "coder" }),
     planner: entry({ read: input.researchPlannerAgent }),
-    hugo: entry({ read: input.researchHugoAgent, verify: "hugo-review", write: optional("hugo") }),
-    felix: entry({ review: "felix-review", write: optional("felix") }),
-    milo: entry({ review: "milo-review", write: optional("milo") }),
-    iris: entry({ verify: "iris-review", write: optional("iris") }),
-    nora: entry({ verify: "nora-review", write: optional("nora") }),
+    hugo: entry({ read: input.researchHugoAgent, verify: "hugo", write: optional("hugo") }),
+    felix: entry({ review: "felix", write: optional("felix") }),
+    milo: entry({ review: "milo", write: optional("milo") }),
+    iris: entry({ verify: "iris", write: optional("iris") }),
+    nora: entry({ verify: "nora", write: optional("nora") }),
     reviewer: entry({ review: optional("reviewer") }),
     vera: entry({ write: optional("vera") }),
     clara: entry({ write: optional("clara") }),

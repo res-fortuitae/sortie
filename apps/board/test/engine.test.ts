@@ -14,8 +14,8 @@ const BRANCH = "board/feedback-form";
 /** What each deployed agent would return for its stage. */
 const answer = (agent: string, stage: string, sha = SHA) => {
   if (agent === "alex") return handoff({ agent, structured: { status: "proposed", summary: `${stage} brief`, specRevision: stage === "brief" ? "2" : "3", repository: null, openQuestions: [] } });
-  if (agent === "planner-research") return handoff({ agent, structured: { summary: "feasible", steps: [{ title: "build" }], openQuestions: [] } });
-  if (agent === "hugo-research") return handoff({ agent, structured: { status: "done", summary: "no data access", testsRun: [], followUps: [] } });
+  if (agent === "planner") return handoff({ agent, structured: { summary: "feasible", steps: [{ title: "build" }], openQuestions: [] } });
+  if (agent === "hugo") return handoff({ agent, structured: { status: "done", summary: "no data access", testsRun: [], followUps: [] } });
   if (agent === "coder") return handoff({ agent, headSha: sha, pushed: true, branch: BRANCH, pullRequest: PR, structured: { status: "done", summary: "built", testsRun: ["bun test"], followUps: [] } });
   return handoff({ agent, headSha: sha, structured: { verdict: "approve", headSha: sha, summary: "ok", evidence: [`${agent} checked ${sha}`] } });
 };
@@ -62,12 +62,12 @@ suite("Board bridge engine against a disposable Postgres", () => {
     expect(result).toContain("Not merged or deployed");
 
     const agents = [...h.sortie.sessions.values()].map((session) => session.payload.agent);
-    expect(agents).toEqual(expect.arrayContaining(["alex", "planner-research", "hugo-research", "coder", "felix-review", "milo-review", "iris-review", "nora-review", "hugo-review"]));
+    expect(agents).toEqual(expect.arrayContaining(["alex", "planner", "hugo", "coder", "felix", "milo", "iris", "nora", "hugo"]));
     expect(agents).not.toContain("planner");
     expect(agents).not.toContain("hugo");
     expect(agents).not.toContain("felix");
     // Reviewers check out the implementation's branch and are told to attest the SHA they really inspected.
-    const felix = h.sortie.byAgent("felix-review")[0]!;
+    const felix = h.sortie.byAgent("felix")[0]!;
     expect(felix.payload.baseBranch).toBe(BRANCH);
     expect(felix.payload.prompt).toContain(`Expected head SHA: ${SHA}`);
     expect(felix.payload.prompt).toContain("git rev-parse HEAD");
@@ -116,7 +116,7 @@ suite("Board bridge engine against a disposable Postgres", () => {
       const created = await newTask("Is the outbox FIFO?");
       await drive(h, { answer: alexAnswers("synthesis", answered("The outbox is FIFO per feature.")) });
       expect((await stateOf(h, created.task.id))!.status).toBe("answered");
-      expect(agentsOf(h, created.task.id)).toEqual(["alex", "alex", "hugo-research", "planner-research"]);
+      expect(agentsOf(h, created.task.id)).toEqual(["alex", "alex", "hugo", "planner"]);
       expect(await taskState(h, created.task.id)).toBe("completed");
       expect((await h.team.thread(created.task.id, { limit: 50 })).replies.some((reply) => reply.text.includes("FIFO per feature"))).toBe(true);
     });
@@ -162,15 +162,15 @@ suite("Board bridge engine against a disposable Postgres", () => {
   test("fails closed until every workflow agent is deployed", async () => {
     const closed = await makeHarness();
     try {
-      closed.sortie.state.agents = closed.sortie.state.agents.filter((name) => name !== "planner-research");
+      closed.sortie.state.agents = closed.sortie.state.agents.filter((name) => name !== "planner");
       const created = await closed.team.tasks.create("features", { text: "Add search" });
       await closed.pass(2);
       expect(closed.engine.ready()).toBe(false);
-      expect(closed.engine.missingAgents()).toEqual(["planner-research"]);
+      expect(closed.engine.missingAgents()).toEqual(["planner"]);
       expect(closed.sortie.sessions.size).toBe(0);
       expect(await stateOf(closed, created.task.id)).toBeNull();
       expect(await taskState(closed, created.task.id)).toBe("ready");
-      closed.sortie.state.agents.push("planner-research");
+      closed.sortie.state.agents.push("planner");
       await closed.run(closed.engine.checkAgents);
       await closed.pass(2);
       expect(closed.engine.ready()).toBe(true);
@@ -288,7 +288,7 @@ suite("Board bridge engine against a disposable Postgres", () => {
       const created = await repairing.team.tasks.create("features", { text: "Add notifications" });
       let rejected = false;
       const respond: typeof answer = (agent, stage, sha) => {
-        if (agent === "felix-review" && !rejected) {
+        if (agent === "felix" && !rejected) {
           rejected = true;
           return handoff({ agent, headSha: SHA, structured: { verdict: "changes_requested", headSha: SHA, summary: "Contrast is too low", evidence: ["checked"] } });
         }
@@ -316,7 +316,7 @@ suite("Board bridge engine against a disposable Postgres", () => {
       expect(final.status).toBe("reviewed_pr");
       expect(final.candidate?.headSha).toBe(NEW_SHA);
       expect(repairing.sortie.byAgent("coder")).toHaveLength(1);
-      expect(repairing.sortie.byAgent("felix-review").at(-1)!.payload.prompt).toContain(`Expected head SHA: ${NEW_SHA}`);
+      expect(repairing.sortie.byAgent("felix").at(-1)!.payload.prompt).toContain(`Expected head SHA: ${NEW_SHA}`);
     } finally { await repairing.close(); }
   });
 
@@ -399,7 +399,7 @@ suite("GitHub verification of the candidate", () => {
   };
   const inFrontendReview = (h: Harness, taskId: string) => async () => {
     const state = await stateOf(h, taskId);
-    return state?.stage === "frontend_review" && state.active.length > 0 && h.sortie.byAgent("felix-review").length > 0;
+    return state?.stage === "frontend_review" && state.active.length > 0 && h.sortie.byAgent("felix").length > 0;
   };
 
   test("without GitHub credentials an approval is a visible block, never a reviewed PR", () => withHarness(async (h) => {
@@ -442,7 +442,7 @@ suite("GitHub verification of the candidate", () => {
     expect(after.status).toBe("active");
     expect((await h.run(h.links.candidate(after.id, NEW_HEAD)))?.branch).toBe(BRANCH);
     expect(await repliesOf(h, created.task.id)).toContain("PR head changed");
-    const latest = h.sortie.byAgent("felix-review").at(-1)!;
+    const latest = h.sortie.byAgent("felix").at(-1)!;
     expect(latest.payload.prompt).toContain(`Expected head SHA: ${NEW_HEAD}`);
     expect(latest.payload.baseBranch).toBe(BRANCH);
     await drive(h, { sha: NEW_HEAD });
@@ -466,7 +466,7 @@ suite("GitHub verification of the candidate", () => {
     expect(moved.status).toBe("active");
     expect(moved.candidate?.headSha).toBe(NEW_HEAD);
     expect(moved.stage).toBe("frontend_review");
-    expect(h.sortie.byAgent("felix-review")).toHaveLength(2);
+    expect(h.sortie.byAgent("felix")).toHaveLength(2);
     await drive(h, { sha: NEW_HEAD });
     expect((await featureOf(h, created.task.id)).status).toBe("reviewed_pr");
   }));
@@ -478,7 +478,7 @@ suite("GitHub verification of the candidate", () => {
     h.sortie.finish(coder.id, answer("coder", "implementation", SHA));
     await h.pass(2);
     // Repair round: reviewer asks for changes; the coder pushes a new head before its turn ends.
-    h.sortie.finish(h.sortie.byAgent("felix-review")[0]!.id, handoff({ agent: "felix-review", headSha: SHA, structured: { verdict: "changes_requested", headSha: SHA, summary: "Fix contrast", evidence: ["checked"] } }));
+    h.sortie.finish(h.sortie.byAgent("felix")[0]!.id, handoff({ agent: "felix", headSha: SHA, structured: { verdict: "changes_requested", headSha: SHA, summary: "Fix contrast", evidence: ["checked"] } }));
     await h.pass(2);
     expect((await featureOf(h, created.task.id)).stage).toBe("implementation");
     h.github.set(PR.url, { headSha: NEW_HEAD });
@@ -494,7 +494,7 @@ suite("GitHub verification of the candidate", () => {
     const state = await featureOf(h, created.task.id);
     expect(state.status).toBe("reviewed_pr");
     expect(Object.keys(state.plan.steps).some((id) => id.startsWith("gate-"))).toBe(false);
-    for (const agent of ["felix-review", "milo-review", "iris-review", "nora-review", "hugo-review"]) expect(h.sortie.byAgent(agent)).toHaveLength(0);
+    for (const agent of ["felix", "milo", "iris", "nora", "hugo"]) expect(h.sortie.byAgent(agent)).toHaveLength(0);
   }, { config: { fixedReviewGates: false } }));
 
   test("an approval completes without Board reading CI", () => withHarness(async (h) => {

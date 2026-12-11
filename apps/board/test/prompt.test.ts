@@ -2,7 +2,7 @@ import type { Dispatch } from "@sortie/coordinator";
 import { describe, expect, test } from "bun:test";
 import { dispatchPrompt, repairPrompt, requiredAgents, sortieAgent } from "../src/Prompt.ts";
 
-const research = { researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research" };
+const research = { researchHugoAgent: "hugo", researchPlannerAgent: "planner" };
 const dispatch = (agent: Dispatch["agent"], stage: Dispatch["stage"], extra: Partial<Dispatch> = {}): Dispatch => ({
   id: `f:1:${stage}:${agent}`, agent, stage, featureId: "f", generation: 1, repository: "res-fortuitae/demo", request: "Add a form",
   specRevision: "1", candidate: null, context: [], ...extra,
@@ -10,16 +10,16 @@ const dispatch = (agent: Dispatch["agent"], stage: Dispatch["stage"], extra: Par
 
 describe("agent routing", () => {
   test("verification stages only ever use the read-only review definitions", () => {
-    expect(sortieAgent(dispatch("felix", "frontend_review"), research)).toBe("felix-review");
-    expect(sortieAgent(dispatch("milo", "frontend_review"), research)).toBe("milo-review");
-    expect(sortieAgent(dispatch("iris", "qa"), research)).toBe("iris-review");
-    expect(sortieAgent(dispatch("nora", "instrumentation"), research)).toBe("nora-review");
-    expect(sortieAgent(dispatch("hugo", "instrumentation"), research)).toBe("hugo-review");
+    expect(sortieAgent(dispatch("felix", "frontend_review"), research)).toBe("felix");
+    expect(sortieAgent(dispatch("milo", "frontend_review"), research)).toBe("milo");
+    expect(sortieAgent(dispatch("iris", "qa"), research)).toBe("iris");
+    expect(sortieAgent(dispatch("nora", "instrumentation"), research)).toBe("nora");
+    expect(sortieAgent(dispatch("hugo", "instrumentation"), research)).toBe("hugo");
   });
 
   test("research uses configured read-only agents; without one it is skipped, never the writer", () => {
-    expect(sortieAgent(dispatch("planner", "research"), research)).toBe("planner-research");
-    expect(sortieAgent(dispatch("hugo", "research"), research)).toBe("hugo-research");
+    expect(sortieAgent(dispatch("planner", "research"), research)).toBe("planner");
+    expect(sortieAgent(dispatch("hugo", "research"), research)).toBe("hugo");
     expect(sortieAgent(dispatch("hugo", "research"), { ...research, researchHugoAgent: null })).toBeNull();
   });
 
@@ -29,8 +29,8 @@ describe("agent routing", () => {
   });
 
   test("readiness requires every mapped agent", () => {
-    expect(requiredAgents(research)).toEqual(expect.arrayContaining(["alex", "planner-research", "coder", "felix-review", "hugo-research", "hugo-review"]));
-    expect(requiredAgents({ ...research, researchHugoAgent: null })).not.toContain("hugo-research");
+    expect(requiredAgents(research)).toEqual(expect.arrayContaining(["alex", "planner", "coder", "felix", "hugo", "hugo"]));
+    expect(requiredAgents({ ...research, researchHugoAgent: null })).not.toContain("hugo");
   });
 });
 

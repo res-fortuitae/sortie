@@ -16,7 +16,7 @@ const base = {
 
 describe("runtime configuration", () => {
   test("accepts the documented variables and derives the owner identity from the login", () => {
-    const parsed = parseConfig({ ...base, BOARD_DEFAULT_REPOSITORY: "res-fortuitae/sortie-demo", BOARD_OWNER_ACTORS: "slack:user:UOWNER", BOARD_RESEARCH_HUGO_AGENT: "hugo-research" });
+    const parsed = parseConfig({ ...base, BOARD_DEFAULT_REPOSITORY: "res-fortuitae/sortie-demo", BOARD_OWNER_ACTORS: "slack:user:UOWNER", BOARD_RESEARCH_HUGO_AGENT: "hugo" });
     if (!parsed.ok) throw new Error(JSON.stringify(parsed));
     const { config } = parsed;
     expect(config.ownerLogin).toBe("owner@example.com");
@@ -26,7 +26,7 @@ describe("runtime configuration", () => {
     expect(config.privatePort).toBe(4100);
     expect(config.publicPort).toBe(4200);
     expect(config.intakeChannel).toBe("features");
-    expect(config.researchPlannerAgent).toBe("planner-research");
+    expect(config.researchPlannerAgent).toBe("planner");
     expect(config.slack).toBeNull();
     expect(Redacted.value(config.coordinatorDatabaseUrl)).toBe(base.BOARD_DATABASE_URL);
   });

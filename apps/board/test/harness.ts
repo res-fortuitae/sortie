@@ -33,13 +33,13 @@ const baseConfig: EngineConfig = {
   maxActiveSessions: 8,
   maxDispatchesPerDay: 100,
   handoffFenceDepth: null,
-  researchHugoAgent: "hugo-research",
-  researchPlannerAgent: "planner-research",
+  researchHugoAgent: "hugo",
+  researchPlannerAgent: "planner",
   // The review-loop tests exercise gates; production plans have none unless the lead adds reviewers.
   fixedReviewGates: true,
 };
 
-export const ALL_AGENTS = ["alex", "planner-research", "coder", "felix-review", "milo-review", "iris-review", "nora-review", "hugo-review", "hugo-research"];
+export const ALL_AGENTS = ["alex", "planner", "coder", "felix", "milo", "iris", "nora", "hugo", "hugo"];
 
 interface FakeSession {
   readonly id: string;

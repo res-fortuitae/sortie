@@ -31,7 +31,7 @@ suite("public machine gateway", () => {
     h = await makeHarness();
     handle = publicHandler({
       callbackKey: KEY, store: h.store, wake: () => { woke++; }, slack: null,
-      mcp: { secret: h.config.listenerSecret, store: h.store, links: h.links, board: h.team, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", now: Date.now },
+      mcp: { secret: h.config.listenerSecret, store: h.store, links: h.links, board: h.team, researchHugoAgent: "hugo", researchPlannerAgent: "planner", now: Date.now },
     });
     const created = await h.team.tasks.create("features", { text: "Add a dashboard" });
     taskId = created.task.id;

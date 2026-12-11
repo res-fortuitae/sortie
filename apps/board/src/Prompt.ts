@@ -2,8 +2,7 @@
 import { type Dispatch, type FeaturePolicy, FIXED_REVIEW_GATES, makePolicy, type Stage, type StepInput, type StepKind, type TaskResult } from "@sortie/coordinator";
 
 /**
- * Verification runs on read-only `*-review` definitions (no push, no PR, no handoffs). Hugo's research has no
- * read-only definition yet: it runs only when one is configured, never on the writer `hugo`.
+ * Review, verification and research run on each specialist's own definition (felix, milo, iris, nora, hugo, planner).
  */
 export interface ResearchAgents {
   readonly researchHugoAgent: string | null;
@@ -26,16 +25,16 @@ export const sortieAgent = (dispatch: Pick<Dispatch, "agent" | "stage"> & { read
     case "brief": case "synthesis": return dispatch.agent === "alex" ? "alex" : null;
     case "research": return dispatch.agent === "planner" ? research.researchPlannerAgent : dispatch.agent === "hugo" ? research.researchHugoAgent : null;
     case "implementation": return dispatch.agent === "coder" ? "coder" : null;
-    case "frontend_review": return dispatch.agent === "felix" || dispatch.agent === "milo" ? `${dispatch.agent}-review` : null;
-    case "qa": return dispatch.agent === "iris" ? "iris-review" : null;
-    case "instrumentation": return dispatch.agent === "nora" || dispatch.agent === "hugo" ? `${dispatch.agent}-review` : null;
+    case "frontend_review": return dispatch.agent === "felix" || dispatch.agent === "milo" ? dispatch.agent : null;
+    case "qa": return dispatch.agent === "iris" ? "iris" : null;
+    case "instrumentation": return dispatch.agent === "nora" || dispatch.agent === "hugo" ? dispatch.agent : null;
     default: return null;
   }
 };
 
 /** Every agent the default policy may dispatch; a missing one keeps the bridge from starting work. */
 export const requiredAgents = (research: ResearchAgents): readonly string[] => [
-  "alex", research.researchPlannerAgent, "coder", "felix-review", "milo-review", "iris-review", "nora-review", "hugo-review",
+  "alex", research.researchPlannerAgent, "coder", "felix", "milo", "iris", "nora", "hugo",
   ...(research.researchHugoAgent === null ? [] : [research.researchHugoAgent]),
 ];
 

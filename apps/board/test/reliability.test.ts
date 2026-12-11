@@ -26,8 +26,8 @@ const THREAD: SlackThread = { team: "T1", channel: "C1", thread: "100.1" };
 
 const answer = (agent: string, _stage: string, sha = SHA) => {
   if (agent === "alex") return handoff({ agent, structured: { status: "proposed", summary: "brief", specRevision: "2", repository: null, openQuestions: [] } });
-  if (agent === "planner-research") return handoff({ agent, structured: { summary: "feasible", steps: [{ title: "build" }], openQuestions: [] } });
-  if (agent === "hugo-research") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
+  if (agent === "planner") return handoff({ agent, structured: { summary: "feasible", steps: [{ title: "build" }], openQuestions: [] } });
+  if (agent === "hugo") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
   if (agent === "coder") return handoff({ agent, headSha: sha, pushed: true, branch: BRANCH, pullRequest: PR, structured: { status: "done", summary: "built", testsRun: ["bun test"], followUps: [] } });
   return handoff({ agent, headSha: sha, structured: { verdict: "approve", headSha: sha, summary: "ok", evidence: [`${agent} checked ${sha}`] } });
 };
@@ -309,11 +309,11 @@ suite("conversations in every state", () => {
       // The brief that was already running predates the instruction: the lead is asked again with it.
       h.sortie.finish(alex.id, answer("alex", "brief"));
       await h.pass(2);
-      expect(h.sortie.byAgent("planner-research")).toHaveLength(0);
+      expect(h.sortie.byAgent("planner")).toHaveLength(0);
       expect(alex.messages.at(-1)!.text).toContain("please also support CSV");
       h.sortie.finish(alex.id, answer("alex", "brief"));
       await h.pass(2);
-      const planner = h.sortie.byAgent("planner-research")[0]!;
+      const planner = h.sortie.byAgent("planner")[0]!;
       expect(planner.payload.prompt).toContain("please also support CSV");
       // A redelivered Slack event changes nothing and is not answered twice.
       const before = slack.posts.length;
@@ -557,7 +557,7 @@ suite("turn fence and Board notes", () => {
       expect(alex.messages.at(-1)!.text).toContain("keep it under 100 lines");
       h.sortie.finish(alex.id, answer("alex", "brief"));
       await h.pass(2);
-      expect(h.sortie.byAgent("planner-research")[0]!.payload.prompt).toContain("keep it under 100 lines");
+      expect(h.sortie.byAgent("planner")[0]!.payload.prompt).toContain("keep it under 100 lines");
       await h.pass(2);
       expect((await boardReplies(h, created.task.id)).filter((text) => text.includes("revising the plan with your instruction"))).toHaveLength(1);
     } finally { await h.close(); }

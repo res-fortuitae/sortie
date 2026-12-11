@@ -73,7 +73,7 @@ suite("Slack intake and replies", () => {
     h.engine.register(slackInbox(slack));
     handle = publicHandler({
       callbackKey: { id: "board", secret: Redacted.make("k".repeat(40)) }, store: h.store, wake: () => undefined,
-      mcp: { secret: h.config.listenerSecret, store: h.store, links: h.links, board: h.team, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", now: Date.now },
+      mcp: { secret: h.config.listenerSecret, store: h.store, links: h.links, board: h.team, researchHugoAgent: "hugo", researchPlannerAgent: "planner", now: Date.now },
       slack,
     });
   });

@@ -35,8 +35,8 @@ message names variables, never values.
 | `BOARD_DIRECTORY` | absolute path; attachments under `attachments/` (mode 0700). Back it up with the database |
 | **added** `BOARD_PRIVATE_PORT` / `BOARD_PUBLIC_PORT` | defaults 4100 / 4200; both bind 127.0.0.1 |
 | **added** `BOARD_INTAKE_CHANNEL` | default `features` |
-| **added** `BOARD_RESEARCH_PLANNER_AGENT` | default `planner-research`; the writer `planner` is refused |
-| **added** `BOARD_RESEARCH_HUGO_AGENT` | read-only research agent (e.g. `hugo-research`); unset ⇒ product research is skipped with a recorded note, never run on the writer `hugo` |
+| **added** `BOARD_RESEARCH_PLANNER_AGENT` | default `planner`; the writer `planner` is refused |
+| **added** `BOARD_RESEARCH_HUGO_AGENT` | read-only research agent (e.g. `hugo`); unset ⇒ product research is skipped with a recorded note, never run on the writer `hugo` |
 | **added** `BOARD_MAX_ACTIVE_SESSIONS` / `BOARD_MAX_DISPATCHES_PER_DAY` | defaults 20 / 0 (0 disables the daily cap) |
 | **added** `BOARD_SORTIE_HANDOFF_FENCE_DEPTH` | optional; set equal to the deployment's maximum depth so sessions cannot hand off (unverified against the deployment) |
 | **added, all-or-nothing** `BOARD_SLACK_SIGNING_SECRET`, `BOARD_SLACK_BOT_TOKEN`, `BOARD_SLACK_TEAM_IDS`, `BOARD_SLACK_OWNER_USER_IDS` | Slack intake; comma-separated `T…`/`U…` allowlists |

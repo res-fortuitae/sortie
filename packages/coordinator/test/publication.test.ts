@@ -70,7 +70,7 @@ const plan = { basedOn: 1, steps: [
 const running = (state: FeatureState, step: string) => Object.entries(state.tasks).find(([, task]) => task.dispatch.stepId === step && task.status !== "completed" && task.status !== "stopped")![0];
 const finish = (state: FeatureState, step: string, result: TaskResult) => transition(state, { type: "AgentFinished", dispatchId: running(state, step), result }).state;
 const replacement = (): FeatureState => {
-  let state = startFeature({ id: "feature-1", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES }) }).state;
+  let state = startFeature({ id: "feature-1", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES }) }).state;
   state = finish(state, "brief", { status: "done", summary: "plan", structured: { status: "proposed", summary: "plan", plan } });
   state = finish(state, "harness", {
     status: "blocked", summary: "offline", claim: { kind: "environment_problem", problem: { kind: "service_unavailable", tool: "network", detail: "offline" } },
@@ -140,7 +140,7 @@ describe("a step's own publication", () => {
   });
 
   test("the default plan is unaffected: gates run as soon as the implementation is complete, with no lead continuation", () => {
-    let state = startFeature({ id: "feature-2", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES }) }).state;
+    let state = startFeature({ id: "feature-2", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES }) }).state;
     state = finish(state, "brief", { status: "done", summary: "brief", structured: { status: "proposed", summary: "brief" } });
     for (const id of ["research-hugo", "research-planner"]) state = finish(state, id, { status: "done", summary: "r", structured: { summary: "r", steps: [] } });
     state = finish(state, "synthesis", { status: "done", summary: "s", structured: { status: "proposed", summary: "s" } });

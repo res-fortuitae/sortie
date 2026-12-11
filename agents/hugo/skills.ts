@@ -1,5 +1,6 @@
 /// <reference path="../raw.d.ts" />
 /** Static imports preserve selected upstream skill directories and the local funnel adaptation. */
+import verifyCandidate from "./skills/verify-candidate/SKILL.md?raw";
 import type { SkillFiles } from "../src/Define.ts";
 import file0 from "./skills/analyzing-funnel-correlation/LICENSE?raw";
 import file1 from "./skills/analyzing-funnel-correlation/SKILL.md?raw";
@@ -168,5 +169,8 @@ export const hugoSkills: Readonly<Record<string, SkillFiles>> = {
   },
   "verify": {
     "SKILL.md": file66,
+  },
+  "verify-candidate": {
+    "SKILL.md": verifyCandidate,
   },
 };

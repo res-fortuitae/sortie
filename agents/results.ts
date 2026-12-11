@@ -138,3 +138,24 @@ export const WorkflowAttestation = Schema.Struct({
   findings: Schema.optionalKey(Schema.Array(Schema.Struct({ file: Schema.String, message: Schema.NonEmptyString, severity: Schema.Literals(["blocker", "major", "nit"]) }))),
 });
 export type WorkflowAttestation = typeof WorkflowAttestation.Type;
+
+/**
+ * Specialists both write (CodeResult fields) and, on Board review/verify steps, attest a candidate
+ * (WorkflowAttestation fields). One object schema carries either; the coordinator reads the fields of the step's kind.
+ */
+export const AgentResult = Schema.Struct({
+  summary: Schema.String,
+  status: Schema.optionalKey(CodeResult.fields.status),
+  testsRun: Schema.optionalKey(CodeResult.fields.testsRun),
+  followUps: Schema.optionalKey(CodeResult.fields.followUps),
+  remaining: CodeResult.fields.remaining,
+  needs: CodeResult.fields.needs,
+  environment: CodeResult.fields.environment,
+  question: CodeResult.fields.question,
+  verdict: Schema.optionalKey(WorkflowAttestation.fields.verdict),
+  headSha: Schema.optionalKey(WorkflowAttestation.fields.headSha),
+  evidence: Schema.optionalKey(WorkflowAttestation.fields.evidence),
+  coverage: WorkflowAttestation.fields.coverage,
+  findings: WorkflowAttestation.fields.findings,
+});
+export type AgentResult = typeof AgentResult.Type;

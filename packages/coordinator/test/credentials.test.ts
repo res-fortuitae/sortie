@@ -19,7 +19,7 @@ const facts = { lifecycle: "completed", errorCode: null, retryAfterMs: null, bra
 
 /** The default plan up to a running implementation, then its PR: the frontend gates run. */
 const gatesRunning = (): FeatureState => {
-  let state = startFeature({ id: "feature-c", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES }) }).state;
+  let state = startFeature({ id: "feature-c", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES }) }).state;
   state = finish(state, "brief", { status: "done", summary: "brief", structured: { status: "proposed", summary: "brief" } });
   for (const id of ["research-hugo", "research-planner"]) state = finish(state, id, { status: "done", summary: "r", structured: { summary: "r", steps: [] } });
   state = finish(state, "synthesis", { status: "done", summary: "s", structured: { status: "proposed", summary: "s" } });
@@ -46,7 +46,7 @@ describe("an expired or revoked Claude credential", () => {
   });
 
   test("a writer's session is replaced, not resumed, and a success in between resets the bound", () => {
-    let state = startFeature({ id: "feature-w", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES }) }).state;
+    let state = startFeature({ id: "feature-w", owner: "stvya", repository: REPO, request: "r", policy: makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES }) }).state;
     state = finish(state, "brief", { status: "done", summary: "brief", structured: { status: "proposed", summary: "brief" } });
     for (const id of ["research-hugo", "research-planner"]) state = finish(state, id, { status: "done", summary: "r", structured: { summary: "r", steps: [] } });
     state = finish(state, "synthesis", { status: "done", summary: "s", structured: { status: "proposed", summary: "s" } });

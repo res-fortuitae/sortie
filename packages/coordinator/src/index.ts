@@ -1102,9 +1102,9 @@ const factsOf = (result: TaskResult, kind: StepKind): RuntimeFacts => result.fac
 
 // ---- start, migrate -----------------------------------------------------------------------------------------------
 
-export const defaultPolicy = makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research" });
+export const defaultPolicy = makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner" });
 /** Pre-plan (v1) features ran the fixed reviewer pipeline; their upgrade keeps it. */
-const legacyPolicy = makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES });
+const legacyPolicy = makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES });
 
 export const startFeature = (input: {
   readonly id: string;

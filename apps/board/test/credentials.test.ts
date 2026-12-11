@@ -11,7 +11,7 @@ import { databaseUrl, handoff, type Harness, makeHarness, REPO, SHA } from "./ha
 
 const suite = databaseUrl ? describe : describe.skip;
 const PR = { number: 104, url: `https://github.com/${REPO}/pull/104` };
-const REVIEWERS = ["milo-review", "felix-review", "iris-review"];
+const REVIEWERS = ["milo", "felix", "iris"];
 /** The review steps whose session failed Claude authentication. */
 const authFailed = (state: FeatureState) => planSteps(state).filter((step) => step.retryCode === "claude_auth_expired").map((step) => step.spec.id);
 
@@ -28,8 +28,8 @@ const agents = (override: Respond = () => undefined): Respond => (agent, step, s
   const special = override(agent, step, session);
   if (special !== undefined) return special;
   if (agent === "alex") return handoff({ agent, structured: { status: "proposed", summary: "brief", specRevision: "1" } });
-  if (agent === "planner-research") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
-  if (agent === "hugo-research") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
+  if (agent === "planner") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
+  if (agent === "hugo") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
   if (agent === "coder") {
     return handoff({ agent, headSha: SHA, pushed: true, branch: session.branch, pullRequest: PR, structured: {
       status: "partial", summary: "UI audit fixes", testsRun: ["bun test"], followUps: [],
@@ -92,7 +92,7 @@ suite("revoked Claude credentials", () => {
     const h = await makeHarness();
     try {
       const taskId = await newTask(h);
-      const respond = agents((agent) => agent === "milo-review" ? revoked(agent) : undefined);
+      const respond = agents((agent) => agent === "milo" ? revoked(agent) : undefined);
       for (let round = 0; round < 6; round++) {
         await drive(h, respond, async () => (await stateOf(h, taskId)).status === "blocked");
         h.clock.offset += 31 * 60_000;
@@ -100,7 +100,7 @@ suite("revoked Claude credentials", () => {
       const state = await stateOf(h, taskId);
       expect(state.status).toBe("active");
       expect(planSteps(state).some((step) => step.hold !== null)).toBe(false);
-      expect(h.sortie.byAgent("milo-review").length).toBeGreaterThan(3);
+      expect(h.sortie.byAgent("milo").length).toBeGreaterThan(3);
     } finally { await h.close(); }
   });
 

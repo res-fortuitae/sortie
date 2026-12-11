@@ -22,8 +22,8 @@ const normal = (override: Respond = () => undefined as never): Respond => (agent
   const special = override(agent, step, session);
   if (special !== undefined) return special;
   if (agent === "alex") return handoff({ agent, structured: { status: "proposed", summary: "brief", specRevision: "2", repository: null, tasks: [], blockers: [], candidate: null } });
-  if (agent === "planner-research") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
-  if (agent === "hugo-research") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
+  if (agent === "planner") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
+  if (agent === "hugo") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
   if (agent === "coder") return handoff({ agent, headSha: SHA, pushed: true, branch: session.branch, pullRequest: PR, structured: { status: "done", summary: "built", testsRun: ["bun test"], followUps: [] } });
   return handoff({ agent, headSha: SHA, structured: { verdict: "approve", headSha: SHA, summary: "ok", evidence: [`${agent} checked ${SHA}`] } });
 };
@@ -60,14 +60,14 @@ suite("orchestration acceptance", () => {
           status: "partial", summary: "Implementation ready; needs frontend and accessibility review", testsRun: ["bun test"], followUps: [],
           needs: [{ capability: "review", agents: ["felix", "milo"], scope: "the feedback form", why: "UI change" }],
         } });
-      }), async () => h.sortie.byAgent("felix-review").length > 0);
+      }), async () => h.sortie.byAgent("felix").length > 0);
       const state = await stateOf(h, taskId);
       expect(ownerHold(state)).toBeNull();
       expect(await taskState(h, taskId)).not.toBe("blocked");
-      const felix = h.sortie.byAgent("felix-review")[0]!;
+      const felix = h.sortie.byAgent("felix")[0]!;
       expect(felix.payload.prompt).toContain(`Expected head SHA: ${SHA}`);
       expect(felix.payload.baseBranch).toBe(`agent/${featureIdFor(taskId)}`);
-      expect(h.sortie.byAgent("milo-review")).toHaveLength(1);
+      expect(h.sortie.byAgent("milo")).toHaveLength(1);
       expect((await replies(h, taskId)).some((text) => text.includes("Board scheduled them"))).toBe(true);
       // The loop then runs every gate to a reviewed PR with the one coder session.
       await drive(h, normal());
@@ -324,7 +324,7 @@ suite("orchestration acceptance", () => {
       const WRONG = "e".repeat(40);
       await drive(h, normal((agent, step) => {
         if (agent === "coder") return handoff({ agent, headSha: SHA, pushed: true, pullRequest: PR, structured: { status: "done", summary: "built", testsRun: ["bun test"] } });
-        if (step === "gate-felix") return { ...handoff({ agent: "felix-review", structured: { verdict: "approve", headSha: SHA, summary: "fine", evidence: ["ran it"], coverage: [] } }), inspected: { startHead: WRONG, head: WRONG } } as never;
+        if (step === "gate-felix") return { ...handoff({ agent: "felix", structured: { verdict: "approve", headSha: SHA, summary: "fine", evidence: ["ran it"], coverage: [] } }), inspected: { startHead: WRONG, head: WRONG } } as never;
         return undefined as never;
       }), async () => {
         const felix = (await stateOf(h, taskId)).plan.steps["gate-felix"];
@@ -334,7 +334,7 @@ suite("orchestration acceptance", () => {
       expect(state.plan.steps["gate-felix"]!.approvedSha ?? null).toBeNull();
       expect(state.status).not.toBe("reviewed_pr");
       // Every reviewer was started pinned to the candidate commit.
-      expect(h.sortie.byAgent("felix-review").every((session) => session.payload.inspectHead === SHA)).toBe(true);
+      expect(h.sortie.byAgent("felix").every((session) => session.payload.inspectHead === SHA)).toBe(true);
     } finally { await h.close(); }
   });
 
@@ -518,7 +518,7 @@ suite("status on Board and Slack", () => {
       await h.pass(2);
       h.sortie.finish(h.sortie.byAgent("alex")[0]!.id, normal()("alex", "brief", { id: "", branch: "" })!);
       await h.pass(3);
-      expect(h.sortie.byAgent("planner-research")).toHaveLength(1);
+      expect(h.sortie.byAgent("planner")).toHaveLength(1);
       const board = (await h.team.thread(taskId, { limit: 100 })).replies.filter((reply) => reply.text.startsWith("Status:"));
       expect(board).toHaveLength(1);
       const recorded = await h.pool.query("SELECT channel, last_error FROM sortie_board.status_messages WHERE channel = 'slack'");

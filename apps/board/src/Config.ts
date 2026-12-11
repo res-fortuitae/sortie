@@ -48,9 +48,9 @@ export interface BoardConfig {
    * session attempts exceeds it. Unset: depth 0 and agent handoffs remain possible.
    */
   readonly handoffFenceDepth: number | null;
-  /** A read-only Sortie agent for Hugo's research stage. Unset: research proceeds on planner evidence alone. */
+  /** The Sortie agent for Hugo's research stage (normally `hugo`). Unset: research proceeds on planner evidence alone. */
   readonly researchHugoAgent: string | null;
-  /** The read-only Sortie agent for the planner's research stage (the writer-capable `planner` is refused). */
+  /** The Sortie agent for the planner's research stage (default `planner`). */
   readonly researchPlannerAgent: string;
   /** Add the former fixed reviewers to every plan (tests and deployments that want them). Default off. */
   readonly fixedReviewGates?: boolean;
@@ -132,10 +132,10 @@ export const parseConfig = (env: Readonly<Record<string, string | undefined>>): 
   const handoffFenceDepth = fence === undefined ? null : Number(fence);
   if (handoffFenceDepth !== null && (!Number.isInteger(handoffFenceDepth) || handoffFenceDepth < 1 || handoffFenceDepth > 1000)) invalid.push("BOARD_SORTIE_HANDOFF_FENCE_DEPTH");
   const researchHugoAgent = optional("BOARD_RESEARCH_HUGO_AGENT") ?? null;
-  if (researchHugoAgent !== null && (!AGENT.test(researchHugoAgent) || researchHugoAgent === "hugo")) invalid.push("BOARD_RESEARCH_HUGO_AGENT");
+  if (researchHugoAgent !== null && !AGENT.test(researchHugoAgent)) invalid.push("BOARD_RESEARCH_HUGO_AGENT");
 
-  const researchPlannerAgent = optional("BOARD_RESEARCH_PLANNER_AGENT") ?? "planner-research";
-  if (!AGENT.test(researchPlannerAgent) || researchPlannerAgent === "planner") invalid.push("BOARD_RESEARCH_PLANNER_AGENT");
+  const researchPlannerAgent = optional("BOARD_RESEARCH_PLANNER_AGENT") ?? "planner";
+  if (!AGENT.test(researchPlannerAgent)) invalid.push("BOARD_RESEARCH_PLANNER_AGENT");
 
   // Slack is all-or-nothing: a partial configuration must not silently accept unsigned or unowned events.
   const slackNames = ["BOARD_SLACK_SIGNING_SECRET", "BOARD_SLACK_BOT_TOKEN", "BOARD_SLACK_TEAM_IDS", "BOARD_SLACK_OWNER_USER_IDS"] as const;

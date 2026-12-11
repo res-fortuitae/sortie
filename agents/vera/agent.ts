@@ -18,8 +18,8 @@ export default defineAgent({
   instructions,
   skills: veraSkills,
   tools: {
-    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
-    allow: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
+    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
+    allow: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
   },
   subagents: {
     explorer: {

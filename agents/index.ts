@@ -1,10 +1,3 @@
-import agent_hugo_review from "./hugo-review/agent.ts";
-import agent_hugo_research from "./hugo-research/agent.ts";
-import agent_planner_research from "./planner-research/agent.ts";
-import agent_nora_review from "./nora-review/agent.ts";
-import agent_iris_review from "./iris-review/agent.ts";
-import agent_milo_review from "./milo-review/agent.ts";
-import agent_felix_review from "./felix-review/agent.ts";
 /**
  * Every agent this deployment knows. Worker-safe: markdown is inlined by the
  * bundler and nothing here touches the filesystem.
@@ -34,7 +27,7 @@ export * from "./src/Registry.ts";
 export * from "./results.ts";
 export { mcpServers } from "./mcp.ts";
 
-export const agents: ReadonlyArray<AgentDefinition> = [planner, coder, reviewer, agent_felix, agent_nora, agent_milo, agent_vera, agent_iris, agent_clara, agent_jeff, agent_hugo, agent_alex, agent_felix_review, agent_milo_review, agent_iris_review, agent_nora_review, agent_hugo_review, agent_hugo_research, agent_planner_research];
+export const agents: ReadonlyArray<AgentDefinition> = [planner, coder, reviewer, agent_felix, agent_nora, agent_milo, agent_vera, agent_iris, agent_clara, agent_jeff, agent_hugo, agent_alex];
 
 /** Used by triggers that cannot name an agent. */
 export const defaultAgentName = "coder";

@@ -49,8 +49,8 @@ const incident = (override: Respond = () => undefined): Respond => (agent, step,
     // The lead's continuation after round 1: the owner's checkpoint, as a typed question.
     return handoff({ agent, structured: { status: "needs_input", summary: "Round 1 is ready for the owner.", specRevision: "1", openQuestions: [], blockers: [{ question: CHECKPOINT, decision: "Round-one design direction", options: ["approve", "revise"] }] } });
   }
-  if (agent === "planner-research") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
-  if (agent === "hugo-research") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
+  if (agent === "planner") return handoff({ agent, structured: { summary: "feasible", steps: [], openQuestions: [] } });
+  if (agent === "hugo") return handoff({ agent, structured: { status: "done", summary: "no data", testsRun: [], followUps: [] } });
   if (agent === "coder") {
     // Attempt 1 published the harness and the PR, then reported an environment problem; every replacement session
     // finds the work already on the branch and changes nothing.
@@ -94,7 +94,7 @@ suite("publication reconciliation", () => {
     const h = await makeHarness();
     try {
       const taskId = await newTask(h);
-      await drive(h, incident(), async () => sessionsOf(h, "felix-review", "r1-concept-felix").length > 0 || (await stateOf(h, taskId)).status === "blocked");
+      await drive(h, incident(), async () => sessionsOf(h, "felix", "r1-concept-felix").length > 0 || (await stateOf(h, taskId)).status === "blocked");
       const state = await stateOf(h, taskId);
       const harness = stepOf(state, "r1-capture-harness");
       expect(harness.hold).toBeNull();
@@ -102,7 +102,7 @@ suite("publication reconciliation", () => {
       expect(harness.sha).toBe(SHA);
       expect(state.candidate).toEqual({ headSha: SHA, pullRequestUrl: PR.url });
       // The design concepts run at the published head; nothing new was pushed and no second PR was opened.
-      expect(sessionsOf(h, "felix-review", "r1-concept-felix")[0]!.payload.inspectHead).toBe(SHA);
+      expect(sessionsOf(h, "felix", "r1-concept-felix")[0]!.payload.inspectHead).toBe(SHA);
       expect(pushes(h)).toBe(1);
       expect((await replies(h, taskId)).some((text) => text.includes(PUBLISH))).toBe(false);
     } finally { await h.close(); }
@@ -121,7 +121,7 @@ suite("publication reconciliation", () => {
       // Round 1 ran in order at the published head; the mandatory product gates did not run on the harness.
       for (const step of ["r1-concept-felix", "r1-concept-milo", "r1-merge", "r1-challenge", "r1-feasibility"]) expect(stepOf(state, step).status).toBe("done");
       for (const gate of ["gate-felix", "gate-milo", "gate-iris", "gate-nora", "gate-hugo"]) expect(stepOf(state, gate).status).toBe("waiting");
-      expect(h.sortie.byAgent("iris-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("iris")).toHaveLength(0);
       expect(pushes(h)).toBe(1);
       expect((await h.team.thread(taskId, { limit: 1 })).message.task?.state).toBe("blocked");
     } finally { await h.close(); }
@@ -136,7 +136,7 @@ suite("publication reconciliation", () => {
       expect(harness.sha).toBeNull();
       expect(harness.lastOutcome).toBe("work_progress");
       expect(harness.input).toEqual({ type: "continue", remaining: [PUBLISH] });
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -149,7 +149,7 @@ suite("publication reconciliation", () => {
       expect(harness.lastOutcome).toBe("work_progress");
       expect(harness.input?.type).toBe("continue");
       expect(JSON.stringify(harness.input)).toContain(`the checkout is at ${NEWER}`);
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -166,7 +166,7 @@ suite("publication reconciliation", () => {
       const harness = stepOf(state, "r1-capture-harness");
       expect(harness.hold).toMatchObject({ kind: "publication_mismatch", responsibility: "operator" });
       expect(ownerHold(state)).toBeNull();
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -180,7 +180,7 @@ suite("publication reconciliation", () => {
       }), untilHarnessSettles(h, taskId));
       const harness = stepOf(await stateOf(h, taskId), "r1-capture-harness");
       expect(harness.hold).toMatchObject({ kind: "pull_request_fork", responsibility: "owner" });
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -196,7 +196,7 @@ suite("publication reconciliation", () => {
       expect(harness.hold?.kind).toBe("pull_request_closed");
       expect(harness.hold?.reason).toContain("closed");
       expect(JSON.stringify(harness.hold)).not.toContain(PUBLISH);
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -213,18 +213,18 @@ suite("publication reconciliation", () => {
         h.sortie.state.remoteHeads.set(session.branch, NEWER);
         return noChange(agent, session, COMPLETE, SHA);
       });
-      const reviewed = async () => sessionsOf(h, "felix-review", "r1-concept-felix").length > 0;
+      const reviewed = async () => sessionsOf(h, "felix", "r1-concept-felix").length > 0;
       await drive(h, respond, reviewed);
       // The step waits out its runtime retry, then continues on a fresh session from the moved head.
       expect(stepOf(await stateOf(h, taskId), "r1-capture-harness")).toMatchObject({ status: "retry_wait", retryCode: "work_target_moved", sha: NEWER });
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
       h.clock.offset += 31 * 60_000;
       await drive(h, respond, reviewed);
       const state = await stateOf(h, taskId);
       expect(stepOf(state, "r1-capture-harness").sha).toBe(NEWER);
       expect(state.candidate?.headSha).toBe(NEWER);
       expect(h.sortie.byAgent("coder").at(-1)!.payload.expectedHead).toBe(NEWER);
-      expect(sessionsOf(h, "felix-review", "r1-concept-felix").map((session) => session.payload.inspectHead)).toEqual([NEWER]);
+      expect(sessionsOf(h, "felix", "r1-concept-felix").map((session) => session.payload.inspectHead)).toEqual([NEWER]);
       expect(pushes(h)).toBe(1);
     } finally { await h.close(); }
   });
@@ -244,7 +244,7 @@ suite("publication reconciliation", () => {
       const harness = stepOf(await stateOf(h, taskId), "r1-capture-harness");
       expect(harness.hold).toBeNull();
       expect(harness.retryCode).toBe("publication_unverified");
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 
@@ -286,9 +286,9 @@ suite("publication reconciliation", () => {
       expect(harness.hold).toBeNull();
       expect(harness.status).toBe("parked");
       expect(harness.sha).toBe(SHA);
-      expect(sessionsOf(h, "felix-review", "r1-concept-felix")).toHaveLength(1);
-      expect(sessionsOf(h, "milo-review", "r1-concept-milo")).toHaveLength(1);
-      expect(h.sortie.byAgent("iris-review")).toHaveLength(0);
+      expect(sessionsOf(h, "felix", "r1-concept-felix")).toHaveLength(1);
+      expect(sessionsOf(h, "milo", "r1-concept-milo")).toHaveLength(1);
+      expect(h.sortie.byAgent("iris")).toHaveLength(0);
       expect(h.sortie.byAgent("coder")).toHaveLength(coderSessions);
       expect(pushes(h)).toBe(1);
       expect((await replies(h, taskId)).filter((text) => text.includes("Board verified r1-capture-harness's published work"))).toHaveLength(1);
@@ -298,7 +298,7 @@ suite("publication reconciliation", () => {
       const restarted = makeEngine({ config: h.config, store: h.store, links: h.links, board: h.team, sortie: h.sortie.port, slack: null, slackStatus: null, github: h.github.port, now: () => Date.now() + h.clock.offset });
       await h.run(restarted.pass("restarted-worker"));
       const after = await stateOf(h, taskId);
-      expect(sessionsOf(h, "felix-review", "r1-concept-felix")).toHaveLength(1);
+      expect(sessionsOf(h, "felix", "r1-concept-felix")).toHaveLength(1);
       expect(Object.keys(after.tasks).filter((id) => id.includes("r1-capture-harness"))).toHaveLength(Object.keys(recovered.tasks).filter((id) => id.includes("r1-capture-harness")).length);
       expect((await replies(h, taskId)).filter((text) => text.includes("Board verified r1-capture-harness's published work"))).toHaveLength(1);
     } finally { await h.close(); }
@@ -314,7 +314,7 @@ suite("publication reconciliation", () => {
       expect(stepOf(state, "r1-capture-harness").hold).toBeNull();
       expect(state.status).toBe("active");
       expect(h.sortie.byAgent("coder").length).toBeGreaterThanOrEqual(3);
-      expect(h.sortie.byAgent("felix-review")).toHaveLength(0);
+      expect(h.sortie.byAgent("felix")).toHaveLength(0);
     } finally { await h.close(); }
   });
 });

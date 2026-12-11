@@ -18,7 +18,7 @@ const attested = (at: string, start = at): NonNullable<TaskResult["facts"]> => (
 const approve = (at = sha): TaskResult => ({ status: "approve", summary: "Verified.", headSha: at, evidence: ["Executed the acceptance scenario."], facts: attested(at) });
 const changes = (at = sha, finding = "Fix keyboard navigation"): TaskResult => ({ status: "changes_requested", summary: finding, headSha: at, evidence: [], facts: attested(at) });
 const built = (at = sha): TaskResult => ({ ...done, headSha: at, pullRequestUrl: pr });
-const gated = makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES });
+const gated = makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES });
 const create = () => startFeature({ id: "feature-1", owner: "stvya", repository: REPO, request: "Build feedback form", policy: gated });
 
 const running = (state: FeatureState) => state.active.filter((id) => state.tasks[id]!.status !== "completed");
@@ -198,7 +198,7 @@ describe("agent requests (A1)", () => {
     expect(asked.state.status).toBe("active");
     const reviewers = dispatched(asked.effects);
     expect(reviewers.map((item) => item.agent).sort()).toEqual(["felix", "milo"]);
-    expect(reviewers.every((item) => item.candidate?.headSha === sha && item.definition?.endsWith("-review"))).toBe(true);
+    expect(reviewers.every((item) => item.candidate?.headSha === sha && ["felix", "milo", "iris", "nora", "hugo"].includes(item.definition ?? ""))).toBe(true);
     expect(stepOf(asked.state, "implementation").status).toBe("parked");
     // Interim review: mandatory gates wait for the complete candidate.
     expect(stepOf(asked.state, "gate-felix").status).toBe("waiting");
@@ -397,7 +397,7 @@ describe("outcome routing", () => {
 });
 
 describe("plans (slice 5)", () => {
-  const policy = makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research" });
+  const policy = makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner" });
   const step = (id: string, kind: string, agent: string, dependsOn: string[] = []) => ({ id, kind: kind as never, agent, scope: id, dependsOn });
 
   test("only a plan that cannot run is rejected: a cycle, an agent that does not exist, a write by a read-only agent", () => {
@@ -420,8 +420,8 @@ describe("plans (slice 5)", () => {
     // Unordered writes run in the proposed order.
     expect(steps([step("a", "write", "coder"), step("b", "write", "felix")]).find((item) => item.id === "b")!.dependsOn).toEqual(["a"]);
     // A review with no write to inspect is a read of the repository; any agent may take a read-only step.
-    expect(steps([step("r", "review", "felix")])[0]).toMatchObject({ id: "r", kind: "read", definition: "felix-review" });
-    expect(steps([step("q", "read", "iris")])[0]).toMatchObject({ kind: "read", definition: "iris-review" });
+    expect(steps([step("r", "review", "felix")])[0]).toMatchObject({ id: "r", kind: "read", definition: "felix" });
+    expect(steps([step("q", "read", "iris")])[0]).toMatchObject({ kind: "read", definition: "iris" });
     // Unknown dependencies are dropped; a stale basedOn, a gate-like id, a bad id or an empty scope are accepted.
     expect(steps([step("a", "read", "planner", ["missing"])])[0]!.dependsOn).toEqual([]);
     expect(steps([step("gate-felix", "read", "planner")])[0]!.id).toBe("gate-felix");
@@ -449,7 +449,7 @@ describe("plans (slice 5)", () => {
   });
 
   test("fixed reviewers, when a deployment configures them, gate the terminal write", () => {
-    const withGates = makePolicy({ deployed: null, researchHugoAgent: "hugo-research", researchPlannerAgent: "planner-research", gates: FIXED_REVIEW_GATES });
+    const withGates = makePolicy({ deployed: null, researchHugoAgent: "hugo", researchPlannerAgent: "planner", gates: FIXED_REVIEW_GATES });
     const result = validatePlan({ basedOn: 1, steps: [step("a", "write", "coder"), step("b", "write", "felix", ["a"])] }, withGates, { version: 1, fixed: [] });
     expect(result.ok).toBe(true);
     const ids = result.ok ? result.steps.map((item) => item.id) : [];
@@ -463,8 +463,8 @@ describe("plans (slice 5)", () => {
     ] } });
     const state = finish(create().state, plan).state;
     expect(planSteps(state).map((item) => item.spec.id)).toEqual(["brief", "audit", "build", "security", "gate-felix", "gate-milo", "gate-iris", "gate-nora", "gate-hugo"]);
-    expect(running(state).map((id) => state.tasks[id]!.dispatch.definition)).toEqual(["planner-research"]);
-    expect(stepOf(state, "security").spec.definition).toBe("felix-review");
+    expect(running(state).map((id) => state.tasks[id]!.dispatch.definition)).toEqual(["planner"]);
+    expect(stepOf(state, "security").spec.definition).toBe("felix");
   });
 
   test("v1 lead tasks are executed, not ignored", () => {

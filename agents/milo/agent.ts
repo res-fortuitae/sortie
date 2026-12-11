@@ -1,5 +1,5 @@
 /// <reference path="../raw.d.ts" />
-import { CodeResult } from "../results.ts";
+import { AgentResult } from "../results.ts";
 import { defineAgent } from "../src/Define.ts";
 import explorer from "./subagents/explorer.md?raw";
 import instructions from "./instructions.md?raw";
@@ -18,8 +18,8 @@ export default defineAgent({
   instructions,
   skills: miloSkills,
   tools: {
-    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
-    allow: ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "TodoWrite", "Agent"],
+    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
+    allow: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
   },
   subagents: {
     explorer: {
@@ -33,5 +33,5 @@ export default defineAgent({
   git: { push: true, openPullRequest: true },
   mcp: { board: {}, linear: {}, github: {} },
   handoffs: ["reviewer"],
-  result: CodeResult,
+  result: AgentResult,
 });

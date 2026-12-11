@@ -1,5 +1,4 @@
 /// <reference path="../raw.d.ts" />
-import { githubReadTools } from "../mcp.ts";
 import { LeadDecision } from "../results.ts";
 import { defineAgent } from "../src/Define.ts";
 import instructions from "./instructions.md?raw";
@@ -17,16 +16,14 @@ export default defineAgent({
   instructions,
   skills: { "feature-delivery": featureDelivery },
   tools: {
-    builtin: ["Read", "Glob", "Grep", "Bash"],
-    allow: ["Read", "Glob", "Grep", "Bash"],
+    builtin: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
+    allow: ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Agent"],
   },
-  mcp: {
-    board: { allow: ["task_get", "task_note"] },
-    linear: { allow: ["get_issue", "list_issues", "list_comments", "list_teams", "get_team", "list_projects", "get_project", "list_documents", "get_document", "list_issue_statuses", "list_issue_labels", "get_user", "list_users", "list_cycles"] },
-    github: { allow: githubReadTools },
-  },
+  mcp: { board: {}, linear: {}, github: {} },
+  permissionMode: "acceptEdits",
   // The coordinator owns dispatch; a lead proposal cannot spawn another session.
   handoffs: [],
-  git: { push: false, openPullRequest: false },
+  // Editing tools need a way off the VM; the coordinator still owns pull requests.
+  git: { push: true, openPullRequest: false },
   result: LeadDecision,
 });
