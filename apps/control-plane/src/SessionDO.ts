@@ -52,7 +52,7 @@ export const layerSessionDO = SessionDO.make(
                 environments: new Map(environments.map((spec) => [spec.id, spec] as const)),
                 boatEnvironment: settings.boat.environment,
               }),
-              layerRegistries,
+              layerRegistries(settings),
               layerTenantStubs(tenants),
             ),
           ),

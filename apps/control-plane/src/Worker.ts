@@ -102,7 +102,7 @@ export default Cloudflare.Worker(
           Layer.provideMerge(
             Layer.mergeAll(
               layerHttpClient,
-              layerRegistries,
+              layerRegistries(settings),
               layerSessionStubs(sessionsNamespace),
               layerTenantStubs(tenantsNamespace),
             ),

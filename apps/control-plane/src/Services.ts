@@ -44,10 +44,12 @@ export type ControlPlaneServices =
   | TriggerAllowlist;
 
 /** What this deployment declares. A bad declaration is a build error, not a runtime state. */
-export const layerRegistries: Layer.Layer<AgentRegistry | McpServerRegistry> = Layer.mergeAll(
-  Layer.orDie(layerAgents),
-  layerMcp,
-);
+export const layerRegistries = (settings: Pick<Settings, "owner">): Layer.Layer<AgentRegistry | McpServerRegistry> =>
+  Layer.mergeAll(
+    Layer.orDie(layerAgents),
+    // Without a workspace there is no install to find, and the server is simply not granted.
+    layerMcp(settings.owner.linear.organizationIds[0] ?? "unconfigured"),
+  );
 
 /** `threads`: which Slack threads are sessions, asked at the edge only. */
 export const layerControlPlane = (

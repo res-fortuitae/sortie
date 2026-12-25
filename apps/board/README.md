@@ -4,8 +4,7 @@ A private [Vercel Board](https://vercel.com/docs/board) (0.64.0, Postgres) for t
 coordinator, and a public machine gateway, in one Node process. Deployed on OCI on 2026-12-06. The Alchemy Worker
 deployment, signed agent discovery, private Tailscale UI, signed Slack challenge, GitHub reads in both accounts,
 and read-only planner sessions against both accounts were verified live. Direct Board and Slack self-answers,
-plus Linear delegated research and its final reply, were verified on 2026-12-06; see
-[the acceptance record](../../docs/BOARD-LIVE-ACCEPTANCE.md). A complete feature-to-reviewed-PR run
+plus Linear delegated research and its final reply, were verified on 2026-12-06. A complete feature-to-reviewed-PR run
 has not yet been exercised live.
 
 ```

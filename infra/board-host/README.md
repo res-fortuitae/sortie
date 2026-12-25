@@ -29,5 +29,4 @@ off-host destination before relying on this host for irreplaceable work.
 Live acceptance on 2026-12-06: Alchemy updated only ControlPlane and the two runner snapshots; 19 agents were
 listed by the signed API; read-only planner sessions completed for repositories in both accounts; the private
 UI verified the owner; unsigned machine requests were rejected; the signed Slack challenge succeeded.
-Direct Board and Slack self-answers and a Linear delegated-research round trip subsequently passed; see
-[live acceptance](../../docs/BOARD-LIVE-ACCEPTANCE.md). Full feature delivery and repair flows still need a live acceptance run.
+Direct Board and Slack self-answers and a Linear delegated-research round trip subsequently passed. Full feature delivery and repair flows still need a live acceptance run.

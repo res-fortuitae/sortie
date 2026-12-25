@@ -34,4 +34,4 @@ export const defaultAgentName = "coder";
 
 export const layerAgents: Layer.Layer<AgentRegistry, AgentConfigError> = layerAgentRegistry(agents, defaultAgentName);
 
-export const layerMcp: Layer.Layer<McpServerRegistry> = layerMcpServers(mcpServers);
+export const layerMcp = (linearWorkspace: string): Layer.Layer<McpServerRegistry> => layerMcpServers(mcpServers(linearWorkspace));

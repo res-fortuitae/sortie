@@ -1,6 +1,6 @@
 # Connecting sortie
 
-Do sections 0 to 2 first, then any of the triggers. Production setup progress and live checks are recorded in [PRODUCTION-SETUP-PLAN.md](PRODUCTION-SETUP-PLAN.md).
+Do sections 0 to 2 first, then any of the triggers.
 **Unverified** marks what rests on vendor documentation or inference only.
 
 | | Trigger | Guide |
@@ -218,7 +218,7 @@ a trigger names none: a bare `/sortie`, a Linear delegation, or a Linear mention
 Three are registered in `agents/mcp.ts`: `linear` (the configured workspace app install, automatically refreshed),
 `github` (served by the control plane), and `board` (credential per session). All three agents have Linear and
 GitHub access. Reviewer has explicit read tool allowlists; planner and coder may also write. Board appears only
-when a request brings its credential. Update the Linear install tenant ID in `agents/mcp.ts` for another workspace.
+when a request brings its credential. Linear uses the install of the first workspace in `OWNER_LINEAR_ORGANIZATION_IDS`.
 
 1. Register it:
 
