@@ -13,7 +13,7 @@ export default defineAgent({
   repositories: ["res-fortuitae/*", "StvyaSharma/*"],
   allowAgentSource: true,
   auth: "boat",
-  model: "opus",
+  model: "claude-opus-5-6",
   effort: "medium",
   instructions,
   skills: jeffSkills,

@@ -38,7 +38,7 @@ export const RUNNER_PORT = 8080;
 /** Ubuntu's `tini` package. */
 const TINI_PATH = "/usr/bin/tini";
 
-const CLAUDE_AGENT_SDK_VERSION = "0.3.326";
+const CLAUDE_AGENT_SDK_VERSION = "0.3.358";
 
 /** Boat machine sizes (vCPU / RAM): small 2/4 GB, default 4/8 GB, large 8/16 GB, xlarge 16/32 GB. */
 export type SandboxType = "small" | "default" | "large" | "xlarge";
